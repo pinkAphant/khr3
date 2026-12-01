@@ -32,6 +32,15 @@ export {
 } from "./types.js";
 export { createKhrGltfPlugin, loadKhrGlb } from "./loader.js";
 export { exportKhrGlb, patchGlbJsonChunk } from "./exporter.js";
+export {
+    applyFlapAerodynamics,
+    applyFlapSurfaceAerodynamics,
+    evaluateFlapAerodynamics,
+    evaluateFlapSurfaceAerodynamics,
+    type FlapAerodynamicSurface,
+    type FlapAerodynamicsInput,
+    type FlapAerodynamicsOutput,
+} from "./flapAerodynamics.js";
 export { ensureHeadlessFileReader, type MutableGltfJson, type RawGltfJson } from "./glb.js";
 export { claimBundleMount, cloneKhrBundle, disposeKhrBundle, releaseBundleMount, snapshotSceneWithMountedSubtrees } from "./clone.js";
 export {

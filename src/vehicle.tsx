@@ -34,6 +34,7 @@ import {
     type Vec3Tuple,
 } from "./inertia.js";
 import { KhrCollider } from "./KhrCollider.js";
+import { KhrFlapAerodynamics } from "./KhrFlapAerodynamics.js";
 import {
     assignRef,
     type EcctrlPropellerTag,
@@ -447,6 +448,11 @@ export function KhrVehicle({ scale, colliders, bundle, ...rest }: KhrVehicleProp
     disabledRotorsRef.current = { wheelsAllOff, frontOff, rearOff, propsOff, frontWheelNames };
 
     const innerRef = useRef<EcctrlVehicleHandle | null>(null);
+    const internalJointsRef = useRef<KhrVehicleJointsHandle | null>(null);
+    const assignJointsRef = useCallback((handle: KhrVehicleJointsHandle | null) => {
+        internalJointsRef.current = handle;
+        assignRef(jointsRef, handle);
+    }, [jointsRef]);
     useEffect(() => {
         const rb = innerRef.current?.body;
         if (rb && isLiveRapierBody(world, rb)) {
@@ -694,6 +700,13 @@ export function KhrVehicle({ scale, colliders, bundle, ...rest }: KhrVehicleProp
                     );
                 })}
             </EcctrlVehicle>
+            <KhrFlapAerodynamics
+                enable={enable}
+                controlMode={mergedFlightConfig?.controlMode ?? mergedDroneConfig?.controlMode}
+                flightConfig={mergedFlightConfig}
+                vehicleRef={innerRef}
+                jointsRef={internalJointsRef}
+            />
             <KhrVehicleJoints
                 bundleScene={bundle.scene}
                 bodies={bundle.bodies}
@@ -705,7 +718,7 @@ export function KhrVehicle({ scale, colliders, bundle, ...rest }: KhrVehicleProp
                 angularVelocity={effAngVel}
                 gravityScale={effGravScale}
                 userData={ecctrlRest.userData}
-                jointsRef={jointsRef}
+                jointsRef={assignJointsRef}
             />
         </>
     );
