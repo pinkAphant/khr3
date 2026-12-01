@@ -74,6 +74,8 @@ export function validateGlbHeader(buffer: ArrayBuffer, byteOffset = 0, byteLengt
     if (byteLength < 20)
         throw new KhrValidationError("GLB buffer shorter than 20-byte header");
     const view = new DataView(buffer, byteOffset, byteLength);
+    if (view.getUint32(8, true) !== byteLength)
+        throw new KhrValidationError("GLB declared length does not match supplied byte length");
     if (view.getUint32(0, true) !== GLB_MAGIC)
         throw new KhrValidationError("Invalid GLB magic");
     if (view.getUint32(4, true) !== 2)
@@ -209,21 +211,18 @@ export function patchGlbJsonChunk(source: ArrayBuffer | Uint8Array, mutator: (gl
     mutator(gltf);
     const nextJson = new TextEncoder().encode(JSON.stringify(gltf));
     const paddedJsonLen = (nextJson.byteLength + 3) & ~3;
-    const binHeaderOff = 20 + jsonLen;
-    const hasBin = binHeaderOff < byteLength;
-    let binTag = GLB_BIN_CHUNK;
-    let binData: Uint8Array = new Uint8Array(0);
-    if (hasBin) {
-        if (binHeaderOff + 8 > byteLength)
-            throw new KhrValidationError("Truncated GLB binary chunk header");
-        const binLen = dv.getUint32(binHeaderOff, true);
-        binTag = dv.getUint32(binHeaderOff + 4, true);
-        if (binHeaderOff + 8 + binLen > byteLength)
-            throw new KhrValidationError("Truncated GLB binary chunk payload");
-        binData = new Uint8Array(buf, byteOffset + binHeaderOff + 8, binLen);
+    const trailingOffset = 20 + jsonLen;
+    let chunkOffset = trailingOffset;
+    while (chunkOffset < byteLength) {
+        if (chunkOffset + 8 > byteLength)
+            throw new KhrValidationError("Truncated GLB chunk header");
+        const chunkLength = dv.getUint32(chunkOffset, true);
+        if (chunkOffset + 8 + chunkLength > byteLength)
+            throw new KhrValidationError("Truncated GLB chunk payload");
+        chunkOffset += 8 + chunkLength;
     }
-    const paddedBinLen = (binData.byteLength + 3) & ~3;
-    const totalLen = 20 + paddedJsonLen + (hasBin ? 8 + paddedBinLen : 0);
+    const trailingLength = byteLength - trailingOffset;
+    const totalLen = 20 + paddedJsonLen + trailingLength;
     const out = new ArrayBuffer(totalLen);
     const outDv = new DataView(out);
     const outU8 = new Uint8Array(out);
@@ -234,10 +233,7 @@ export function patchGlbJsonChunk(source: ArrayBuffer | Uint8Array, mutator: (gl
     outDv.setUint32(16, GLB_JSON_CHUNK, true);
     outU8.set(nextJson, 20);
     outU8.fill(0x20, 20 + nextJson.byteLength, 20 + paddedJsonLen);
-    if (hasBin) {
-        outDv.setUint32(20 + paddedJsonLen, paddedBinLen, true);
-        outDv.setUint32(24 + paddedJsonLen, binTag, true);
-        outU8.set(binData, 28 + paddedJsonLen);
-    }
+    if (trailingLength > 0)
+        outU8.set(new Uint8Array(buf, byteOffset + trailingOffset, trailingLength), 20 + paddedJsonLen);
     return out;
 }

@@ -181,6 +181,8 @@ export interface KhrColliderSpec {
     localPosition: [number, number, number];
     localQuaternion: [number, number, number, number];
     friction?: number;
+    staticFriction?: number;
+    dynamicFriction?: number;
     restitution?: number;
     frictionCombine?: KhrCombineMode;
     restitutionCombine?: KhrCombineMode;
@@ -273,6 +275,8 @@ export interface KhrExportNodeSpec {
         meshNodeName?: string;
         convexHull?: boolean;
         friction?: number;
+        staticFriction?: number;
+        dynamicFriction?: number;
         restitution?: number;
         frictionCombine?: KhrCombineMode;
         restitutionCombine?: KhrCombineMode;

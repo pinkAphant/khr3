@@ -106,6 +106,8 @@ export function decodePhysicsMaterial(
     ownerName: string,
 ): {
     friction?: number;
+    staticFriction?: number;
+    dynamicFriction?: number;
     restitution?: number;
     frictionCombine?: KhrCombineMode;
     restitutionCombine?: KhrCombineMode;
@@ -125,6 +127,8 @@ export function decodePhysicsMaterial(
     const restitutionCombine = optCombineMode(mat.restitutionCombine, `physicsMaterials[${idx}].restitutionCombine`);
     return {
         ...(dynF !== undefined || statF !== undefined ? { friction: dynF ?? statF } : {}),
+        ...(statF === undefined ? {} : { staticFriction: statF }),
+        ...(dynF === undefined ? {} : { dynamicFriction: dynF }),
         ...(rest === undefined ? {} : { restitution: rest }),
         ...(frictionCombine === undefined ? {} : { frictionCombine }),
         ...(restitutionCombine === undefined ? {} : { restitutionCombine }),
@@ -165,7 +169,7 @@ export function decodeCollisionGroups(rawFilters: Array<Record<string, unknown>>
         if (f.collideWithSystems !== undefined && f.notCollideWithSystems !== undefined) {
             throw new KhrValidationError(`collisionFilters[${idx}] cannot specify both collideWithSystems and notCollideWithSystems`);
         }
-        const membership = maskFor(f.collisionSystems, "collisionSystems");
+        const membership = f.collisionSystems === undefined ? 1 : maskFor(f.collisionSystems, "collisionSystems");
         const filter = f.collideWithSystems === undefined
             ? 0xffff & ~maskFor(f.notCollideWithSystems, "notCollideWithSystems")
             : maskFor(f.collideWithSystems, "collideWithSystems");
@@ -361,6 +365,18 @@ export function decodeJoint(
     }
 
     const drives = decodeJointDrives(rawDrives, jointIdx, nodeName);
+    if (kind === "fixed" && drives.length > 0)
+        throw new KhrValidationError(`physicsJoints[${jointIdx}] fixed joint on "${nodeName}" cannot define drives`);
+    if (kind !== "fixed") {
+        const expectedType = kind === "revolute" ? "angular" : "linear";
+        const expectedAxis = kind === "revolute" ? freeAng[0] : freeLin[0];
+        for (const drive of drives) {
+            if (drive.type !== undefined && drive.type !== expectedType)
+                throw new KhrValidationError(`physicsJoints[${jointIdx}] drive.type on "${nodeName}" must be "${expectedType}"`);
+            if (drive.axis !== expectedAxis)
+                throw new KhrValidationError(`physicsJoints[${jointIdx}] drive.axis on "${nodeName}" must match joint axis ${expectedAxis}`);
+        }
+    }
     if (
         isObj(raw.extras) &&
         Array.isArray(raw.extras.jointAxis) &&

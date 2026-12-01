@@ -48,6 +48,8 @@ import {
 } from "./types.js";
 import { KhrVehicleJoints, mergeVehiclePanelUserData, type KhrVehicleJointsHandle } from "./vehicleJoints.js";
 import { STANDARD_GRAVITY, solveWheelLoads, type SolvedWheel } from "./wheelLoads.js";
+import { createComChassisFrame } from "./vehicleFrame.js";
+import { refreshWheelContactVelocity } from "./wheelContactVelocity.js";
 
 export { mergeVehiclePanelUserData, solveWheelLoads, type SolvedWheel };
 export type { KhrVehicleJointsHandle };
@@ -413,15 +415,41 @@ export function KhrVehicle({ scale, colliders, bundle, ...rest }: KhrVehicleProp
     const zeroGRef = useRef(isZeroG);
 
     const chassis = useMemo(() => computeChassisMassProps(bundle.bodies), [bundle]);
+    const [px, py, pz] = readPosTuple(position);
+    const [qx, qy, qz, qw] = readSpawnQuat(rotation, quaternion);
+    const chassisFrame = useMemo(
+        () => createComChassisFrame(chassis.lumpedMass, [px, py, pz], [qx, qy, qz, qw]),
+        [chassis.lumpedMass, px, py, pz, qx, qy, qz, qw],
+    );
+    const bodyPos = chassisFrame.position;
+    const bodyQuat = chassisFrame.quaternion;
     const collidersList = useMemo(() => buildChassisColliders(bundle.bodies), [bundle.bodies]);
-    const lumpedMassRef = useRef(chassis.lumpedMass);
-    lumpedMassRef.current = chassis.lumpedMass;
+    const lumpedMassRef = useRef(chassisFrame.mass);
+    lumpedMassRef.current = chassisFrame.mass;
     const appliedBodyRef = useRef<unknown>(null);
 
     const solvedWheels = useMemo(
         () => solveWheelLoads(bundle.wheels, bundle.totalDynamicMass, bundle.centerOfMass, 0.7, refGrav),
         [bundle.wheels, bundle.totalDynamicMass, bundle.centerOfMass, refGrav],
     );
+    const wheelMounts = useMemo(
+        () => new Map(solvedWheels.map((wheel) => [
+            wheel.tag.nodeName,
+            new THREE.Vector3(
+                wheel.mountPos[0] + chassisFrame.assetOffset[0],
+                wheel.mountPos[1] + chassisFrame.assetOffset[1],
+                wheel.mountPos[2] + chassisFrame.assetOffset[2],
+            ),
+        ])),
+        [solvedWheels, chassisFrame.assetOffset],
+    );
+    const chassisVelocity = useRef({
+        position: new THREE.Vector3(),
+        quaternion: new THREE.Quaternion(),
+        centerOfMass: new THREE.Vector3(),
+        linearVelocity: new THREE.Vector3(),
+        angularVelocity: new THREE.Vector3(),
+    });
     const rotorOrigins = useMemo(
         () => captureSubtreeOrigins([...bundle.wheels.map((w) => w.object), ...bundle.propellers.map((p) => p.object)], bundle.scene),
         [bundle.wheels, bundle.propellers, bundle.scene],
@@ -456,10 +484,10 @@ export function KhrVehicle({ scale, colliders, bundle, ...rest }: KhrVehicleProp
     useEffect(() => {
         const rb = innerRef.current?.body;
         if (rb && isLiveRapierBody(world, rb)) {
-            applyRapierBodyMass(rb, chassis.lumpedMass, world);
+            applyRapierBodyMass(rb, chassisFrame.mass, world);
             appliedBodyRef.current = rb;
         }
-    }, [world, chassis.lumpedMass]);
+    }, [world, chassisFrame.mass]);
 
     useLayoutEffect(() => {
         resetDisabledRotors(innerRef.current, disabledRotorsRef.current);
@@ -522,11 +550,6 @@ export function KhrVehicle({ scale, colliders, bundle, ...rest }: KhrVehicleProp
         }
     });
 
-    const [px, py, pz] = readPosTuple(position);
-    const [qx, qy, qz, qw] = readSpawnQuat(rotation, quaternion);
-    const bodyPos = useMemo<Vec3Tuple>(() => [px, py, pz], [px, py, pz]);
-    const bodyQuat = useMemo<QuatTuple>(() => [qx, qy, qz, qw], [qx, qy, qz, qw]);
-
     const assignVehicleRef = useCallback(
         (handle: EcctrlVehicleHandle | null) => {
             if (handle && !patchedHandles.has(handle)) {
@@ -536,8 +559,6 @@ export function KhrVehicle({ scale, colliders, bundle, ...rest }: KhrVehicleProp
                 handle.setMovement = (state: VehicleInput) => {
                     Object.assign(userInputRef.current, state);
                     origSetMovement(parkHoldRef.current && !hasActiveMovement(userInputRef.current) ? { ...state, brake: true } : state);
-                    if (hasActiveMovement(state) && isLiveRapierBody(world, handle.body) && handle.body.isSleeping())
-                        handle.body.wakeUp();
                 };
             }
             innerRef.current = handle;
@@ -573,10 +594,22 @@ export function KhrVehicle({ scale, colliders, bundle, ...rest }: KhrVehicleProp
         () => (bundle.droneTune || droneConfig ? { ...bundle.droneTune, ...droneConfig } : undefined),
         [bundle.droneTune, droneConfig],
     );
-    const mergedFlightConfig = useMemo(
-        () => (bundle.flightTune || flightConfig ? { ...bundle.flightTune, ...flightConfig } : undefined),
-        [bundle.flightTune, flightConfig],
-    );
+    const mergedFlightConfig = useMemo(() => {
+        if (!bundle.flightTune && !flightConfig)
+            return undefined;
+        const merged = { ...bundle.flightTune, ...flightConfig };
+        const center = merged.aeroCenterOffset;
+        if (!center)
+            return merged;
+        return {
+            ...merged,
+            aeroCenterOffset: [
+                center[0] + chassisFrame.assetOffset[0],
+                center[1] + chassisFrame.assetOffset[1],
+                center[2] + chassisFrame.assetOffset[2],
+            ] as [number, number, number],
+        };
+    }, [bundle.flightTune, flightConfig, chassisFrame.assetOffset]);
 
     const effLinVel = linearVelocity ?? chassis.linearVelocity;
     const effAngVel = angularVelocity ?? chassis.angularVelocity;
@@ -600,6 +633,7 @@ export function KhrVehicle({ scale, colliders, bundle, ...rest }: KhrVehicleProp
                 flightConfig={mergedFlightConfig}
                 {...ecctrlRest}
             >
+                <group position={chassisFrame.assetOffset}>
                 <BundleSceneHost bundle={bundle} owner="KhrVehicle" />
                 {children}
                 {collidersList.map(({ key, spec }) => (
@@ -699,6 +733,7 @@ export function KhrVehicle({ scale, colliders, bundle, ...rest }: KhrVehicleProp
                         </ThrustPropeller>
                     );
                 })}
+                </group>
             </EcctrlVehicle>
             <KhrFlapAerodynamics
                 enable={enable}
@@ -709,6 +744,7 @@ export function KhrVehicle({ scale, colliders, bundle, ...rest }: KhrVehicleProp
             />
             <KhrVehicleJoints
                 bundleScene={bundle.scene}
+                chassisOffset={chassisFrame.assetOffset}
                 bodies={bundle.bodies}
                 vehicleRef={innerRef}
                 spawnPos={bodyPos}

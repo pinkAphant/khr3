@@ -70,7 +70,7 @@ export function mergeVehiclePanelUserData(userData?: RigidBodyProps["userData"])
     };
 }
 
-export function planVehicleJointParts(bodies: readonly KhrBodySpec[]): PlannedVehiclePart[] {
+export function planVehicleJointParts(bodies: readonly KhrBodySpec[], chassisOffset: Vec3Tuple = [0, 0, 0]): PlannedVehiclePart[] {
     const dyn = bodies.filter((b) => !b.isKinematic);
     const byName = new Map(dyn.map((b) => [b.nodeName, b]));
     const jointed = dyn.filter((b) => b.joint !== null);
@@ -115,9 +115,16 @@ export function planVehicleJointParts(bodies: readonly KhrBodySpec[]): PlannedVe
 
         const axChildVec = new THREE.Vector3().fromArray(joint.axis).normalize();
         const axParentVec = axChildVec.clone().applyQuaternion(rcQuat).normalize();
+        const restRelPos: Vec3Tuple = [
+            rcPos.x + chassisOffset[0], rcPos.y + chassisOffset[1], rcPos.z + chassisOffset[2],
+        ];
         const anchorParent: Vec3Tuple = parent
-            ? [rcPos.x - parent.restRelChassisPos[0], rcPos.y - parent.restRelChassisPos[1], rcPos.z - parent.restRelChassisPos[2]]
-            : [rpPos.x, rpPos.y, rpPos.z];
+            ? [
+                restRelPos[0] - parent.restRelChassisPos[0],
+                restRelPos[1] - parent.restRelChassisPos[1],
+                restRelPos[2] - parent.restRelChassisPos[2],
+            ]
+            : [rpPos.x + chassisOffset[0], rpPos.y + chassisOffset[1], rpPos.z + chassisOffset[2]];
         const rcQuatTuple: QuatTuple = [rcQuat.x, rcQuat.y, rcQuat.z, rcQuat.w];
         const invPartFrame = new THREE.Matrix4()
             .compose(new THREE.Vector3().fromArray(b.localPosition), new THREE.Quaternion(), one)
@@ -137,7 +144,6 @@ export function planVehicleJointParts(bodies: readonly KhrBodySpec[]): PlannedVe
             };
         });
 
-        const restRelPos: Vec3Tuple = [rcPos.x, rcPos.y, rcPos.z];
         const plan: PlannedVehiclePart = {
             spec: b,
             joint,
@@ -168,6 +174,7 @@ export function KhrVehicleJoints({
     vehicleRef,
     spawnPos,
     spawnQuat,
+    chassisOffset = [0, 0, 0],
     enableCustomGravity = false,
     linearVelocity,
     angularVelocity,
@@ -180,6 +187,7 @@ export function KhrVehicleJoints({
     vehicleRef: React.RefObject<EcctrlVehicleHandle | null>;
     spawnPos: readonly [number, number, number];
     spawnQuat: readonly [number, number, number, number];
+    chassisOffset?: Vec3Tuple;
     enableCustomGravity?: boolean;
     linearVelocity?: [number, number, number];
     angularVelocity?: [number, number, number];
@@ -189,7 +197,7 @@ export function KhrVehicleJoints({
 }): React.JSX.Element | null {
     const { world } = useRapier();
     const applyGravityField = useCustomGravity((state) => state.applyGravityField);
-    const parts = useMemo(() => planVehicleJointParts(bodies), [bodies]);
+    const parts = useMemo(() => planVehicleJointParts(bodies, chassisOffset), [bodies, chassisOffset]);
     const origins = useMemo(
         () => (parts.length > 0 ? captureSubtreeOrigins(parts.map((p) => p.spec.object), bundleScene) : null),
         [parts, bundleScene],

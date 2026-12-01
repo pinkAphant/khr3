@@ -122,8 +122,15 @@ function encodeJoint(j: NonNullable<KhrExportNodeSpec["joint"]>, nodeName: strin
         ...(!isCardinal || unit[ax] < 0 ? { extras: { jointAxis: unit } } : {}),
     };
     const drives = j.drives ?? (j.drive ? [j.drive] : []);
+    const expectedType = j.kind === "revolute" ? "angular" : "linear";
+    for (const drive of drives) {
+        if (drive.type !== undefined && drive.type !== expectedType)
+            throw new KhrValidationError(`exportKhrGlb: joint drive.type on "${nodeName}" must be "${expectedType}"`);
+        if (drive.axis !== undefined && drive.axis !== ax)
+            throw new KhrValidationError(`exportKhrGlb: joint drive.axis on "${nodeName}" must match joint axis ${ax}`);
+    }
     if (drives.length > 0) {
-        out.drives = drives.map((d) => encodeJointDrive(d, j.kind === "revolute" ? "angular" : "linear", ax, nodeName));
+        out.drives = drives.map((d) => encodeJointDrive(d, expectedType, ax, nodeName));
     }
     return out;
 }
@@ -152,17 +159,22 @@ function encodeMotion(m: NonNullable<KhrExportNodeSpec["motion"]>, nodeName: str
 
 function encodePhysicsMaterial(col: NonNullable<KhrExportNodeSpec["collider"]>, nodeName: string): Record<string, unknown> | null {
     const friction = optFiniteNum(col.friction, `collider.friction on "${nodeName}"`, true);
+    const staticFriction = optFiniteNum(col.staticFriction, `collider.staticFriction on "${nodeName}"`, true);
+    const dynamicFriction = optFiniteNum(col.dynamicFriction, `collider.dynamicFriction on "${nodeName}"`, true);
     const restitution = optFiniteNum(col.restitution, `collider.restitution on "${nodeName}"`, true);
     for (const [k, v] of [["frictionCombine", col.frictionCombine], ["restitutionCombine", col.restitutionCombine]] as const) {
         if (v !== undefined && (typeof v !== "string" || !COMBINE_MODES.has(v))) {
             throw new KhrValidationError(`exportKhrGlb: invalid collider.${k} "${String(v)}" on "${nodeName}"`);
         }
     }
-    if (friction === undefined && restitution === undefined && col.frictionCombine === undefined && col.restitutionCombine === undefined) {
+    if (friction === undefined && staticFriction === undefined && dynamicFriction === undefined && restitution === undefined && col.frictionCombine === undefined && col.restitutionCombine === undefined) {
         return null;
     }
+    const encodedStatic = staticFriction ?? friction;
+    const encodedDynamic = dynamicFriction ?? friction;
     return {
-        ...(friction === undefined ? {} : { staticFriction: friction, dynamicFriction: friction }),
+        ...(encodedStatic === undefined ? {} : { staticFriction: encodedStatic }),
+        ...(encodedDynamic === undefined ? {} : { dynamicFriction: encodedDynamic }),
         ...(restitution === undefined ? {} : { restitution }),
         ...(col.frictionCombine === undefined ? {} : { frictionCombine: col.frictionCombine }),
         ...(col.restitutionCombine === undefined ? {} : { restitutionCombine: col.restitutionCombine }),
