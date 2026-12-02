@@ -128,11 +128,33 @@ export function snapshotSceneWithMountedSubtrees(root: THREE.Object3D): THREE.Ob
         return root;
     const reattach = detachMountedSubtrees(root);
     try {
-        return root.clone(true);
+        const cloned = root.clone(true);
+        rebindClonedLightTargets(root, cloned);
+        return cloned;
     }
     finally {
         reattach();
     }
+}
+
+function rebindClonedLightTargets(srcRoot: THREE.Object3D, dstRoot: THREE.Object3D): void {
+    srcRoot.traverse((srcNode) => {
+        const isSpot = (srcNode as THREE.SpotLight).isSpotLight === true;
+        const isDir = (srcNode as THREE.DirectionalLight).isDirectionalLight === true;
+        if (!isSpot && !isDir)
+            return;
+        const srcLight = srcNode as THREE.SpotLight | THREE.DirectionalLight;
+        if (!srcLight.target)
+            return;
+        // Only rebind when the source light's target lives inside srcRoot (e.g. KHR_lights_punctual).
+        let cur: THREE.Object3D | null = srcLight.target;
+        while (cur && cur !== srcRoot)
+            cur = cur.parent;
+        if (cur !== srcRoot)
+            return;
+        const dstLight = remapNode(srcRoot, srcLight, dstRoot) as THREE.SpotLight | THREE.DirectionalLight;
+        dstLight.target = remapNode(srcRoot, srcLight.target, dstRoot);
+    });
 }
 
 /**
@@ -147,6 +169,7 @@ export function cloneKhrBundle(bundle: KhrAssetBundle): KhrAssetBundle {
 
     try {
         const scene = bundle.scene.clone(true);
+        rebindClonedLightTargets(bundle.scene, scene);
         clonedScenes.add(scene);
         const template = templateByClone.get(bundle.scene) ?? bundle.scene;
         templateByClone.set(scene, template);
