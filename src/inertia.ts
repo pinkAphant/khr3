@@ -478,6 +478,68 @@ function buildCoplanarConvexPolygon(pts: readonly THREE.Vector3[], label: string
     return fanVerts;
 }
 
+function isWatertightClosedMesh(vertices: Float32Array, indices: Uint32Array | null): boolean {
+    const triCount = indices ? Math.floor(indices.length / 3) : Math.floor(vertices.length / 9);
+    if (triCount < 4)
+        return false;
+
+    const vCount = Math.floor(vertices.length / 3);
+    const canonIds = new Int32Array(vCount);
+    const seenVertex = new Map<string, number>();
+    let nextCanon = 0;
+    for (let i = 0; i < vCount; i++) {
+        const vx = vertices[i * 3];
+        const vy = vertices[i * 3 + 1];
+        const vz = vertices[i * 3 + 2];
+        const key = `${Math.round(vx * 1e5)},${Math.round(vy * 1e5)},${Math.round(vz * 1e5)}`;
+        let cid = seenVertex.get(key);
+        if (cid === undefined) {
+            cid = nextCanon++;
+            seenVertex.set(key, cid);
+        }
+        canonIds[i] = cid;
+    }
+    if (nextCanon < 4)
+        return false;
+
+    // Every undirected edge must be shared by an equal number of opposite-winding half-edges (net 0, count === 2).
+    const directedCounts = new Map<string, number>();
+    const undirectedCounts = new Map<string, number>();
+    let validTris = 0;
+    for (let t = 0; t < triCount; t++) {
+        const a = canonIds[indices ? indices[t * 3] : t * 3];
+        const b = canonIds[indices ? indices[t * 3 + 1] : t * 3 + 1];
+        const c = canonIds[indices ? indices[t * 3 + 2] : t * 3 + 2];
+        if (a === b || b === c || c === a)
+            continue;
+        validTris++;
+        const edges: [number, number][] = [[a, b], [b, c], [c, a]];
+        for (const [u, v] of edges) {
+            const dirKey = `${u}:${v}`;
+            const curDir = (directedCounts.get(dirKey) ?? 0) + 1;
+            if (curDir > 1)
+                return false;
+            directedCounts.set(dirKey, curDir);
+            const lo = u < v ? u : v;
+            const hi = u < v ? v : u;
+            const undirKey = `${lo}:${hi}`;
+            undirectedCounts.set(undirKey, (undirectedCounts.get(undirKey) ?? 0) + 1);
+        }
+    }
+    if (validTris < 4 || undirectedCounts.size === 0)
+        return false;
+    for (const [undirKey, total] of undirectedCounts) {
+        if (total !== 2)
+            return false;
+        const sep = undirKey.indexOf(":");
+        const lo = undirKey.slice(0, sep);
+        const hi = undirKey.slice(sep + 1);
+        if (directedCounts.get(`${lo}:${hi}`) !== 1 || directedCounts.get(`${hi}:${lo}`) !== 1)
+            return false;
+    }
+    return true;
+}
+
 function unitInertiaForShape(shape: KhrColliderShape): ShapeUnitMassProps {
     if (shape.type === "box") {
         const [x, y, z] = shape.size;
@@ -499,8 +561,10 @@ function unitInertiaForShape(shape: KhrColliderShape): ShapeUnitMassProps {
         };
     }
     if (shape.type === "trimesh") {
-        return integrateClosedMeshProps(shape.vertices, shape.indices)
-            ?? integrateSurfaceShellProps(shape.vertices, shape.indices, shape.meshNodeName);
+        const closed = isWatertightClosedMesh(shape.vertices, shape.indices)
+            ? integrateClosedMeshProps(shape.vertices, shape.indices)
+            : null;
+        return closed ?? integrateSurfaceShellProps(shape.vertices, shape.indices, shape.meshNodeName);
     }
     if (shape.type === "convexHull") {
         const pts = deduplicateQuantizedPoints(shape.vertices);

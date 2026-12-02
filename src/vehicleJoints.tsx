@@ -1,6 +1,6 @@
-import React, { useCallback, useImperativeHandle, useMemo, useRef, useState } from "react";
+import React, { useCallback, useEffect, useImperativeHandle, useMemo, useRef, useState } from "react";
 import * as THREE from "three";
-import { useBeforePhysicsStep, type RapierRigidBody, type RigidBodyProps } from "@react-three/rapier";
+import { useBeforePhysicsStep, useRapier, type RapierRigidBody, type RigidBodyProps } from "@react-three/rapier";
 import { useCustomGravity } from "@pinkaphant/ecctrl/gravity";
 import type { EcctrlVehicleHandle } from "@pinkaphant/ecctrl/vehicle";
 import { captureSubtreeOrigins } from "./clone.js";
@@ -14,12 +14,15 @@ import {
 } from "./inertia.js";
 import {
     ATTACHED_PANEL_INTERACTION_GROUPS,
+    allocateVehiclePanelSlot,
+    attachedPanelInteractionGroupsForSlot,
     closedTargetForLimits,
     isJointOpen,
     openTargetForLimits,
+    releaseVehiclePanelSlot,
     toggleDrivenJoint,
 } from "./joints.js";
-import { ArticulatedPartBody, type PlannedCollider } from "./KhrAssembly.js";
+import { ArticulatedPartBody, type PartRigidBodyInheritedProps, type PlannedCollider } from "./KhrAssembly.js";
 import {
     type JointRuntime,
     type KhrBodySpec,
@@ -69,7 +72,11 @@ export function mergeVehiclePanelUserData(userData?: RigidBodyProps["userData"])
     };
 }
 
-export function planVehicleJointParts(bodies: readonly KhrBodySpec[], chassisOffset: Vec3Tuple = [0, 0, 0]): PlannedVehiclePart[] {
+export function planVehicleJointParts(
+    bodies: readonly KhrBodySpec[],
+    chassisOffset: Vec3Tuple = [0, 0, 0],
+    panelInteractionGroups: number = ATTACHED_PANEL_INTERACTION_GROUPS,
+): PlannedVehiclePart[] {
     const dyn = bodies.filter((b) => !b.isKinematic);
     const byName = new Map(dyn.map((b) => [b.nodeName, b]));
     const jointed = dyn.filter((b) => b.joint !== null);
@@ -137,7 +144,7 @@ export function planVehicleJointParts(bodies: readonly KhrBodySpec[], chassisOff
             local.decompose(cPos, cQuat, scl);
             cQuat.normalize();
             return {
-                spec: spec.collisionGroups === undefined ? { ...spec, collisionGroups: ATTACHED_PANEL_INTERACTION_GROUPS } : spec,
+                spec: spec.collisionGroups === undefined ? { ...spec, collisionGroups: panelInteractionGroups } : spec,
                 position: [cPos.x, cPos.y, cPos.z],
                 quaternion: [cQuat.x, cQuat.y, cQuat.z, cQuat.w],
             };
@@ -179,6 +186,7 @@ export function KhrVehicleJoints({
     angularVelocity,
     gravityScale,
     userData,
+    partRigidBodyProps,
     jointsRef,
 }: {
     bundleScene: THREE.Object3D;
@@ -192,10 +200,39 @@ export function KhrVehicleJoints({
     angularVelocity?: [number, number, number];
     gravityScale?: number;
     userData?: RigidBodyProps["userData"];
+    partRigidBodyProps?: PartRigidBodyInheritedProps;
     jointsRef?: React.Ref<KhrVehicleJointsHandle>;
 }): React.JSX.Element | null {
+    const { world } = useRapier();
     const applyGravityField = useCustomGravity((state) => state.applyGravityField);
-    const parts = useMemo(() => planVehicleJointParts(bodies, chassisOffset), [bodies, chassisOffset]);
+    const hasJointedBodies = useMemo(() => bodies.some((b) => !b.isKinematic && b.joint !== null), [bodies]);
+    const slotLeaseRef = useRef<{ world: object; slot: number } | null>(null);
+    if (hasJointedBodies) {
+        if (!slotLeaseRef.current || slotLeaseRef.current.world !== world) {
+            if (slotLeaseRef.current)
+                releaseVehiclePanelSlot(slotLeaseRef.current.world, slotLeaseRef.current.slot);
+            slotLeaseRef.current = { world, slot: allocateVehiclePanelSlot(world) };
+        }
+    }
+    else if (slotLeaseRef.current) {
+        releaseVehiclePanelSlot(slotLeaseRef.current.world, slotLeaseRef.current.slot);
+        slotLeaseRef.current = null;
+    }
+    useEffect(() => {
+        return () => {
+            if (slotLeaseRef.current) {
+                releaseVehiclePanelSlot(slotLeaseRef.current.world, slotLeaseRef.current.slot);
+                slotLeaseRef.current = null;
+            }
+        };
+    }, []);
+    const panelGroups = slotLeaseRef.current
+        ? attachedPanelInteractionGroupsForSlot(slotLeaseRef.current.slot)
+        : ATTACHED_PANEL_INTERACTION_GROUPS;
+    const parts = useMemo(
+        () => planVehicleJointParts(bodies, chassisOffset, panelGroups),
+        [bodies, chassisOffset, panelGroups],
+    );
     const origins = useMemo(
         () => (parts.length > 0 ? captureSubtreeOrigins(parts.map((p) => p.spec.object), bundleScene) : null),
         [parts, bundleScene],
@@ -328,6 +365,7 @@ export function KhrVehicleJoints({
                     angularVelocity={angularVelocity}
                     gravityScale={gravityScale}
                     userData={panelUserData}
+                    partRigidBodyProps={partRigidBodyProps}
                     parentBody={part.parent ? (partBodies.get(part.parent.spec.nodeName) ?? null) : null}
                     resolveParentBody={part.parent ? undefined : resolveChassisBody}
                     origin={origins?.get(part.spec.object)}

@@ -4,6 +4,7 @@ import * as THREE from "three";
 import { decodeCollisionGroups, decodeJoint, decodePhysicsMaterial } from "../src/decoders.ts";
 import { exportKhrGlb } from "../src/exporter.ts";
 import { GLB_BIN_CHUNK, packJsonToGlb, parseGlbJson, patchGlbJsonChunk, validateGlbHeader } from "../src/glb.ts";
+import { resolveBodyMassFromColliders } from "../src/inertia.ts";
 
 test("GLB declared length must equal the supplied byte length", () => {
     const glb = packJsonToGlb({ asset: { version: "2.0" } });
@@ -70,4 +71,58 @@ test("joint export rejects a drive with incompatible type or axis", async () => 
             drive: { type: "angular", axis: 2, mode: "force", velocityTarget: 1 },
         } },
     ]), /drive.*axis|axis.*drive/i);
+});
+
+test("open single-sided panel trimeshes integrate as surface shells instead of bogus signed volumes", () => {
+    // Open 4-triangle pyramid shell (missing base face -> open boundary edges, non-zero signed tetrahedron sum)
+    const openVerts = new Float32Array([
+        0, 0.5, 0,
+        -1, 0, -1,
+        1, 0, -1,
+        1, 0, 1,
+        -1, 0, 1,
+    ]);
+    const openIndices = new Uint32Array([
+        0, 1, 2,
+        0, 2, 3,
+        0, 3, 4,
+        0, 4, 1,
+    ]);
+    const openMass = resolveBodyMassFromColliders(
+        [{
+            shape: { type: "trimesh", vertices: openVerts, indices: openIndices, meshNodeName: "OpenHood" },
+            localPosition: [0, 0, 0],
+            localQuaternion: [0, 0, 0, 1],
+        }],
+        20,
+        null,
+        null,
+        "OpenHood",
+    );
+    // For a symmetric 4-face open pyramid shell with apex at y = 0.5 and base at y = 0,
+    // surface-area centroid is at y = 0.5 / 3 = 0.1666667 (closed solid pyramid centroid would be 0.5 / 4 = 0.125).
+    assert.ok(Math.abs(openMass.centerOfMass[1] - 0.5 / 3) < 1e-5, `expected shell centroid y=${0.5 / 3}, got ${openMass.centerOfMass[1]}`);
+    assert.ok(openMass.inertiaDiagonal.every((v) => Number.isFinite(v) && v > 0));
+
+    // Closed 6-triangle pyramid (adding the 2 base triangles makes it watertight -> solid volume centroid y = 0.125)
+    const closedIndices = new Uint32Array([
+        0, 2, 1,
+        0, 3, 2,
+        0, 4, 3,
+        0, 1, 4,
+        1, 2, 3,
+        1, 3, 4,
+    ]);
+    const closedMass = resolveBodyMassFromColliders(
+        [{
+            shape: { type: "trimesh", vertices: openVerts, indices: closedIndices, meshNodeName: "ClosedHull" },
+            localPosition: [0, 0, 0],
+            localQuaternion: [0, 0, 0, 1],
+        }],
+        20,
+        null,
+        null,
+        "ClosedHull",
+    );
+    assert.ok(Math.abs(closedMass.centerOfMass[1] - 0.125) < 1e-5, `expected solid centroid y=0.125, got ${closedMass.centerOfMass[1]}`);
 });

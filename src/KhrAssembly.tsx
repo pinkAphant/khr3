@@ -234,6 +234,33 @@ export type AssemblyRigidBodyProps = Omit<
     "type" | "position" | "rotation" | "quaternion" | "colliders" | "children" | "ref"
 >;
 
+export type PartRigidBodyInheritedProps = Pick<
+    RigidBodyProps,
+    "ccd" | "softCcdPrediction" | "canSleep" | "dominanceGroup" | "linearDamping" | "angularDamping" | "additionalSolverIterations"
+>;
+
+function pickPartRigidBodyProps(
+    base?: AssemblyRigidBodyProps,
+    override?: PartRigidBodyInheritedProps,
+): PartRigidBodyInheritedProps {
+    const out: PartRigidBodyInheritedProps = {};
+    const ccd = override?.ccd ?? base?.ccd;
+    const softCcdPrediction = override?.softCcdPrediction ?? base?.softCcdPrediction;
+    const canSleep = override?.canSleep ?? base?.canSleep;
+    const dominanceGroup = override?.dominanceGroup ?? base?.dominanceGroup;
+    const linearDamping = override?.linearDamping ?? base?.linearDamping;
+    const angularDamping = override?.angularDamping ?? base?.angularDamping;
+    const additionalSolverIterations = override?.additionalSolverIterations ?? base?.additionalSolverIterations;
+    if (ccd !== undefined) out.ccd = ccd;
+    if (softCcdPrediction !== undefined) out.softCcdPrediction = softCcdPrediction;
+    if (canSleep !== undefined) out.canSleep = canSleep;
+    if (dominanceGroup !== undefined) out.dominanceGroup = dominanceGroup;
+    if (linearDamping !== undefined) out.linearDamping = linearDamping;
+    if (angularDamping !== undefined) out.angularDamping = angularDamping;
+    if (additionalSolverIterations !== undefined) out.additionalSolverIterations = additionalSolverIterations;
+    return out;
+}
+
 export function ArticulatedPartBody({
     part,
     rootPos,
@@ -244,6 +271,7 @@ export function ArticulatedPartBody({
     parentBody,
     resolveParentBody,
     userData,
+    partRigidBodyProps,
     origin,
     onBody,
     onJointReady,
@@ -268,6 +296,7 @@ export function ArticulatedPartBody({
     parentBody: RAPIER_RigidBodyLike | null;
     resolveParentBody?: () => RAPIER_RigidBodyLike | null;
     userData?: RigidBodyProps["userData"];
+    partRigidBodyProps?: PartRigidBodyInheritedProps;
     origin?: SubtreeOrigin;
     onBody: (nodeName: string, rb: RapierRigidBody | null) => void;
     onJointReady: (nodeName: string, obj: THREE.Object3D, rt: JointRuntime | null) => void;
@@ -359,6 +388,7 @@ export function ArticulatedPartBody({
 
     return (
         <RigidBody
+            {...partRigidBodyProps}
             ref={assignChildRef}
             type={part.spec.isKinematic ? "kinematicPosition" : "dynamic"}
             position={worldPose.pos}
@@ -392,6 +422,7 @@ function AssemblyRootBody({
     quaternion,
     fixedRoot,
     rigidBodyProps,
+    partRigidBodyProps,
     onBody,
     onJointReady,
     children,
@@ -402,6 +433,7 @@ function AssemblyRootBody({
     quaternion: Quat;
     fixedRoot: boolean;
     rigidBodyProps?: AssemblyRigidBodyProps;
+    partRigidBodyProps?: PartRigidBodyInheritedProps;
     onBody: (nodeName: string, rb: RapierRigidBody | null) => void;
     onJointReady: (nodeName: string, obj: THREE.Object3D, rt: JointRuntime | null) => void;
     children?: React.ReactNode;
@@ -409,6 +441,11 @@ function AssemblyRootBody({
     const { world } = useRapier();
     const [rootBody, setRootBody] = React.useState<RapierRigidBody | null>(null);
     const [partBodies, setPartBodies] = React.useState<ReadonlyMap<string, RapierRigidBody>>(() => new Map());
+
+    const inheritedPartProps = useMemo(
+        () => pickPartRigidBodyProps(rigidBodyProps, partRigidBodyProps),
+        [rigidBodyProps, partRigidBodyProps],
+    );
 
     const partOrigins = useMemo(
         () => (plan.parts.length > 0 ? captureSubtreeOrigins(plan.parts.map((p) => p.spec.object), bundleScene) : null),
@@ -473,6 +510,7 @@ function AssemblyRootBody({
                     gravityScale={rootSpec.gravityFactor}
                     parentBody={part.parent ? (partBodies.get(part.parent.spec.nodeName) ?? null) : rootBody}
                     userData={rigidBodyProps?.userData}
+                    partRigidBodyProps={inheritedPartProps}
                     origin={partOrigins?.get(part.spec.object)}
                     onBody={handlePartBody}
                     onJointReady={onJointReady}
@@ -503,6 +541,7 @@ export interface KhrAssemblyProps extends GroupProps {
     fixedRoot?: boolean;
     enableCustomGravity?: boolean;
     rigidBodyProps?: AssemblyRigidBodyProps;
+    partRigidBodyProps?: PartRigidBodyInheritedProps;
     children?: React.ReactNode;
 }
 
@@ -516,6 +555,7 @@ export function KhrAssembly({
     fixedRoot = false,
     enableCustomGravity = false,
     rigidBodyProps,
+    partRigidBodyProps,
     children,
     ...groupProps
 }: KhrAssemblyProps): React.JSX.Element {
@@ -694,6 +734,7 @@ export function KhrAssembly({
                     quaternion={rootPoses[0].quaternion}
                     fixedRoot={fixedRoot}
                     rigidBodyProps={rigidBodyProps}
+                    partRigidBodyProps={partRigidBodyProps}
                     onBody={handleBody}
                     onJointReady={handleJointReady}
                 >
@@ -721,6 +762,7 @@ export function KhrAssembly({
                     quaternion={rootPoses[idx].quaternion}
                     fixedRoot={fixedRoot}
                     rigidBodyProps={rigidBodyProps}
+                    partRigidBodyProps={partRigidBodyProps}
                     onBody={handleBody}
                     onJointReady={handleJointReady}
                 >

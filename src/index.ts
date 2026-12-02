@@ -1,4 +1,5 @@
 export { PhysicsWorld, type PhysicsWorldProps, type TimeControlValue } from "./PhysicsWorld.js";
+export { resolvePhysicsStep } from "./physicsStep.js";
 export {
     JointRegistryContext,
     KhrValidationError,
@@ -66,17 +67,29 @@ export {
     type KhrHeightfieldProps,
 } from "./heightfield.js";
 export { KHR_TRIMESH_FLAGS, KhrCollider, type ColliderMass, type KhrColliderProps } from "./KhrCollider.js";
-export { KhrAssembly, planAssembly, type KhrAssemblyHandle, type KhrAssemblyProps } from "./KhrAssembly.js";
+export {
+    KhrAssembly,
+    planAssembly,
+    type AssemblyRigidBodyProps,
+    type KhrAssemblyHandle,
+    type KhrAssemblyProps,
+    type PartRigidBodyInheritedProps,
+} from "./KhrAssembly.js";
 export { KhrGLTFLoader, createScopedGltfLoaderClass, useKhrGlb } from "./useKhrGlb.js";
 export {
     ATTACHED_PANEL_INTERACTION_GROUPS,
     DETACHED_PANEL_INTERACTION_GROUPS,
+    MAX_ATTACHED_PANEL_VEHICLE_SLOTS,
+    allocateVehiclePanelSlot,
+    attachedPanelInteractionGroupsForSlot,
     buildJointRuntime,
     closedTargetForLimits,
     configureJointDrive,
     createRapierImpulseJoint,
+    isAttachedPanelInteractionGroups,
     isJointOpen,
     measureJointCoordinate,
     openTargetForLimits,
+    releaseVehiclePanelSlot,
     toggleDrivenJoint,
 } from "./joints.js";

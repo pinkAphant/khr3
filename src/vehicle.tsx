@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef } from "react";
 import * as THREE from "three";
 import { useFrame } from "@react-three/fiber";
 import { useRapier } from "@react-three/rapier";
@@ -361,6 +361,20 @@ function RotorVisualSlot({
 }
 
 
+function ZeroGWheelPostClear({
+    zeroGRef,
+    vehicleRef,
+}: {
+    zeroGRef: React.RefObject<boolean>;
+    vehicleRef: React.RefObject<EcctrlVehicleHandle | null>;
+}): null {
+    useFrame(() => {
+        if (zeroGRef.current)
+            resetWheelHits(vehicleRef.current);
+    });
+    return null;
+}
+
 export function KhrVehicle({ scale, colliders, bundle, ...rest }: KhrVehicleProps): React.JSX.Element {
     if (colliders !== undefined) {
         throw new KhrValidationError("KhrVehicle: colliders prop cannot be overridden; edit colliders in the .glb asset");
@@ -396,8 +410,8 @@ export function KhrVehicle({ scale, colliders, bundle, ...rest }: KhrVehicleProp
     const worldGravMag = Math.hypot(world.gravity.x, world.gravity.y, world.gravity.z);
     const refGrav = worldGravMag > 1e-4 ? worldGravMag : STANDARD_GRAVITY;
 
-    const [isZeroG, setIsZeroG] = useState(() => (enableCustomGravity ? true : worldGravMag <= 1e-6));
-    const zeroGRef = useRef(isZeroG);
+    const staticZeroG = !enableCustomGravity && worldGravMag <= 1e-6;
+    const zeroGRef = useRef(staticZeroG);
 
     const chassis = useMemo(() => computeChassisMassProps(bundle.bodies), [bundle]);
     const [px, py, pz] = readPosTuple(position);
@@ -434,7 +448,7 @@ export function KhrVehicle({ scale, colliders, bundle, ...rest }: KhrVehicleProp
         () => new Set(solvedWheels.filter((w) => (w.mountPos[2] - bundle.centerOfMass[2]) * forwardSign >= 0).map((w) => w.tag.nodeName)),
         [solvedWheels, bundle.centerOfMass, forwardSign],
     );
-    const wheelsAllOff = !enable || isZeroG || (wheelConfig?.enable === false && frontWheelConfig?.enable !== true && rearWheelConfig?.enable !== true);
+    const wheelsAllOff = !enable || staticZeroG || (wheelConfig?.enable === false && frontWheelConfig?.enable !== true && rearWheelConfig?.enable !== true);
     const frontOff = frontWheelConfig?.enable === false || (frontWheelConfig?.enable === undefined && wheelConfig?.enable === false);
     const rearOff = rearWheelConfig?.enable === false || (rearWheelConfig?.enable === undefined && wheelConfig?.enable === false);
     const propsOff = !enable || propellerConfig?.enable === false;
@@ -488,10 +502,7 @@ export function KhrVehicle({ scale, colliders, bundle, ...rest }: KhrVehicleProp
             gSq = g.x * g.x + g.y * g.y + g.z * g.z;
         }
         const nextZeroG = gSq <= 1e-12;
-        if (nextZeroG !== zeroGRef.current) {
-            zeroGRef.current = nextZeroG;
-            setIsZeroG(nextZeroG);
-        }
+        zeroGRef.current = nextZeroG;
         if (nextZeroG) {
             resetWheelHits(handle);
         }
@@ -557,7 +568,7 @@ export function KhrVehicle({ scale, colliders, bundle, ...rest }: KhrVehicleProp
     const effLinVel = linearVelocity ?? chassis.linearVelocity;
     const effAngVel = angularVelocity ?? chassis.angularVelocity;
     const effGravScale = gravityScale ?? chassis.gravityFactor;
-    const wheelEnable = enable && !isZeroG;
+    const wheelEnable = enable && !staticZeroG;
 
     return (
         <>
@@ -630,6 +641,7 @@ export function KhrVehicle({ scale, colliders, bundle, ...rest }: KhrVehicleProp
                         </ShapeCastWheel>
                     );
                 })}
+                {enableCustomGravity ? <ZeroGWheelPostClear zeroGRef={zeroGRef} vehicleRef={innerRef} /> : null}
                 {bundle.propellers.map((tag: EcctrlPropellerTag) => {
                     const nodeOverride = propellerOverrides?.[tag.nodeName];
                     const propEnabled = enable && (nodeOverride?.enable === true || (propellerConfig?.enable ?? true));
@@ -697,6 +709,15 @@ export function KhrVehicle({ scale, colliders, bundle, ...rest }: KhrVehicleProp
                 angularVelocity={effAngVel}
                 gravityScale={effGravScale}
                 userData={ecctrlRest.userData}
+                partRigidBodyProps={{
+                    ...(ecctrlRest.ccd !== undefined ? { ccd: ecctrlRest.ccd } : {}),
+                    ...(ecctrlRest.softCcdPrediction !== undefined ? { softCcdPrediction: ecctrlRest.softCcdPrediction } : {}),
+                    ...(ecctrlRest.canSleep !== undefined ? { canSleep: ecctrlRest.canSleep } : {}),
+                    ...(ecctrlRest.dominanceGroup !== undefined ? { dominanceGroup: ecctrlRest.dominanceGroup } : {}),
+                    ...(ecctrlRest.linearDamping !== undefined ? { linearDamping: ecctrlRest.linearDamping } : {}),
+                    ...(ecctrlRest.angularDamping !== undefined ? { angularDamping: ecctrlRest.angularDamping } : {}),
+                    ...(ecctrlRest.additionalSolverIterations !== undefined ? { additionalSolverIterations: ecctrlRest.additionalSolverIterations } : {}),
+                }}
                 jointsRef={assignJointsRef}
             />
         </>

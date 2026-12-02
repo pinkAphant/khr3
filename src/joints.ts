@@ -3,13 +3,62 @@ import type RAPIER from "@dimforge/rapier3d-compat";
 import { type JointRuntime, type KhrBreakawaySpec, type KhrJointDriveSpec, type KhrJointSpec, KhrValidationError } from "./types.js";
 
 /**
- * Rapier interaction group bitmask for attached vehicle articulated panels:
- * member of group 1 (`0x0002`), collides with all groups except group 1 (`0xfffd`),
- * preventing sibling hinged panels (e.g. `door_fl` <-> `door_rl` / `hood`) from
- * fighting across joints while colliding normally with world geometry and projectiles.
+ * Rapier interaction group bitmask for attached vehicle articulated panels.
+ * Each mounted vehicle allocates its own bit `k` in `1..14` via `attachedPanelInteractionGroupsForSlot(k)`:
+ * membership `1 << k`, filter `0xffff & ~(1 << k)`. Same-vehicle sibling panels ignore each other,
+ * while panels on different vehicles (`k1 !== k2`) collide solidly door-to-door and hood-to-hood.
  */
 export const ATTACHED_PANEL_INTERACTION_GROUPS = 0x0002fffd;
 export const DETACHED_PANEL_INTERACTION_GROUPS = 0xffffffff;
+export const MAX_ATTACHED_PANEL_VEHICLE_SLOTS = 14;
+
+export function attachedPanelInteractionGroupsForSlot(slotBit: number): number {
+    if (!Number.isInteger(slotBit) || slotBit < 1 || slotBit > MAX_ATTACHED_PANEL_VEHICLE_SLOTS) {
+        throw new KhrValidationError(
+            `Vehicle panel collision group bit must be an integer in 1..${MAX_ATTACHED_PANEL_VEHICLE_SLOTS}, got ${slotBit}`,
+        );
+    }
+    const member = 1 << slotBit;
+    const filter = 0xffff & ~member;
+    return ((member & 0xffff) << 16) | filter;
+}
+
+export function isAttachedPanelInteractionGroups(groups: number): boolean {
+    const u = groups >>> 0;
+    const member = (u >>> 16) & 0xffff;
+    const filter = u & 0xffff;
+    if (member === 0 || (member & (member - 1)) !== 0)
+        return false;
+    const bit = Math.clz32(member) ^ 31;
+    return bit >= 1 && bit <= MAX_ATTACHED_PANEL_VEHICLE_SLOTS && filter === (0xffff & ~member);
+}
+
+const _worldVehiclePanelSlotMasks = new WeakMap<object, number>();
+
+export function allocateVehiclePanelSlot(worldKey: object): number {
+    const used = _worldVehiclePanelSlotMasks.get(worldKey) ?? 0;
+    for (let k = 1; k <= MAX_ATTACHED_PANEL_VEHICLE_SLOTS; k++) {
+        const bit = 1 << k;
+        if ((used & bit) === 0) {
+            _worldVehiclePanelSlotMasks.set(worldKey, used | bit);
+            return k;
+        }
+    }
+    throw new KhrValidationError(
+        `Exceeded maximum concurrent vehicles with attached articulated panels (${MAX_ATTACHED_PANEL_VEHICLE_SLOTS}) in one Rapier world`,
+    );
+}
+
+export function releaseVehiclePanelSlot(worldKey: object, slotBit: number): void {
+    const used = _worldVehiclePanelSlotMasks.get(worldKey);
+    if (used === undefined)
+        return;
+    const next = used & ~(1 << slotBit);
+    if (next === 0)
+        _worldVehiclePanelSlotMasks.delete(worldKey);
+    else
+        _worldVehiclePanelSlotMasks.set(worldKey, next);
+}
 
 const _q1 = new THREE.Quaternion();
 const _q2 = new THREE.Quaternion();
@@ -204,7 +253,7 @@ export function buildJointRuntime(params: {
                 }
                 for (let i = 0; i < childBody.numColliders(); i++) {
                     const col = childBody.collider(i);
-                    if (col.collisionGroups() === ATTACHED_PANEL_INTERACTION_GROUPS) {
+                    if (isAttachedPanelInteractionGroups(col.collisionGroups())) {
                         col.setCollisionGroups(DETACHED_PANEL_INTERACTION_GROUPS);
                         col.setSolverGroups(DETACHED_PANEL_INTERACTION_GROUPS);
                     }
