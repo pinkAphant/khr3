@@ -49,7 +49,6 @@ import {
 import { KhrVehicleJoints, mergeVehiclePanelUserData, type KhrVehicleJointsHandle } from "./vehicleJoints.js";
 import { STANDARD_GRAVITY, solveWheelLoads, type SolvedWheel } from "./wheelLoads.js";
 import { createComChassisFrame } from "./vehicleFrame.js";
-import { refreshWheelContactVelocity } from "./wheelContactVelocity.js";
 
 export { mergeVehiclePanelUserData, solveWheelLoads, type SolvedWheel };
 export type { KhrVehicleJointsHandle };
@@ -418,24 +417,6 @@ export function KhrVehicle({ scale, colliders, bundle, ...rest }: KhrVehicleProp
         () => solveWheelLoads(bundle.wheels, bundle.totalDynamicMass, bundle.centerOfMass, 0.7, refGrav),
         [bundle.wheels, bundle.totalDynamicMass, bundle.centerOfMass, refGrav],
     );
-    const wheelMounts = useMemo(
-        () => new Map(solvedWheels.map((wheel) => [
-            wheel.tag.nodeName,
-            new THREE.Vector3(
-                wheel.mountPos[0] + chassisFrame.assetOffset[0],
-                wheel.mountPos[1] + chassisFrame.assetOffset[1],
-                wheel.mountPos[2] + chassisFrame.assetOffset[2],
-            ),
-        ])),
-        [solvedWheels, chassisFrame.assetOffset],
-    );
-    const chassisVelocity = useRef({
-        position: new THREE.Vector3(),
-        quaternion: new THREE.Quaternion(),
-        centerOfMass: new THREE.Vector3(),
-        linearVelocity: new THREE.Vector3(),
-        angularVelocity: new THREE.Vector3(),
-    });
     const rotorOrigins = useMemo(
         () => captureSubtreeOrigins([...bundle.wheels.map((w) => w.object), ...bundle.propellers.map((p) => p.object)], bundle.scene),
         [bundle.wheels, bundle.propellers, bundle.scene],
@@ -606,7 +587,7 @@ export function KhrVehicle({ scale, colliders, bundle, ...rest }: KhrVehicleProp
                     const wheelVol = Math.max(Math.PI * tag.radius * tag.radius * tag.width, 1e-6);
                     const wheelModelDensity = tag.wheelDensity ?? (UNSPRUNG_CORNER_RATIO * cornerMassKg) / wheelVol;
                     const tagWheelProps: KhrWheelConfig = {
-                        rayLength: tag.radius + tag.sag,
+                        rayLength: tag.travel,
                         rayShapeR: tag.radius,
                         rayShapeH: tag.width * 0.5,
                         wheelModelRadius: tag.radius,
