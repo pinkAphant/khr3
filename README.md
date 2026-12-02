@@ -1,6 +1,6 @@
 # `@khr3/core`
 
-Khronos `KHR_physics_rigid_bodies` + `KHR_implicit_shapes` + `OMI_vehicle_wheel` loader, binary `.glb` exporter, exact solid/surface inertia solver, column-major Rapier WASM heightfields, articulated multi-body assemblies, and `@pinkaphant/ecctrl` vehicle rigs for React Three Fiber.
+Khronos `KHR_physics_rigid_bodies` + `KHR_implicit_shapes` + `OMI_vehicle_wheel` + `OMI_vehicle_thruster` loader, binary `.glb` exporter, exact solid/surface inertia solver, column-major Rapier WASM heightfields, articulated multi-body assemblies, flap aerodynamics, and `@pinkaphant/ecctrl` vehicle/flight rigs for React Three Fiber.
 
 - **SI Right-Handed Frame**: `1.0 unit === 1.0 metre`, `+Y` up, `+Z` forward. Every node must have baked unit scale `[1, 1, 1]`.
 - **Zero Silent Fallbacks**: Malformed `.glb` schemas, non-unit scales, or degenerate zero-area colliders throw `KhrValidationError`.
@@ -53,7 +53,12 @@ export default function App() {
 }
 ```
 
-## Entrypoints
+## Entrypoints & Source Modules
 
-- `@khr3/core` — `PhysicsWorld`, `loadKhrGlb`, `useKhrGlb`, `exportKhrGlb`, `cloneKhrBundle`, `disposeKhrBundle`, `KhrAssembly`, `KhrCollider`, `KhrHeightfield`, `sampleRapierHeightfield`, `transposeHeightfieldForRapier`, `createHeightfieldGeometry`, `computeShapeInertia`, `resolveBodyMassFromColliders`, `jacobiPrincipalInertia`, `computeLumpedMassProps`, `applyRapierBodyMass`, `JointRegistryContext`
-- `@khr3/core/vehicle` — `KhrVehicle`, `solveWheelLoads`, `mergeVehiclePanelUserData`
+- `@khr3/core` ([`./src/index.ts`](./src/index.ts)):
+  - World & Assemblies: `PhysicsWorld` ([`./src/PhysicsWorld.tsx`](./src/PhysicsWorld.tsx)), `KhrAssembly`, `planAssembly` ([`./src/KhrAssembly.tsx`](./src/KhrAssembly.tsx), with `enableCustomGravity`), `KhrCollider`, `KHR_TRIMESH_FLAGS` ([`./src/KhrCollider.tsx`](./src/KhrCollider.tsx)).
+  - Loader, Exporter & Mount Lifecycle: `loadKhrGlb`, `createKhrGltfPlugin` ([`./src/loader.ts`](./src/loader.ts)), `useKhrGlb`, `KhrGLTFLoader`, `createScopedGltfLoaderClass` ([`./src/useKhrGlb.ts`](./src/useKhrGlb.ts)), `exportKhrGlb`, `patchGlbJsonChunk` ([`./src/exporter.ts`](./src/exporter.ts)), `ensureHeadlessFileReader` ([`./src/glb.ts`](./src/glb.ts)), `cloneKhrBundle`, `disposeKhrBundle`, `claimBundleMount`, `releaseBundleMount`, `snapshotSceneWithMountedSubtrees` ([`./src/clone.ts`](./src/clone.ts)), `assignRef`, `KhrValidationError` ([`./src/types.ts`](./src/types.ts)).
+  - Heightfields: `KhrHeightfield`, `KHR_HEIGHTFIELD_FLAGS`, `sampleRapierHeightfield`, `transposeHeightfieldForRapier`, `createHeightfieldGeometry` ([`./src/heightfield.tsx`](./src/heightfield.tsx)).
+  - Mass, Scale & Live-Handle Guards: `computeShapeInertia`, `resolveBodyMassFromColliders`, `jacobiPrincipalInertia`, `computeLumpedMassProps`, `applyRapierBodyMass`, `assertUnitScale`, `assertIdentityWorldScale`, `assertSceneIdentityWorldScale`, `isLiveRapierBody`, `isLiveRapierCollider` ([`./src/inertia.ts`](./src/inertia.ts)).
+  - Joints & Flap Aerodynamics: `JointRegistryContext`, `ATTACHED_PANEL_INTERACTION_GROUPS`, `DETACHED_PANEL_INTERACTION_GROUPS`, `buildJointRuntime`, `createRapierImpulseJoint`, `configureJointDrive`, `measureJointCoordinate`, `toggleDrivenJoint`, `isJointOpen`, `openTargetForLimits`, `closedTargetForLimits` ([`./src/joints.ts`](./src/joints.ts)), `applyFlapAerodynamics`, `applyFlapSurfaceAerodynamics`, `evaluateFlapAerodynamics`, `evaluateFlapSurfaceAerodynamics` ([`./src/flapAerodynamics.ts`](./src/flapAerodynamics.ts)).
+- `@khr3/core/vehicle` ([`./src/vehicle.tsx`](./src/vehicle.tsx)): `KhrVehicle` (with `enableCustomGravity`, `propellerOverrides`, and internal `<KhrFlapAerodynamics>` from [`./src/KhrFlapAerodynamics.tsx`](./src/KhrFlapAerodynamics.tsx)), `solveWheelLoads` ([`./src/wheelLoads.ts`](./src/wheelLoads.ts)), `mergeVehiclePanelUserData` ([`./src/vehicleJoints.tsx`](./src/vehicleJoints.tsx)).

@@ -1,6 +1,6 @@
 # `@khr3/core` API Reference
 
-`@khr3/core` loads, validates, clones, exports, and simulates `.glb` assets authored with Khronos `KHR_physics_rigid_bodies`, `KHR_implicit_shapes`, and `OMI_vehicle_wheel` in Three.js, React Three Fiber (`@react-three/fiber`), Rapier WASM (`@react-three/rapier`), and `@pinkaphant/ecctrl`.
+`@khr3/core` loads, validates, clones, exports, and simulates `.glb` assets authored with Khronos `KHR_physics_rigid_bodies`, `KHR_implicit_shapes`, `OMI_vehicle_wheel`, and `OMI_vehicle_thruster` in Three.js, React Three Fiber (`@react-three/fiber`), Rapier WASM (`@react-three/rapier`), and `@pinkaphant/ecctrl`.
 
 ---
 
@@ -12,52 +12,72 @@
 
 ---
 
-## Import Paths
+## Import Paths ([`../src/index.ts`](../src/index.ts) & [`../src/vehicle.tsx`](../src/vehicle.tsx))
 
 ```ts
 import {
-  // World & R3F components
+  // World & R3F components (../src/PhysicsWorld.tsx, ../src/KhrAssembly.tsx, ../src/KhrCollider.tsx, ../src/heightfield.tsx)
   PhysicsWorld,
   KhrAssembly,
+  planAssembly,
   KhrCollider,
   KhrHeightfield,
 
-  // Heightfield utilities (Rapier column-major safe)
+  // Heightfield utilities (Rapier column-major safe, ../src/heightfield.tsx)
   KHR_HEIGHTFIELD_FLAGS,
   sampleRapierHeightfield,
   transposeHeightfieldForRapier,
   createHeightfieldGeometry,
 
-  // GLB loading, cloning, disposal & export
+  // GLB loading, cloning, mount claims, disposal & export (../src/loader.ts, ../src/useKhrGlb.ts, ../src/clone.ts, ../src/exporter.ts, ../src/glb.ts)
   loadKhrGlb,
   useKhrGlb,
   createKhrGltfPlugin,
   KhrGLTFLoader,
+  createScopedGltfLoaderClass,
   cloneKhrBundle,
   disposeKhrBundle,
+  claimBundleMount,
+  releaseBundleMount,
+  snapshotSceneWithMountedSubtrees,
   exportKhrGlb,
   patchGlbJsonChunk,
+  ensureHeadlessFileReader,
+  assignRef,
 
-  // Inertia & mass math
+  // Inertia, mass math, unit-scale assertions & live Rapier guards (../src/inertia.ts)
   computeShapeInertia,
   resolveBodyMassFromColliders,
   jacobiPrincipalInertia,
   computeLumpedMassProps,
   applyRapierBodyMass,
+  assertUnitScale,
+  assertIdentityWorldScale,
+  assertSceneIdentityWorldScale,
+  isLiveRapierBody,
+  isLiveRapierCollider,
 
-  // Impulse joints & breakaway helpers
+  // Flap aerodynamics (../src/flapAerodynamics.ts)
+  applyFlapAerodynamics,
+  applyFlapSurfaceAerodynamics,
+  evaluateFlapAerodynamics,
+  evaluateFlapSurfaceAerodynamics,
+
+  // Impulse joints & breakaway helpers (../src/joints.ts)
   JointRegistryContext,
   KHR_TRIMESH_FLAGS,
   ATTACHED_PANEL_INTERACTION_GROUPS,
   DETACHED_PANEL_INTERACTION_GROUPS,
   createRapierImpulseJoint,
   buildJointRuntime,
+  configureJointDrive,
+  measureJointCoordinate,
   toggleDrivenJoint,
   isJointOpen,
   openTargetForLimits,
   closedTargetForLimits,
 
-  // Validation error
+  // Validation error (../src/types.ts)
   KhrValidationError,
 } from "@khr3/core";
 
@@ -82,12 +102,13 @@ import {
 | `scene` | `THREE.Group` | Parsed Three.js scene graph (unit scale verified). |
 | `bodies` | `KhrBodySpec[]` | Kinematic & dynamic rigid bodies with colliders, exact `centerOfMass`, `inertiaDiagonal`, `inertiaOrientation`, optional `joint`, `breakaway`, and `role`. |
 | `wheels` | `EcctrlWheelTag[]` | Decoded `OMI_vehicle_wheel` and/or `extras.ecctrlWheel` wheel tags with exact hub pivots. |
-| `propellers` | `EcctrlPropellerTag[]` | Decoded `extras.ecctrlPropeller` rotor tags. |
+| `propellers` | `EcctrlPropellerTag[]` | Decoded `OMI_vehicle_thruster` and/or `extras.ecctrlPropeller` rotor & thruster tags. |
 | `sockets` | `Record<string, [number, number, number]>` | Named scene-space attachment points from `extras.socketId`, `extras.isIkAnchor`, `extras.contactDots`, `scene.extras.ikSockets`, `Socket_*`/`IK_*` nodes, and `Seat_L`/`Seat_R` fallbacks. |
 | `totalDynamicMass` | `number` | Sum of `mass` across all non-kinematic bodies (`kg`). |
 | `centerOfMass` | `[number, number, number]` | Mass-weighted assembly center of mass in scene space (`m`). |
 | `tune` | `Partial<KhrCarConfig>` | Optional car powertrain/steering tune from `scene.extras.tune` or `scene.extras.ecctrl`. |
 | `droneTune` | `Partial<KhrDroneConfig>` | Optional drone controller tune from `scene.extras.droneTune`. |
+| `flightTune` | `Partial<KhrFlightConfig>` | Optional fixed-wing / 6DOF flight tune from `scene.extras.flightTune`. |
 
 ### Automatic Role Extraction
 
@@ -124,13 +145,14 @@ Rapier 0.19 `ColliderDesc.heightfield(nrows, ncols, heights, scale, flags)` expe
 `<KhrAssembly bundle={bundle} position={[x, y, z]} fixedRoot />` mounts single-body props, multi-body articulated mechanisms (doors, drawers, gun slides, breakaway panels), and static architectural pieces:
 
 - **Articulated Parts**: Driven via `ref.current.setJointTarget(nodeName, radOrMeters)`, `setRoleTarget(role, target)`, or `toggleHitObject(raycastHit.object)`.
+- **Custom Gravity (`enableCustomGravity`)**: Passing `enableCustomGravity` on `<KhrAssembly>` ([`../src/KhrAssembly.tsx`](../src/KhrAssembly.tsx)) zeroes Rapier's built-in gravity on dynamic bodies and calls `useCustomGravity.getState().applyGravityField(body, world.timestep)` automatically inside `useBeforePhysicsStep`.
 - **Static Multi-Root Compounding**: When `fixedRoot` is `true` and every body in `bundle` is kinematic with zero joints (e.g. `city/stairs_3x3.glb` with 16 treads or `city/window_fixed_1800x1200.glb` with 11 bars), `<KhrAssembly>` automatically merges all colliders into **one single `type="fixed"` Rapier `RigidBody`** with zero `MountSubtreeSlot` reparenting overhead.
 
 ---
 
-## `<KhrVehicle>` (`@khr3/core/vehicle`)
+## `<KhrVehicle>` (`@khr3/core/vehicle`, [`../src/vehicle.tsx`](../src/vehicle.tsx))
 
-Wraps `@pinkaphant/ecctrl/vehicle` (`<EcctrlVehicle>`, `<ShapeCastWheel>`, `<ThrustPropeller>`) with automatic static-equilibrium suspension load solving (`solveWheelLoads`) and articulated chassis doors/hoods/trunks (`<KhrVehicleJoints>`):
+Wraps `@pinkaphant/ecctrl/vehicle` (`<EcctrlVehicle>`, `<ShapeCastWheel>`, `<ThrustPropeller>`) with automatic static-equilibrium suspension load solving (`solveWheelLoads`), `enableCustomGravity` propagation to both chassis and articulated child bodies, `<KhrFlapAerodynamics>` ([`../src/KhrFlapAerodynamics.tsx`](../src/KhrFlapAerodynamics.tsx), [`../src/flapAerodynamics.ts`](../src/flapAerodynamics.ts)) lift/drag forces on hinged flap surfaces, and articulated chassis doors/hoods/trunks (`<KhrVehicleJoints>`):
 
 ```tsx
 const vehicleRef = useRef<EcctrlVehicleHandle>(null);
