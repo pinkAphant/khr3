@@ -8,6 +8,7 @@
 
 - **Right-Handed SI Units**: `1.0` scene unit = `1.0 m`, `+Y` up, `+Z` forward, masses in `kg`, inertia in `kg·m²`, stiffness in `N/m` or `N·m/rad` (or `rad/s²` in acceleration mode), impulses in `N·s`.
 - **Unit Scale (`[1, 1, 1]`)**: Every node in `bundle.scene` and every `<KhrAssembly>` / `<KhrVehicle>` wrapper must have scale `1`. Non-unit scales throw `KhrValidationError`.
+- **One physics clock**: `<PhysicsWorld>` renders `<Physics paused timeStep="vary">`. Its first child writes `world.timestep` and calls `step(dt)` once. `dt` is `min(delta, maxDelta) * timeScale`, or `0` when `paused`, `timeScale`, `maxDelta`, or `delta` is not a positive finite number. `@react-three/rapier` assigns `world.timestep` after `beforeStep`, so the clock publishes that same `dt` before calling `step`. There is no second stepper.
 
 ---
 

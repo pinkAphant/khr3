@@ -1,12 +1,42 @@
 import { useMemo } from "react";
 import { useLoader } from "@react-three/fiber";
-import { GLTFLoader, type GLTFLoaderPlugin, type GLTFParser } from "three/examples/jsm/loaders/GLTFLoader.js";
-import { cloneKhrBundle } from "./clone.js";
+import { GLTFLoader, type GLTF, type GLTFLoaderPlugin, type GLTFParser } from "three/examples/jsm/loaders/GLTFLoader.js";
+import { cloneKhrBundle, disposeKhrBundle } from "./clone.js";
 import { KHR_BUNDLE_USERDATA_KEY, applyKhrCustomExtractors, createKhrGltfPlugin } from "./loader.js";
 import { type KhrAssetBundle, KhrValidationError, type UseKhrGlbOptions } from "./types.js";
 
+const cachedTemplates = new WeakMap<typeof GLTFLoader, Map<string, KhrAssetBundle>>();
+const clearedUrls = new WeakMap<typeof GLTFLoader, Set<string>>();
+
+function rememberLoadedTemplate(loader: GLTFLoader, url: string, gltf: GLTF): void {
+    const Proto = loader.constructor as typeof GLTFLoader;
+    const template = gltf.userData[KHR_BUNDLE_USERDATA_KEY] as KhrAssetBundle | undefined;
+    if (!template)
+        return;
+    if (clearedUrls.get(Proto)?.has(url)) {
+        disposeKhrBundle(template);
+        return;
+    }
+    let templates = cachedTemplates.get(Proto);
+    if (!templates) {
+        templates = new Map();
+        cachedTemplates.set(Proto, templates);
+    }
+    templates.set(url, template);
+}
+
 export class KhrGLTFLoader extends GLTFLoader {
     static readonly khrLoaderScope = Symbol("KhrGLTFLoader");
+
+    load(...args: Parameters<GLTFLoader["load"]>): void {
+        const [url, onLoad, onProgress, onError] = args;
+        const Proto = this.constructor as typeof GLTFLoader;
+        clearedUrls.get(Proto)?.delete(url);
+        super.load(url, (gltf) => {
+            rememberLoadedTemplate(this, url, gltf);
+            onLoad(gltf);
+        }, onProgress, onError);
+    }
 }
 
 interface ScopedLoaderEntry {
@@ -45,7 +75,22 @@ function getLoaderCacheKey(options: UseKhrGlbOptions): string {
 }
 
 export function createScopedGltfLoaderClass(): typeof GLTFLoader {
-    return class ScopedKhrGLTFLoader extends GLTFLoader {};
+    return class ScopedKhrGLTFLoader extends KhrGLTFLoader {};
+}
+
+function clearCachedTemplate(Proto: typeof GLTFLoader, url: string): void {
+    let cleared = clearedUrls.get(Proto);
+    if (!cleared) {
+        cleared = new Set();
+        clearedUrls.set(Proto, cleared);
+    }
+    cleared.add(url);
+    const templates = cachedTemplates.get(Proto);
+    const template = templates?.get(url);
+    templates?.delete(url);
+    useLoader.clear(Proto, url);
+    if (template)
+        disposeKhrBundle(template);
 }
 
 function getScopedLoaderEntry(url: string, options: UseKhrGlbOptions): ScopedLoaderEntry {
@@ -120,19 +165,19 @@ export namespace useKhrGlb {
             const key = getLoaderCacheKey(options);
             const entry = urlMap.get(key);
             if (entry) {
-                useLoader.clear(entry.Proto, url);
+                clearCachedTemplate(entry.Proto, url);
                 urlMap.delete(key);
                 if (urlMap.size === 0)
                     scopedRegistry.delete(url);
             }
         }
         else {
-            useLoader.clear(KhrGLTFLoader, url);
+            clearCachedTemplate(KhrGLTFLoader, url);
             if (options === undefined) {
                 const urlMap = scopedRegistry.get(url);
                 if (urlMap) {
                     for (const entry of urlMap.values())
-                        useLoader.clear(entry.Proto, url);
+                        clearCachedTemplate(entry.Proto, url);
                     scopedRegistry.delete(url);
                 }
             }

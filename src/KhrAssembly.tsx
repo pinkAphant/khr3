@@ -1,7 +1,7 @@
 import React, { useCallback, useContext, useEffect, useImperativeHandle, useMemo, useRef } from "react";
 import * as THREE from "three";
-import { useFrame, type ThreeElements } from "@react-three/fiber";
-import { RigidBody, useRapier, type RapierRigidBody, type RigidBodyProps } from "@react-three/rapier";
+import type { ThreeElements } from "@react-three/fiber";
+import { RigidBody, useBeforePhysicsStep, useRapier, type RapierRigidBody, type RigidBodyProps } from "@react-three/rapier";
 import { useCustomGravity } from "@pinkaphant/ecctrl/gravity";
 import { BundleSceneHost, MountSubtreeSlot, captureSubtreeOrigins, type SubtreeOrigin } from "./clone.js";
 import {
@@ -522,7 +522,6 @@ export function KhrAssembly({
     assertUnitScale(scale, "KhrAssembly");
     useMemo(() => assertSceneIdentityWorldScale(bundle.scene), [bundle]);
 
-    const { world } = useRapier();
     const applyGravityField = useCustomGravity((s) => s.applyGravityField);
     const plans = useMemo(() => planAssembly(bundle), [bundle]);
     const isStaticMultiRootCompound = useMemo(
@@ -610,12 +609,12 @@ export function KhrAssembly({
         }
     }, []);
 
-    useFrame(() => {
-        if (!enableCustomGravity || world.timestep <= 0)
+    useBeforePhysicsStep((steppingWorld) => {
+        if (!enableCustomGravity || steppingWorld.timestep <= 0)
             return;
         for (const rb of bodiesRef.current.values()) {
-            if (isLiveRapierBody(world, rb) && rb.isDynamic())
-                applyGravityField(rb, world.timestep);
+            if (isLiveRapierBody(steppingWorld, rb) && rb.isDynamic())
+                applyGravityField(rb, steppingWorld.timestep);
         }
     });
 

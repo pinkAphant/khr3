@@ -1,7 +1,6 @@
 import React, { useCallback, useImperativeHandle, useMemo, useRef, useState } from "react";
 import * as THREE from "three";
-import { useFrame } from "@react-three/fiber";
-import { useRapier, type RapierRigidBody, type RigidBodyProps } from "@react-three/rapier";
+import { useBeforePhysicsStep, type RapierRigidBody, type RigidBodyProps } from "@react-three/rapier";
 import { useCustomGravity } from "@pinkaphant/ecctrl/gravity";
 import type { EcctrlVehicleHandle } from "@pinkaphant/ecctrl/vehicle";
 import { captureSubtreeOrigins } from "./clone.js";
@@ -195,7 +194,6 @@ export function KhrVehicleJoints({
     userData?: RigidBodyProps["userData"];
     jointsRef?: React.Ref<KhrVehicleJointsHandle>;
 }): React.JSX.Element | null {
-    const { world } = useRapier();
     const applyGravityField = useCustomGravity((state) => state.applyGravityField);
     const parts = useMemo(() => planVehicleJointParts(bodies, chassisOffset), [bodies, chassisOffset]);
     const origins = useMemo(
@@ -208,12 +206,12 @@ export function KhrVehicleJoints({
     const runtimeMapRef = useRef(new Map<string, JointRuntime>());
     const byObjectRef = useRef(new Map<THREE.Object3D, JointRuntime>());
 
-    useFrame(() => {
-        if (!enableCustomGravity || parts.length === 0 || world.timestep <= 0)
+    useBeforePhysicsStep((steppingWorld) => {
+        if (!enableCustomGravity || parts.length === 0 || steppingWorld.timestep <= 0)
             return;
         for (const rb of bodyMapRef.current.values()) {
-            if (isLiveRapierBody(world, rb) && rb.isDynamic())
-                applyGravityField(rb, world.timestep);
+            if (isLiveRapierBody(steppingWorld, rb) && rb.isDynamic())
+                applyGravityField(rb, steppingWorld.timestep);
         }
     });
 

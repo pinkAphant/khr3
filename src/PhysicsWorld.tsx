@@ -1,8 +1,8 @@
 import React, { useMemo, type ReactNode, type RefObject } from "react";
 import { useFrame } from "@react-three/fiber";
 import { Physics, useRapier, type PhysicsProps } from "@react-three/rapier";
-import { TimeControl } from "@pinkaphant/ecctrl/time";
 import { JointRegistryContext, type JointRuntime } from "./types.js";
+import { resolvePhysicsStep } from "./physicsStep.js";
 
 export type TimeControlValue = number | RefObject<number>;
 
@@ -16,12 +16,15 @@ export interface PhysicsWorldProps extends Omit<PhysicsProps, "paused" | "timeSt
 
 const readVal = (v: TimeControlValue): number => (typeof v === "number" ? v : v.current);
 
-function TimestepPresync({ paused, timeScale, maxDelta }: { paused: boolean; timeScale: TimeControlValue; maxDelta: TimeControlValue }): null {
-    const { world } = useRapier();
+function WorldClock({ paused, timeScale, maxDelta }: { paused: boolean; timeScale: TimeControlValue; maxDelta: TimeControlValue }): null {
+    const { step, world } = useRapier();
+    // Registered before children. @react-three/rapier assigns world.timestep after
+    // beforeStep, so this callback publishes the same dt and then steps once.
     useFrame((_, delta) => {
-        const md = Math.max(0, readVal(maxDelta));
-        const ts = readVal(timeScale);
-        world.timestep = !paused && Number.isFinite(ts) && ts > 0 && md > 0 && delta > 0 ? Math.min(delta, md) * ts : 0;
+        const stepDt = resolvePhysicsStep(paused, delta, readVal(timeScale), readVal(maxDelta));
+        world.timestep = stepDt;
+        if (stepDt > 0)
+            step(stepDt);
     });
     return null;
 }
@@ -38,9 +41,8 @@ export function PhysicsWorld({
     return (
         <JointRegistryContext.Provider value={jointRegistry}>
             <Physics {...physicsProps} paused timeStep="vary" gravity={gravity}>
-                <TimestepPresync paused={paused} timeScale={timeScale} maxDelta={maxDelta} />
+                <WorldClock paused={paused} timeScale={timeScale} maxDelta={maxDelta} />
                 {children}
-                <TimeControl paused={paused} timeScale={timeScale} maxDelta={maxDelta} />
             </Physics>
         </JointRegistryContext.Provider>
     );

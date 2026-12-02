@@ -6,6 +6,7 @@ const mountedScenes = new WeakSet<THREE.Object3D>();
 const clonedScenes = new WeakSet<THREE.Object3D>();
 const disposedScenes = new WeakSet<THREE.Object3D>();
 const templateByClone = new WeakMap<THREE.Object3D, THREE.Object3D>();
+const clonesByTemplate = new WeakMap<THREE.Object3D, Set<THREE.Object3D>>();
 const subtreeRestorersByScene = new WeakMap<THREE.Object3D, Set<() => () => void>>();
 
 function findSceneRoot(obj: THREE.Object3D): THREE.Object3D {
@@ -84,6 +85,39 @@ function cloneCarTune(tune?: Partial<KhrCarConfig>): Partial<KhrCarConfig> | und
     };
 }
 
+function detachMountedSubtrees(root: THREE.Object3D): () => void {
+    const scopedSet = subtreeRestorersByScene.get(root);
+    const restorers = scopedSet ? [...scopedSet] : [];
+    const reattach: Array<() => void> = [];
+    const reattachAll = (): void => {
+        let firstError: unknown;
+        for (let i = reattach.length - 1; i >= 0; i--) {
+            try {
+                reattach[i]();
+            }
+            catch (error) {
+                firstError ??= error;
+            }
+        }
+        if (firstError !== undefined)
+            throw firstError;
+    };
+    try {
+        for (let i = restorers.length - 1; i >= 0; i--)
+            reattach.push(restorers[i]());
+    }
+    catch (error) {
+        try {
+            reattachAll();
+        }
+        catch {
+            // Preserve the restorer failure that interrupted detachment.
+        }
+        throw error;
+    }
+    return reattachAll;
+}
+
 /**
  * Returns a structural `Object3D` clone with any mounted `RotorVisualSlot` / `MountSubtreeSlot`
  * subtrees restored synchronously when `root` is currently mounted, or `root` itself otherwise.
@@ -92,16 +126,12 @@ export function snapshotSceneWithMountedSubtrees(root: THREE.Object3D): THREE.Ob
     const scopedSet = subtreeRestorersByScene.get(root);
     if (!scopedSet || scopedSet.size === 0)
         return root;
-    const restorers = [...scopedSet];
-    const reattach: Array<() => void> = [];
-    for (let i = restorers.length - 1; i >= 0; i--)
-        reattach.push(restorers[i]());
+    const reattach = detachMountedSubtrees(root);
     try {
         return root.clone(true);
     }
     finally {
-        for (let i = reattach.length - 1; i >= 0; i--)
-            reattach[i]();
+        reattach();
     }
 }
 
@@ -113,16 +143,19 @@ export function cloneKhrBundle(bundle: KhrAssetBundle): KhrAssetBundle {
     if (disposedScenes.has(bundle.scene)) {
         throw new KhrValidationError(`cloneKhrBundle: cannot clone disposed KhrAssetBundle "${bundle.scene.name || bundle.scene.uuid}"`);
     }
-    const scopedSet = subtreeRestorersByScene.get(bundle.scene);
-    const restorers = scopedSet ? [...scopedSet] : [];
-    const reattach: Array<() => void> = [];
-    for (let i = restorers.length - 1; i >= 0; i--)
-        reattach.push(restorers[i]());
+    const reattach = detachMountedSubtrees(bundle.scene);
 
     try {
         const scene = bundle.scene.clone(true);
         clonedScenes.add(scene);
-        templateByClone.set(scene, templateByClone.get(bundle.scene) ?? bundle.scene);
+        const template = templateByClone.get(bundle.scene) ?? bundle.scene;
+        templateByClone.set(scene, template);
+        let clones = clonesByTemplate.get(template);
+        if (!clones) {
+            clones = new Set();
+            clonesByTemplate.set(template, clones);
+        }
+        clones.add(scene);
         const sockets: Record<string, [number, number, number]> = Object.create(null);
         for (const [k, v] of Object.entries(bundle.sockets))
             sockets[k] = [v[0], v[1], v[2]];
@@ -191,8 +224,7 @@ export function cloneKhrBundle(bundle: KhrAssetBundle): KhrAssetBundle {
         };
     }
     finally {
-        for (let i = reattach.length - 1; i >= 0; i--)
-            reattach[i]();
+        reattach();
     }
 }
 
@@ -200,6 +232,32 @@ export function disposeSceneGpuResources(roots: readonly THREE.Object3D[]): void
     const geos = new Set<THREE.BufferGeometry>();
     const mats = new Set<THREE.Material>();
     const texs = new Set<THREE.Texture>();
+    const visited = new WeakSet<object>();
+    const disposeTextures = (value: unknown): void => {
+        if (!value || typeof value !== "object")
+            return;
+        if ((value as THREE.Texture).isTexture) {
+            const tex = value as THREE.Texture;
+            if (!texs.has(tex)) {
+                texs.add(tex);
+                tex.dispose();
+            }
+            return;
+        }
+        if (visited.has(value))
+            return;
+        visited.add(value);
+        if (Array.isArray(value)) {
+            for (const entry of value)
+                disposeTextures(entry);
+            return;
+        }
+        const proto = Object.getPrototypeOf(value);
+        if (proto === Object.prototype || proto === null) {
+            for (const entry of Object.values(value))
+                disposeTextures(entry);
+        }
+    };
     for (const root of roots) {
         root.traverse((child) => {
             const mesh = child as THREE.Mesh;
@@ -211,15 +269,8 @@ export function disposeSceneGpuResources(roots: readonly THREE.Object3D[]): void
             for (const mat of matList) {
                 if (!mats.has(mat)) {
                     mats.add(mat);
-                    for (const val of Object.values(mat)) {
-                        if (val && typeof val === "object" && "isTexture" in val && (val as THREE.Texture).isTexture) {
-                            const tex = val as THREE.Texture;
-                            if (!texs.has(tex)) {
-                                texs.add(tex);
-                                tex.dispose();
-                            }
-                        }
-                    }
+                    for (const value of Object.values(mat))
+                        disposeTextures(value);
                     mat.dispose();
                 }
             }
@@ -228,8 +279,8 @@ export function disposeSceneGpuResources(roots: readonly THREE.Object3D[]): void
 }
 
 /**
- * Releases mount ownership. On root templates (or when `{ disposeTemplate: true }` is passed on a clone),
- * disposes unique GPU geometries, materials, and textures once.
+ * Releases mount ownership. Template GPU resources are disposed only after the template
+ * and every live clone have been disposed, because clones share those resources.
  */
 export function disposeKhrBundle(bundle: KhrAssetBundle, options?: { disposeTemplate?: boolean }): void {
     mountedScenes.delete(bundle.scene);
@@ -237,17 +288,26 @@ export function disposeKhrBundle(bundle: KhrAssetBundle, options?: { disposeTemp
         return;
     disposedScenes.add(bundle.scene);
 
-    const isClone = clonedScenes.has(bundle.scene);
-    if (isClone && !options?.disposeTemplate)
-        return;
-
-    const targetRoot = isClone ? (templateByClone.get(bundle.scene) ?? bundle.scene) : bundle.scene;
-    disposedScenes.add(targetRoot);
-    disposeSceneGpuResources([
-        targetRoot,
+    const rootsFor = (root: THREE.Object3D): THREE.Object3D[] => [
+        root,
         ...bundle.wheels.map((w) => w.object),
         ...bundle.propellers.map((p) => p.object),
-    ]);
+    ];
+    if (!clonedScenes.has(bundle.scene)) {
+        if ((clonesByTemplate.get(bundle.scene)?.size ?? 0) > 0)
+            return;
+        disposeSceneGpuResources(rootsFor(bundle.scene));
+        return;
+    }
+
+    const template = templateByClone.get(bundle.scene) ?? bundle.scene;
+    const clones = clonesByTemplate.get(template);
+    clones?.delete(bundle.scene);
+    if (options?.disposeTemplate)
+        disposedScenes.add(template);
+    if (!disposedScenes.has(template) || (clones?.size ?? 0) > 0)
+        return;
+    disposeSceneGpuResources(rootsFor(template));
 }
 
 export interface SubtreeOrigin {

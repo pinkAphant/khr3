@@ -361,20 +361,6 @@ function RotorVisualSlot({
     return <group ref={slotRef} />;
 }
 
-function hasActiveMovement(m: VehicleInput): boolean {
-    return Boolean(
-        m.forward || m.backward || m.steerLeft || m.steerRight || m.brake ||
-        m.throttleUp || m.throttleDown || m.yawLeft || m.yawRight ||
-        m.pitchForward || m.pitchBackward || m.rollLeft || m.rollRight ||
-        m.strafeLeft || m.strafeRight || m.ascend || m.descend || m.boost ||
-        (m.throttle !== undefined && Math.abs(m.throttle) > 1e-4) ||
-        (m.joystickL && (Math.abs(m.joystickL.x) > 1e-4 || Math.abs(m.joystickL.y) > 1e-4)) ||
-        (m.joystickR && (Math.abs(m.joystickR.x) > 1e-4 || Math.abs(m.joystickR.y) > 1e-4)),
-    );
-}
-
-const patchedHandles = new WeakSet<EcctrlVehicleHandle>();
-const PARK_HOLD_SPEED = 1.5; // m/s
 
 export function KhrVehicle({ scale, colliders, bundle, ...rest }: KhrVehicleProps): React.JSX.Element {
     if (colliders !== undefined) {
@@ -493,24 +479,9 @@ export function KhrVehicle({ scale, colliders, bundle, ...rest }: KhrVehicleProp
         resetDisabledRotors(innerRef.current, disabledRotorsRef.current);
     }, [wheelsAllOff, frontOff, rearOff, propsOff, frontWheelNames]);
 
-    // Park hold: ecctrl free-rolls with only 0.007 rolling resistance when no key is down, so
-    // suspension settle impulses roll the car away. Hands-off + below PARK_HOLD_SPEED → brake demand 1.
-    const userInputRef = useRef<VehicleInput>({});
-    const parkHoldRef = useRef(false);
-    const origSetMovementRef = useRef<((s: VehicleInput) => void) | null>(null);
     useFrame(() => {
         const handle = innerRef.current;
         const liveChassis = handle?.body && isLiveRapierBody(world, handle.body) ? handle.body : null;
-        const setRaw = origSetMovementRef.current;
-        if (setRaw && liveChassis) {
-            const v = liveChassis.linvel();
-            const idle = !hasActiveMovement(userInputRef.current);
-            const hold = idle && Math.hypot(v.x, v.y, v.z) < PARK_HOLD_SPEED;
-            if (hold !== parkHoldRef.current) {
-                parkHoldRef.current = hold;
-                setRaw({ brake: hold || Boolean(userInputRef.current.brake) });
-            }
-        }
         if (liveChassis && appliedBodyRef.current !== liveChassis) {
             applyRapierBodyMass(liveChassis, lumpedMassRef.current, world);
             appliedBodyRef.current = liveChassis;
@@ -552,15 +523,6 @@ export function KhrVehicle({ scale, colliders, bundle, ...rest }: KhrVehicleProp
 
     const assignVehicleRef = useCallback(
         (handle: EcctrlVehicleHandle | null) => {
-            if (handle && !patchedHandles.has(handle)) {
-                patchedHandles.add(handle);
-                const origSetMovement = handle.setMovement;
-                origSetMovementRef.current = origSetMovement;
-                handle.setMovement = (state: VehicleInput) => {
-                    Object.assign(userInputRef.current, state);
-                    origSetMovement(parkHoldRef.current && !hasActiveMovement(userInputRef.current) ? { ...state, brake: true } : state);
-                };
-            }
             innerRef.current = handle;
             if (handle?.body && isLiveRapierBody(world, handle.body)) {
                 applyRapierBodyMass(handle.body, lumpedMassRef.current, world);
@@ -644,7 +606,7 @@ export function KhrVehicle({ scale, colliders, bundle, ...rest }: KhrVehicleProp
                     const wheelVol = Math.max(Math.PI * tag.radius * tag.radius * tag.width, 1e-6);
                     const wheelModelDensity = tag.wheelDensity ?? (UNSPRUNG_CORNER_RATIO * cornerMassKg) / wheelVol;
                     const tagWheelProps: KhrWheelConfig = {
-                        rayLength: tag.travel,
+                        rayLength: tag.radius + tag.sag,
                         rayShapeR: tag.radius,
                         rayShapeH: tag.width * 0.5,
                         wheelModelRadius: tag.radius,

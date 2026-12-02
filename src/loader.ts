@@ -14,6 +14,7 @@ import {
     type KhrNodeMeta,
     type KhrTemplateMeta,
 } from "./decoders.js";
+import { disposeSceneGpuResources } from "./clone.js";
 import { type RawGltfJson, validateGlbHeader } from "./glb.js";
 import {
     assertSceneIdentityWorldScale,
@@ -588,8 +589,14 @@ export function createKhrGltfPlugin(options?: KhrPluginOptions): (parser: GLTFPa
                 }
                 : {}),
             afterRoot(gltf: GLTF): Promise<void> | null {
-                gltf.userData[KHR_BUNDLE_USERDATA_KEY] = extractKhrBundleFromGltf(gltf, options);
-                return null;
+                try {
+                    gltf.userData[KHR_BUNDLE_USERDATA_KEY] = extractKhrBundleFromGltf(gltf, options);
+                    return null;
+                }
+                catch (error) {
+                    disposeSceneGpuResources([gltf.scene]);
+                    throw error;
+                }
             },
         };
     };
