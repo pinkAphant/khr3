@@ -2,10 +2,10 @@ import { useMemo } from "react";
 import * as THREE from "three";
 import { useFrame } from "@react-three/fiber";
 import { useRapier } from "@react-three/rapier";
-import type { DroneControlMode, EcctrlVehicleHandle } from "@pinkaphant/ecctrl/vehicle";
+import type { EcctrlVehicleHandle } from "@pinkaphant/ecctrl/vehicle";
 import { applyFlapSurfaceAerodynamics, type FlapAerodynamicSurface, type FlapAerodynamicsInput } from "./flapAerodynamics.js";
 import { isLiveRapierBody } from "./inertia.js";
-import type { KhrFlightConfig } from "./types.js";
+import type { KhrDroneConfig, KhrFlightConfig } from "./types.js";
 import type { KhrVehicleJointsHandle } from "./vehicleJoints.js";
 
 export function KhrFlapAerodynamics({
@@ -16,7 +16,7 @@ export function KhrFlapAerodynamics({
     jointsRef,
 }: {
     enable: boolean;
-    controlMode: DroneControlMode | undefined;
+    controlMode: KhrDroneConfig["controlMode"];
     flightConfig: Partial<KhrFlightConfig> | undefined;
     vehicleRef: React.RefObject<EcctrlVehicleHandle | null>;
     jointsRef: React.RefObject<KhrVehicleJointsHandle | null>;

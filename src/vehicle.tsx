@@ -56,7 +56,7 @@ export type { KhrVehicleJointsHandle };
 export type KhrWheelConfig = Partial<Omit<ShapeCastWheelProps, "ref" | "key" | "children">>;
 export type KhrPropellerConfig = Partial<Omit<ThrustPropellerProps, "ref" | "key" | "children">>;
 
-export interface KhrVehicleProps extends Omit<EcctrlVehicleProps, "ref" | "carConfig" | "droneConfig" | "flightConfig"> {
+export interface KhrVehicleProps extends Omit<EcctrlVehicleProps, "ref" | "carConfig" | "droneConfig"> {
     ref?: React.Ref<EcctrlVehicleHandle>;
     bundle: KhrAssetBundle;
     vehicleRef?: React.Ref<EcctrlVehicleHandle | null>;
@@ -544,10 +544,18 @@ export function KhrVehicle({ scale, colliders, bundle, ...rest }: KhrVehicleProp
         }),
         [chassisMassKg, omiSteerAngle, bundle.tune, carConfig],
     );
-    const mergedDroneConfig = useMemo(
+    const mergedRawDroneConfig = useMemo(
         () => (bundle.droneTune || droneConfig ? { ...bundle.droneTune, ...droneConfig } : undefined),
         [bundle.droneTune, droneConfig],
     );
+    const ecctrlDroneConfig = useMemo<EcctrlVehicleProps["droneConfig"]>(() => {
+        if (!mergedRawDroneConfig)
+            return undefined;
+        const { controlMode, ...rest } = mergedRawDroneConfig;
+        const normalizedMode: "VELOCITY" | "POSITION" | undefined =
+            controlMode === "POSITION" ? "POSITION" : controlMode !== undefined ? "VELOCITY" : undefined;
+        return normalizedMode !== undefined ? { ...rest, controlMode: normalizedMode } : rest;
+    }, [mergedRawDroneConfig]);
     const mergedFlightConfig = useMemo(() => {
         if (!bundle.flightTune && !flightConfig)
             return undefined;
@@ -583,8 +591,7 @@ export function KhrVehicle({ scale, colliders, bundle, ...rest }: KhrVehicleProp
                 {...(effAngVel !== undefined ? { angularVelocity: effAngVel } : {})}
                 {...(effGravScale !== undefined ? { gravityScale: effGravScale } : {})}
                 carConfig={mergedCarConfig}
-                droneConfig={mergedDroneConfig}
-                flightConfig={mergedFlightConfig}
+                droneConfig={ecctrlDroneConfig}
                 {...ecctrlRest}
             >
                 <group position={chassisFrame.assetOffset}>
@@ -692,7 +699,7 @@ export function KhrVehicle({ scale, colliders, bundle, ...rest }: KhrVehicleProp
             </EcctrlVehicle>
             <KhrFlapAerodynamics
                 enable={enable}
-                controlMode={mergedFlightConfig?.controlMode ?? mergedDroneConfig?.controlMode}
+                controlMode={mergedFlightConfig?.controlMode ?? mergedRawDroneConfig?.controlMode}
                 flightConfig={mergedFlightConfig}
                 vehicleRef={innerRef}
                 jointsRef={internalJointsRef}
