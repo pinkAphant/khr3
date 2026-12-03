@@ -122,7 +122,10 @@ function selectMatchingDrive(joint: KhrJointSpec): KhrJointDriveSpec | null {
     if (joint.kind === "fixed")
         return null;
     const expectedType = joint.kind === "revolute" ? "angular" : "linear";
-    const expectedAxis = joint.axis[0] !== 0 ? 0 : joint.axis[1] !== 0 ? 1 : 2;
+    const absX = Math.abs(joint.axis[0]);
+    const absY = Math.abs(joint.axis[1]);
+    const absZ = Math.abs(joint.axis[2]);
+    const expectedAxis = absX >= absY && absX >= absZ ? 0 : absY >= absZ ? 1 : 2;
     for (const d of joint.drives) {
         if ((d.type === undefined || d.type === expectedType) && (d.axis === undefined || d.axis === expectedAxis))
             return d;
