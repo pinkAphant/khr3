@@ -100,10 +100,13 @@ export {
     type SiExtentRange,
     type SiGateOptions,
     type SiGateResult,
+    type SiSourceUnit,
+    type SiUnitConfidence,
 } from "./gate.js";
 export {
     KhrReplayRecorder,
     exportReplayGlb,
+    getReplayNodePath,
     type KhrReplayExportOptions,
     type KhrReplayPose,
     type KhrReplayTrackData,

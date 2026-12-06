@@ -1,5 +1,8 @@
 import * as THREE from "three";
 
+export type SiSourceUnit = "m" | "cm" | "mm" | "dm" | "km" | "in" | "ft";
+export type SiUnitConfidence = "explicit" | "exact" | "metric-heuristic" | "imperial-heuristic" | "clamped";
+
 export interface SiExtentRange {
     min: number;
     max: number;
@@ -7,34 +10,71 @@ export interface SiExtentRange {
 
 export interface SiGateOptions {
     /**
-     * When `true`, bakes root transform and node scales into geometry vertices so exported nodes
-     * have exact `[0, 0, 0]` position/rotation and `[1, 1, 1]` scale. Defaults to `false`.
+     * When `true`, normalizes `root` (`[0,0,0]` pos/rot, `[1,1,1]` scale) and bakes all node scales
+     * into geometry vertices & child positions while preserving child pivots. Defaults to `false`.
      */
     bake?: boolean;
     /**
-     * When `true` alongside `bake`, translates baked geometry so its X/Z center sits at `0`
-     * and its bottom (`box.min.y`) sits at `y = 0` (`+Y` up, `+Z` forward). Defaults to `true` when `bake` is `true`.
+     * When `true` alongside `bake`, translates `root`'s direct children (or single leaf mesh) so its
+     * X/Z center sits at `0` and its bottom (`box.min.y`) sits at `y = 0`. Defaults to `true` when baking.
      */
     groundAndCenter?: boolean;
     /**
-     * When `true`, uniformly scales the asset into `[expectedExtentM.min, expectedExtentM.max]` if its
-     * max dimension falls outside that range (implies `bake: true`). Defaults to `false`.
+     * When `true`, scales the asset into `[expectedExtentM.min, expectedExtentM.max]` if its max
+     * dimension falls outside that range (implies `bake: true`). Defaults to `false`.
      */
     autoScale?: boolean;
+    /**
+     * Explicit authored source unit (`mm`, `cm`, `dm`, `m`, `km`, `in`, `ft`). Applies its exact SI
+     * multiplier with `unitConfidence: "explicit"` (implies `bake: true` unless `bake: false`).
+     */
+    sourceUnit?: SiSourceUnit;
+    /**
+     * When `true` on static unskinned hierarchies without sockets/joints/bones, bakes all descendant
+     * node transforms into geometry vertices and resets every node to `[0,0,0]`/`[1,1,1]`. Defaults to `false`.
+     */
+    flattenHierarchy?: boolean;
 }
 
 export interface SiGateResult {
     valid: boolean;
     sizeM: [number, number, number];
     scaleApplied: number;
+    worldScaleFactor: number;
+    maxDescendantScaleBaked: number;
+    detectedUnit: SiSourceUnit | null;
+    unitConfidence: SiUnitConfidence;
     issues: string[];
 }
 
 const SCALE_TOLERANCE = 1e-4;
-const UNIT_CANDIDATE_SCALES = [1e-3, 1e-2, 1e-1, 1, 10, 100, 1000, 0.0254, 0.3048] as const;
+
+const SOURCE_UNIT_FACTORS: Readonly<Record<SiSourceUnit, number>> = {
+    mm: 0.001,
+    cm: 0.01,
+    dm: 0.1,
+    m: 1,
+    km: 1000,
+    in: 0.0254,
+    ft: 0.3048,
+};
+
+const METRIC_CANDIDATES: ReadonlyArray<{ unit: SiSourceUnit | null; factor: number }> = [
+    { unit: "mm", factor: 1e-3 },
+    { unit: "cm", factor: 1e-2 },
+    { unit: "dm", factor: 1e-1 },
+    { unit: null, factor: 10 },
+    { unit: null, factor: 100 },
+    { unit: "km", factor: 1e3 },
+];
+
+const IMPERIAL_CANDIDATES: ReadonlyArray<{ unit: SiSourceUnit; factor: number }> = [
+    { unit: "in", factor: 0.0254 },
+    { unit: "ft", factor: 0.3048 },
+];
 
 function isArticulatedOrTaggedNode(obj: THREE.Object3D): boolean {
-    if ((obj as THREE.SkinnedMesh).isSkinnedMesh)
+    if ((obj as THREE.SkinnedMesh).isSkinnedMesh || (obj as THREE.Bone).isBone)
         return true;
     if (/^(?:socket|ik|seat)_/i.test(obj.name) || /^seat$/i.test(obj.name))
         return true;
@@ -63,25 +103,79 @@ function hasArticulatedOrTaggedSubtree(root: THREE.Object3D): boolean {
     return found;
 }
 
-function pickSiScaleFactor(maxExtent: number, range: SiExtentRange): number {
-    if (!(maxExtent > 0) || !(range.max > 0) || range.min > range.max)
-        return 1;
-    if (maxExtent >= range.min && maxExtent <= range.max)
-        return 1;
+function resolveAutoScale(
+    maxExtent: number,
+    range: SiExtentRange,
+    sourceUnit?: SiSourceUnit,
+): { factor: number; detectedUnit: SiSourceUnit | null; unitConfidence: SiUnitConfidence } {
+    if (sourceUnit) {
+        return {
+            factor: SOURCE_UNIT_FACTORS[sourceUnit],
+            detectedUnit: sourceUnit,
+            unitConfidence: "explicit",
+        };
+    }
+    if (!(maxExtent > 0) || !(range.max > 0) || range.min > range.max) {
+        return { factor: 1, detectedUnit: null, unitConfidence: "exact" };
+    }
+    if (maxExtent >= range.min && maxExtent <= range.max) {
+        return { factor: 1, detectedUnit: "m", unitConfidence: "exact" };
+    }
     const mid = 0.5 * (range.min + range.max);
-    let bestCandidate: number | null = null;
-    let bestDist = Infinity;
-    for (const k of UNIT_CANDIDATE_SCALES) {
-        const scaled = maxExtent * k;
+    let bestMetric: { unit: SiSourceUnit | null; factor: number; dist: number } | null = null;
+    for (const cand of METRIC_CANDIDATES) {
+        const scaled = maxExtent * cand.factor;
         if (scaled >= range.min && scaled <= range.max) {
             const dist = Math.abs(scaled - mid);
-            if (dist < bestDist) {
-                bestDist = dist;
-                bestCandidate = k;
-            }
+            if (!bestMetric || dist < bestMetric.dist)
+                bestMetric = { unit: cand.unit, factor: cand.factor, dist };
         }
     }
-    return bestCandidate ?? mid / maxExtent;
+    if (bestMetric) {
+        return {
+            factor: bestMetric.factor,
+            detectedUnit: bestMetric.unit,
+            unitConfidence: "metric-heuristic",
+        };
+    }
+    let bestImperial: { unit: SiSourceUnit; factor: number; dist: number } | null = null;
+    for (const cand of IMPERIAL_CANDIDATES) {
+        const scaled = maxExtent * cand.factor;
+        if (scaled >= range.min && scaled <= range.max) {
+            const dist = Math.abs(scaled - mid);
+            if (!bestImperial || dist < bestImperial.dist)
+                bestImperial = { unit: cand.unit, factor: cand.factor, dist };
+        }
+    }
+    if (bestImperial) {
+        return {
+            factor: bestImperial.factor,
+            detectedUnit: bestImperial.unit,
+            unitConfidence: "imperial-heuristic",
+        };
+    }
+    return {
+        factor: mid / maxExtent,
+        detectedUnit: null,
+        unitConfidence: "clamped",
+    };
+}
+
+function measureMaxDescendantScale(root: THREE.Object3D): number {
+    let worstDev = 0;
+    let worstScale = 1;
+    root.traverse((node) => {
+        if (node === root)
+            return;
+        for (const s of [node.scale.x, node.scale.y, node.scale.z]) {
+            const dev = Math.abs(s - 1);
+            if (dev > worstDev) {
+                worstDev = dev;
+                worstScale = s;
+            }
+        }
+    });
+    return worstDev > SCALE_TOLERANCE ? worstScale : 1;
 }
 
 function flipGeometryWinding(geometry: THREE.BufferGeometry): void {
@@ -153,8 +247,10 @@ function bakeMatrixIntoMeshGeometry(
     if (matrix.determinant() < 0)
         flipGeometryWinding(geo);
 
-    geo.computeBoundingBox();
-    geo.computeBoundingSphere();
+    if (!(mesh as THREE.SkinnedMesh).isSkinnedMesh) {
+        geo.computeBoundingBox();
+        geo.computeBoundingSphere();
+    }
 }
 
 function resetNodeLocalTransform(node: THREE.Object3D): void {
@@ -164,20 +260,77 @@ function resetNodeLocalTransform(node: THREE.Object3D): void {
     node.updateMatrix();
 }
 
+interface SkinnedMeshSnapshot {
+    mesh: THREE.SkinnedMesh;
+    oldMeshWorld: THREE.Matrix4;
+    oldBindMatrix: THREE.Matrix4;
+    combinedScale: THREE.Vector3;
+}
+
+function syncSkinnedMeshesAfterNormalize(
+    snapshots: readonly SkinnedMeshSnapshot[],
+    oldBoneInversesBySkeleton: ReadonlyMap<THREE.Skeleton, THREE.Matrix4[]>,
+    tWorld: THREE.Matrix4,
+): void {
+    if (snapshots.length === 0)
+        return;
+    const processedSkeletons = new Set<THREE.Skeleton>();
+    const pos = new THREE.Vector3();
+    const quat = new THREE.Quaternion();
+    const scl = new THREE.Vector3();
+    const one = new THREE.Vector3(1, 1, 1);
+
+    for (const snap of snapshots) {
+        const { mesh, oldMeshWorld, oldBindMatrix, combinedScale } = snap;
+        const sMeshInv = new THREE.Matrix4().makeScale(
+            1 / combinedScale.x,
+            1 / combinedScale.y,
+            1 / combinedScale.z,
+        );
+        const tBind = mesh.bindMode === THREE.AttachedBindMode
+            ? tWorld.clone().multiply(oldMeshWorld).multiply(oldBindMatrix.clone().invert())
+            : tWorld.clone();
+
+        const skel = mesh.skeleton;
+        if (skel && !processedSkeletons.has(skel)) {
+            processedSkeletons.add(skel);
+            const origInverses = oldBoneInversesBySkeleton.get(skel) ?? skel.boneInverses.map((m) => m.clone());
+            for (let j = 0; j < skel.boneInverses.length; j++) {
+                const bMat = origInverses[j].clone().invert().premultiply(tBind);
+                bMat.decompose(pos, quat, scl);
+                bMat.compose(pos, quat.normalize(), one);
+                skel.boneInverses[j].copy(bMat).invert();
+            }
+        }
+
+        mesh.bindMatrix.copy(tBind).multiply(oldBindMatrix).multiply(sMeshInv);
+        mesh.updateMatrixWorld(true);
+        mesh.computeBoundingBox();
+        mesh.computeBoundingSphere();
+    }
+}
+
 function bakeStaticHierarchy(
     root: THREE.Object3D,
     uniformAutoScale: number,
     groundAndCenter: boolean,
-): void {
+): number {
     root.updateMatrixWorld(true);
     const invParent = root.parent ? root.parent.matrixWorld.clone().invert() : new THREE.Matrix4();
     const preScaleMat = new THREE.Matrix4().makeScale(uniformAutoScale, uniformAutoScale, uniformAutoScale);
     const clonedGeos = new Map<THREE.BufferGeometry, THREE.BufferGeometry>();
 
+    const leafScales: number[] = [];
+    const worldScaleScratch = new THREE.Vector3();
     const nodeMatrices = new Map<THREE.Object3D, THREE.Matrix4>();
     root.traverse((node) => {
         const mesh = node as THREE.Mesh;
         if (mesh.isMesh && mesh.geometry) {
+            mesh.getWorldScale(worldScaleScratch);
+            leafScales.push(
+                ((Math.abs(worldScaleScratch.x) + Math.abs(worldScaleScratch.y) + Math.abs(worldScaleScratch.z)) / 3) *
+                    uniformAutoScale,
+            );
             const m = new THREE.Matrix4().multiplyMatrices(preScaleMat, invParent).multiply(mesh.matrixWorld);
             nodeMatrices.set(mesh, m);
         }
@@ -211,17 +364,45 @@ function bakeStaticHierarchy(
             root.updateMatrixWorld(true);
         }
     }
+
+    if (leafScales.length === 0)
+        return uniformAutoScale;
+    return leafScales.reduce((a, b) => a + b, 0) / leafScales.length;
 }
 
-function bakeArticulatedHierarchy(
+function bakeNormalizedHierarchy(
     root: THREE.Object3D,
     uniformAutoScale: number,
     groundAndCenter: boolean,
-): void {
+): number {
+    root.updateMatrixWorld(true);
+    const parentWorld = root.parent ? root.parent.matrixWorld.clone() : new THREE.Matrix4();
+    const invParentWorld = parentWorld.clone().invert();
+
+    const oldBoneInversesBySkeleton = new Map<THREE.Skeleton, THREE.Matrix4[]>();
+    const preSkinnedMeta = new Map<THREE.SkinnedMesh, { oldMeshWorld: THREE.Matrix4; oldBindMatrix: THREE.Matrix4 }>();
+    root.traverse((node) => {
+        const sm = node as THREE.SkinnedMesh;
+        if (sm.isSkinnedMesh) {
+            preSkinnedMeta.set(sm, {
+                oldMeshWorld: sm.matrixWorld.clone(),
+                oldBindMatrix: sm.bindMatrix.clone(),
+            });
+            if (sm.skeleton && !oldBoneInversesBySkeleton.has(sm.skeleton)) {
+                oldBoneInversesBySkeleton.set(
+                    sm.skeleton,
+                    sm.skeleton.boneInverses.map((m) => m.clone()),
+                );
+            }
+        }
+    });
+
     const clonedGeos = new Map<THREE.BufferGeometry, THREE.BufferGeometry>();
     const rootQuat = root.quaternion.clone().normalize();
     const rootPos = root.position.clone();
     const rootScale = root.scale.clone().multiplyScalar(uniformAutoScale);
+    const leafScales: number[] = [];
+    const skinnedSnapshots: SkinnedMeshSnapshot[] = [];
 
     const propagateNode = (node: THREE.Object3D, parentScale: THREE.Vector3): void => {
         if (node !== root) {
@@ -229,8 +410,13 @@ function bakeArticulatedHierarchy(
         }
         const localScale = node === root ? rootScale : node.scale.clone();
         const combinedScale = localScale.clone().multiply(parentScale);
+
         const mesh = node as THREE.Mesh;
-        if (mesh.isMesh && mesh.geometry && !(mesh as THREE.SkinnedMesh).isSkinnedMesh) {
+        if ((mesh.isMesh && mesh.geometry) || (node as THREE.Bone).isBone) {
+            leafScales.push((Math.abs(combinedScale.x) + Math.abs(combinedScale.y) + Math.abs(combinedScale.z)) / 3);
+        }
+
+        if (mesh.isMesh && mesh.geometry) {
             if (
                 Math.abs(combinedScale.x - 1) > 1e-7 ||
                 Math.abs(combinedScale.y - 1) > 1e-7 ||
@@ -242,7 +428,19 @@ function bakeArticulatedHierarchy(
                     clonedGeos,
                 );
             }
+            if ((mesh as THREE.SkinnedMesh).isSkinnedMesh) {
+                const meta = preSkinnedMeta.get(mesh as THREE.SkinnedMesh);
+                if (meta) {
+                    skinnedSnapshots.push({
+                        mesh: mesh as THREE.SkinnedMesh,
+                        oldMeshWorld: meta.oldMeshWorld,
+                        oldBindMatrix: meta.oldBindMatrix,
+                        combinedScale: combinedScale.clone(),
+                    });
+                }
+            }
         }
+
         node.scale.set(1, 1, 1);
         node.updateMatrix();
         for (const child of node.children) {
@@ -257,7 +455,12 @@ function bakeArticulatedHierarchy(
         rootQuat,
         new THREE.Vector3(1, 1, 1),
     );
-    if ((root as THREE.Mesh).isMesh && (root as THREE.Mesh).geometry) {
+    const isSingleRootLeafMesh =
+        (root as THREE.Mesh).isMesh &&
+        !(root as THREE.SkinnedMesh).isSkinnedMesh &&
+        root.children.length === 0;
+
+    if (isSingleRootLeafMesh) {
         bakeMatrixIntoMeshGeometry(root as THREE.Mesh, rootOffsetMat, clonedGeos);
     }
     else {
@@ -273,13 +476,17 @@ function bakeArticulatedHierarchy(
     resetNodeLocalTransform(root);
     root.updateMatrixWorld(true);
 
+    const sAutoMat = new THREE.Matrix4().makeScale(uniformAutoScale, uniformAutoScale, uniformAutoScale);
+    const tPreWorld = new THREE.Matrix4().multiplyMatrices(parentWorld, sAutoMat).multiply(invParentWorld);
+    syncSkinnedMeshesAfterNormalize(skinnedSnapshots, oldBoneInversesBySkeleton, tPreWorld);
+
     if (groundAndCenter) {
         const bakedBox = new THREE.Box3().setFromObject(root);
         if (!bakedBox.isEmpty() && Number.isFinite(bakedBox.min.x)) {
             const cx = 0.5 * (bakedBox.min.x + bakedBox.max.x);
             const cz = 0.5 * (bakedBox.min.z + bakedBox.max.z);
             const minY = bakedBox.min.y;
-            if ((root as THREE.Mesh).isMesh && (root as THREE.Mesh).geometry) {
+            if (isSingleRootLeafMesh) {
                 const offsetMat = new THREE.Matrix4().makeTranslation(-cx, -minY, -cz);
                 (root as THREE.Mesh).geometry.applyMatrix4(offsetMat);
                 (root as THREE.Mesh).geometry.computeBoundingBox();
@@ -294,8 +501,18 @@ function bakeArticulatedHierarchy(
                 }
             }
             root.updateMatrixWorld(true);
+            const tGroundLocal = new THREE.Matrix4().makeTranslation(-cx, -minY, -cz);
+            const tWorld = new THREE.Matrix4()
+                .multiplyMatrices(parentWorld, tGroundLocal)
+                .multiply(sAutoMat)
+                .multiply(invParentWorld);
+            syncSkinnedMeshesAfterNormalize(skinnedSnapshots, oldBoneInversesBySkeleton, tWorld);
         }
     }
+
+    if (leafScales.length === 0)
+        return ((Math.abs(rootScale.x) + Math.abs(rootScale.y) + Math.abs(rootScale.z)) / 3);
+    return leafScales.reduce((a, b) => a + b, 0) / leafScales.length;
 }
 
 function isBoxFinite(box: THREE.Box3): boolean {
@@ -308,9 +525,9 @@ function isBoxFinite(box: THREE.Box3): boolean {
 
 /**
  * Inspects world `Box3` dimensions in SI metres (`1.0 = 1 m`, `+Y` up, `+Z` forward) against
- * `expectedExtentM`, optionally bakes root/node scales and offsets into geometry vertices so exported
- * nodes have `[0, 0, 0]` pos/rot and `[1, 1, 1]` scale, and returns validation diagnostics with no
- * visual reference geometry.
+ * `expectedExtentM`, optionally normalizes `root` (`[0,0,0]` pos/rot, `[1,1,1]` scale) and bakes
+ * descendant scales into geometry vertices & child positions while preserving pivots, sockets,
+ * and `SkinnedMesh` bind matrices, and returns validation diagnostics with no visual reference geometry.
  */
 export function inspectAndNormalizeSiAsset(
     root: THREE.Object3D,
@@ -335,39 +552,71 @@ export function inspectAndNormalizeSiAsset(
     const initialBox = new THREE.Box3().setFromObject(root);
     if (!isBoxFinite(initialBox)) {
         issues.push("Asset has empty or non-finite bounding box");
-        return { valid: false, sizeM: [0, 0, 0], scaleApplied: 1, issues };
+        return {
+            valid: false,
+            sizeM: [0, 0, 0],
+            scaleApplied: 1,
+            worldScaleFactor: 1,
+            maxDescendantScaleBaked: 1,
+            detectedUnit: options?.sourceUnit ?? null,
+            unitConfidence: options?.sourceUnit ? "explicit" : "exact",
+            issues,
+        };
     }
 
     const initialSize = initialBox.getSize(new THREE.Vector3());
+    const initialMax = Math.max(initialSize.x, initialSize.y, initialSize.z);
+    const descendantScaleBefore = measureMaxDescendantScale(root);
+    const shouldBake = Boolean(
+        options?.bake ||
+        options?.autoScale ||
+        (options?.sourceUnit !== undefined && options?.bake !== false),
+    );
+
     let scaleApplied = 1;
-    const shouldBake = Boolean(options?.bake || options?.autoScale);
+    let maxDescendantScaleBaked = 1;
+    let detectedUnit: SiSourceUnit | null = options?.sourceUnit ?? (initialMax >= expectedExtentM.min && initialMax <= expectedExtentM.max ? "m" : null);
+    let unitConfidence: SiUnitConfidence = options?.sourceUnit ? "explicit" : "exact";
 
     if (shouldBake) {
-        const origRootAvgScale =
-            (Math.abs(root.scale.x) + Math.abs(root.scale.y) + Math.abs(root.scale.z)) / 3;
-        const initialMax = Math.max(initialSize.x, initialSize.y, initialSize.z);
-        const autoFactor = options?.autoScale ? pickSiScaleFactor(initialMax, expectedExtentM) : 1;
+        let autoFactor = 1;
+        if (options?.sourceUnit || options?.autoScale) {
+            const resolved = resolveAutoScale(initialMax, expectedExtentM, options?.sourceUnit);
+            autoFactor = resolved.factor;
+            detectedUnit = resolved.detectedUnit;
+            unitConfidence = resolved.unitConfidence;
+        }
         const groundAndCenter = options?.groundAndCenter ?? true;
+        maxDescendantScaleBaked = descendantScaleBefore;
 
-        if (hasArticulatedOrTaggedSubtree(root)) {
-            bakeArticulatedHierarchy(root, autoFactor, groundAndCenter);
+        if (options?.flattenHierarchy && !hasArticulatedOrTaggedSubtree(root)) {
+            scaleApplied = bakeStaticHierarchy(root, autoFactor, groundAndCenter);
         }
         else {
-            bakeStaticHierarchy(root, autoFactor, groundAndCenter);
+            scaleApplied = bakeNormalizedHierarchy(root, autoFactor, groundAndCenter);
         }
-        scaleApplied = origRootAvgScale * autoFactor;
     }
 
     root.updateMatrixWorld(true);
     const finalBox = new THREE.Box3().setFromObject(root);
     if (!isBoxFinite(finalBox)) {
         issues.push("Asset has empty or non-finite bounding box after normalization");
-        return { valid: false, sizeM: [0, 0, 0], scaleApplied, issues };
+        return {
+            valid: false,
+            sizeM: [0, 0, 0],
+            scaleApplied,
+            worldScaleFactor: 1,
+            maxDescendantScaleBaked,
+            detectedUnit,
+            unitConfidence,
+            issues,
+        };
     }
 
     const finalSize = finalBox.getSize(new THREE.Vector3());
     const sizeM: [number, number, number] = [finalSize.x, finalSize.y, finalSize.z];
     const maxExtent = Math.max(sizeM[0], sizeM[1], sizeM[2]);
+    const worldScaleFactor = initialMax > 0 ? maxExtent / initialMax : 1;
 
     if (!(maxExtent > 0)) {
         issues.push("Asset has zero spatial extent");
@@ -416,6 +665,10 @@ export function inspectAndNormalizeSiAsset(
         valid: issues.length === 0,
         sizeM,
         scaleApplied,
+        worldScaleFactor,
+        maxDescendantScaleBaked,
+        detectedUnit,
+        unitConfidence,
         issues,
     };
 }

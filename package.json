@@ -1,6 +1,6 @@
 {
   "name": "@khr3/core",
-  "version": "0.2.25",
+  "version": "0.2.26",
   "description": "KHR_physics_rigid_bodies + KHR_implicit_shapes loader, exporter, Rapier assembly and ecctrl vehicle rig for React Three Fiber",
   "license": "MIT",
   "type": "module",
@@ -37,6 +37,7 @@
   },
   "scripts": {
     "typecheck": "tsc --noEmit",
+    "test": "node --import tsx --test \"test/**/*.test.ts\"",
     "build": "node -e \"fs.rmSync('dist',{recursive:true,force:true})\" && vite build && tsc -p tsconfig.build.json",
     "prepack": "npm run build >&2",
     "pack:dry": "npm pack --dry-run"

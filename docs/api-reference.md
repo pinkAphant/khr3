@@ -81,6 +81,7 @@ import {
   inspectAndNormalizeSiAsset,
   KhrReplayRecorder,
   exportReplayGlb,
+  getReplayNodePath,
 
   // Validation error & types (../src/types.ts)
   KhrValidationError,
@@ -88,8 +89,8 @@ import {
   type KhrLoadedBundle,
 } from "@khr3/core";
 
-import { inspectAndNormalizeSiAsset, type SiExtentRange, type SiGateOptions, type SiGateResult } from "@khr3/core/gate";
-import { KhrReplayRecorder, exportReplayGlb, type KhrReplayPose, type KhrReplayTrackData } from "@khr3/core/replay";
+import { inspectAndNormalizeSiAsset, type SiExtentRange, type SiGateOptions, type SiGateResult, type SiSourceUnit, type SiUnitConfidence } from "@khr3/core/gate";
+import { KhrReplayRecorder, exportReplayGlb, getReplayNodePath, type KhrReplayPose, type KhrReplayTrackData } from "@khr3/core/replay";
 
 import {
   KhrVehicle,
@@ -182,14 +183,15 @@ const jointsRef = useRef<KhrVehicleJointsHandle>(null);
 
 ## Numeric SI Gate (`@khr3/core/gate`, [`../src/gate.ts`](../src/gate.ts))
 
-`inspectAndNormalizeSiAsset(root, expectedExtentM, options?)` measures exact world `Box3` dimensions `[w, h, l]` in SI metres (`1.0 = 1 m`, `+Y` up, `+Z` forward), checks node scales and extent bounds `[min, max]`, and optionally bakes root/node scales and offsets into geometry vertices (`{ bake: true, autoScale?, groundAndCenter? }`) so exported nodes have `[0, 0, 0]` pos/rot and `[1, 1, 1]` scale. Returns `{ valid, sizeM, scaleApplied, issues }`.
+`inspectAndNormalizeSiAsset(root, expectedExtentM, options?)` measures exact world `Box3` dimensions `[w, h, l]` in SI metres (`1.0 = 1 m`, `+Y` up, `+Z` forward), checks node scales and extent bounds `[min, max]`, and optionally normalizes `root` (`[0, 0, 0]` pos/rot, `[1, 1, 1]` scale) and bakes descendant scales into geometry vertices and child positions (`{ bake: true, autoScale?, sourceUnit?, groundAndCenter?, flattenHierarchy? }`) while preserving child pivots, sockets, and `SkinnedMesh` bind matrices / `boneInverses`. Returns `{ valid, sizeM, scaleApplied, worldScaleFactor, maxDescendantScaleBaked, detectedUnit, unitConfidence, issues }`.
 
 ---
 
 ## Variable-`dt` Replay Exporter (`@khr3/core/replay`, [`../src/replay.ts`](../src/replay.ts))
 
-- **`KhrReplayRecorder`**: Accumulates variable `delta` seconds per step into packed `Float32Array` timestamped `.position` (`VectorKeyframeTrack`) and `.quaternion` (`QuaternionKeyframeTrack`) buffers (`recordFrame(delta, entries)`, `advance(delta)`, `capturePose`, `captureObject`, `toKeyframeTracks()`, `toAnimationClip(name?)`).
-- **`exportReplayGlb(tracks, sceneRoot, options?)`**: Serializes `sceneRoot` and variable-`dt` replay tracks into a binary `.glb` (`GLTFExporter` with `binary: true`, `animations: [clip]`).
+- **`KhrReplayRecorder`**: Accumulates variable `delta` seconds per step into packed `Float32Array` timestamped `.position` (`VectorKeyframeTrack`) and `.quaternion` (`QuaternionKeyframeTrack`) buffers (`recordFrame(delta, entries)`, `advance(delta)`, `capturePose`, `captureObject`, `stop()`, `start()`, `toKeyframeTracks()`, `toAnimationClip(name?)`).
+- **`getReplayNodePath(node, sceneRoot?)`**: Returns a deterministic `"Parent/Child"` hierarchy path.
+- **`exportReplayGlb(tracks, sceneRoot, options?)`**: Resolves duplicate node names cleanly via `targetUuid` or `"Parent/Child"` paths (throwing `KhrValidationError` on ambiguous bare names) and serializes `sceneRoot` + variable-`dt` replay tracks into a binary `.glb` (`GLTFExporter` with `binary: true`, `animations: [clip]`).
 
 ---
 
