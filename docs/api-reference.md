@@ -189,7 +189,7 @@ const jointsRef = useRef<KhrVehicleJointsHandle>(null);
 
 ## Variable-`dt` Replay Exporter (`@khr3/core/replay`, [`../src/replay.ts`](../src/replay.ts))
 
-- **`KhrReplayRecorder`**: Accumulates variable `delta` seconds per step into packed `Float32Array` timestamped `.position` (`VectorKeyframeTrack`) and `.quaternion` (`QuaternionKeyframeTrack`) buffers (`recordFrame(delta, entries)`, `advance(delta)`, `capturePose`, `captureObject`, `stop()`, `start()`, `toKeyframeTracks()`, `toAnimationClip(name?)`).
+- **`KhrReplayRecorder`**: Accumulates variable `delta` seconds per step into bounded packed `Float32Array` timestamped `.position` (`VectorKeyframeTrack`) and `.quaternion` (`QuaternionKeyframeTrack`) buffers (`new KhrReplayRecorder({ maxFrames?, maxDurationSeconds?, evictionPolicy?: "ring" | "stop", initialCapacity? })`, defaults `18_000` frames / `600 s` / `"ring"`, exposing `droppedFrameCount`, `recordFrame`, `advance`, `capturePose`, `captureObject`, `stop()`, `start()`, `toKeyframeTracks()`, `toAnimationClip(name?)`).
 - **`getReplayNodePath(node, sceneRoot?)`**: Returns a deterministic `"Parent/Child"` hierarchy path.
 - **`exportReplayGlb(tracks, sceneRoot, options?)`**: Resolves duplicate node names cleanly via `targetUuid` or `"Parent/Child"` paths (throwing `KhrValidationError` on ambiguous bare names) and serializes `sceneRoot` + variable-`dt` replay tracks into a binary `.glb` (`GLTFExporter` with `binary: true`, `animations: [clip]`).
 

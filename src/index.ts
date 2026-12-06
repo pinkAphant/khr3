@@ -107,8 +107,10 @@ export {
     KhrReplayRecorder,
     exportReplayGlb,
     getReplayNodePath,
+    type KhrReplayEvictionPolicy,
     type KhrReplayExportOptions,
     type KhrReplayPose,
+    type KhrReplayRecorderOptions,
     type KhrReplayTrackData,
     type KhrReplayTracksInput,
 } from "./replay.js";

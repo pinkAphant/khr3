@@ -20,6 +20,15 @@ export interface KhrReplayExportOptions {
     onlyVisible?: boolean;
 }
 
+export type KhrReplayEvictionPolicy = "ring" | "stop";
+
+export interface KhrReplayRecorderOptions {
+    maxFrames?: number;
+    maxDurationSeconds?: number;
+    evictionPolicy?: KhrReplayEvictionPolicy;
+    initialCapacity?: number;
+}
+
 export type KhrReplayTracksInput =
     | KhrReplayRecorder
     | THREE.AnimationClip
@@ -28,6 +37,7 @@ export type KhrReplayTracksInput =
 interface MutableTrackBuffers {
     nodeName: string;
     targetUuid?: string;
+    head: number;
     count: number;
     capacity: number;
     times: Float32Array;
@@ -35,13 +45,16 @@ interface MutableTrackBuffers {
     quaternions: Float32Array;
 }
 
-const INITIAL_CAPACITY = 64;
+const DEFAULT_MAX_FRAMES = 18_000;
+const DEFAULT_MAX_DURATION_SECONDS = 600;
+const DEFAULT_INITIAL_CAPACITY = 64;
 const TIME_EPS = 1e-9;
 
-function createTrackBuffers(nodeName: string, targetUuid?: string, initialCapacity = INITIAL_CAPACITY): MutableTrackBuffers {
+function createTrackBuffers(nodeName: string, targetUuid: string | undefined, initialCapacity: number): MutableTrackBuffers {
     return {
         nodeName,
         ...(targetUuid ? { targetUuid } : {}),
+        head: 0,
         count: 0,
         capacity: initialCapacity,
         times: new Float32Array(initialCapacity),
@@ -50,14 +63,55 @@ function createTrackBuffers(nodeName: string, targetUuid?: string, initialCapaci
     };
 }
 
-function growBuffers(buf: MutableTrackBuffers): void {
-    const nextCap = buf.capacity * 2;
+function linearizeTrackBuffers(buf: MutableTrackBuffers): {
+    times: Float32Array;
+    positions: Float32Array;
+    quaternions: Float32Array;
+} {
+    const { head, count, capacity } = buf;
+    if (count === 0) {
+        return {
+            times: new Float32Array(0),
+            positions: new Float32Array(0),
+            quaternions: new Float32Array(0),
+        };
+    }
+    if (head === 0 || head + count <= capacity) {
+        return {
+            times: buf.times.slice(head, head + count),
+            positions: buf.positions.slice(head * 3, (head + count) * 3),
+            quaternions: buf.quaternions.slice(head * 4, (head + count) * 4),
+        };
+    }
+    const firstLen = capacity - head;
+    const secondLen = count - firstLen;
+    const times = new Float32Array(count);
+    times.set(buf.times.subarray(head, capacity), 0);
+    times.set(buf.times.subarray(0, secondLen), firstLen);
+
+    const positions = new Float32Array(count * 3);
+    positions.set(buf.positions.subarray(head * 3, capacity * 3), 0);
+    positions.set(buf.positions.subarray(0, secondLen * 3), firstLen * 3);
+
+    const quaternions = new Float32Array(count * 4);
+    quaternions.set(buf.quaternions.subarray(head * 4, capacity * 4), 0);
+    quaternions.set(buf.quaternions.subarray(0, secondLen * 4), firstLen * 4);
+
+    return { times, positions, quaternions };
+}
+
+function growBuffers(buf: MutableTrackBuffers, maxFrames: number): void {
+    const nextCap = Math.min(buf.capacity * 2, maxFrames);
+    if (nextCap <= buf.capacity)
+        return;
+    const linear = linearizeTrackBuffers(buf);
     const nextTimes = new Float32Array(nextCap);
-    nextTimes.set(buf.times);
+    nextTimes.set(linear.times);
     const nextPositions = new Float32Array(nextCap * 3);
-    nextPositions.set(buf.positions);
+    nextPositions.set(linear.positions);
     const nextQuats = new Float32Array(nextCap * 4);
-    nextQuats.set(buf.quaternions);
+    nextQuats.set(linear.quaternions);
+    buf.head = 0;
     buf.capacity = nextCap;
     buf.times = nextTimes;
     buf.positions = nextPositions;
@@ -116,15 +170,66 @@ export function getReplayNodePath(node: THREE.Object3D, sceneRoot?: THREE.Object
 }
 
 /**
- * Records variable-`dt` object trajectories into packed `Float32Array` timestamped buffers
- * (accumulating exact `delta` seconds per step, never hardcoded `1/60`) and builds Three.js
- * `VectorKeyframeTrack` (`.position`) and `QuaternionKeyframeTrack` (`.quaternion`) instances.
+ * Records bounded variable-`dt` object trajectories into packed `Float32Array` timestamped
+ * buffers (accumulating exact `delta` seconds per step, never hardcoded `1/60`) and builds
+ * Three.js `VectorKeyframeTrack` (`.position`) and `QuaternionKeyframeTrack` (`.quaternion`) instances.
  */
 export class KhrReplayRecorder {
+    private readonly _maxFrames: number;
+    private readonly _maxDurationSeconds: number;
+    private readonly _evictionPolicy: KhrReplayEvictionPolicy;
+    private readonly _initialCapacity: number;
     private _elapsed = 0;
     private _frameCount = 0;
+    private _droppedFrameCount = 0;
     private _recording = true;
+    private _inRecordFrame = false;
+    private _frameEvictedCount = 0;
+    private _lastEvictedTime = -Infinity;
     private readonly _tracks = new Map<string, MutableTrackBuffers>();
+
+    constructor(options: KhrReplayRecorderOptions = {}) {
+        const maxFrames = options.maxFrames ?? DEFAULT_MAX_FRAMES;
+        if (!Number.isInteger(maxFrames) || maxFrames < 1) {
+            throw new KhrValidationError(`KhrReplayRecorder: maxFrames must be an integer >= 1, got ${String(maxFrames)}`);
+        }
+        const maxDurationSeconds = options.maxDurationSeconds ?? DEFAULT_MAX_DURATION_SECONDS;
+        if (!Number.isFinite(maxDurationSeconds) || maxDurationSeconds <= 0) {
+            throw new KhrValidationError(
+                `KhrReplayRecorder: maxDurationSeconds must be finite > 0, got ${String(maxDurationSeconds)}`,
+            );
+        }
+        const evictionPolicy = options.evictionPolicy ?? "ring";
+        if (evictionPolicy !== "ring" && evictionPolicy !== "stop") {
+            throw new KhrValidationError(`KhrReplayRecorder: invalid evictionPolicy "${String(evictionPolicy)}"`);
+        }
+        const rawInitCap = options.initialCapacity ?? DEFAULT_INITIAL_CAPACITY;
+        if (!Number.isInteger(rawInitCap) || rawInitCap < 1) {
+            throw new KhrValidationError(
+                `KhrReplayRecorder: initialCapacity must be an integer >= 1, got ${String(rawInitCap)}`,
+            );
+        }
+        this._maxFrames = maxFrames;
+        this._maxDurationSeconds = maxDurationSeconds;
+        this._evictionPolicy = evictionPolicy;
+        this._initialCapacity = Math.min(rawInitCap, maxFrames);
+    }
+
+    get maxFrames(): number {
+        return this._maxFrames;
+    }
+
+    get maxDurationSeconds(): number {
+        return this._maxDurationSeconds;
+    }
+
+    get evictionPolicy(): KhrReplayEvictionPolicy {
+        return this._evictionPolicy;
+    }
+
+    get droppedFrameCount(): number {
+        return this._droppedFrameCount;
+    }
 
     get elapsedTime(): number {
         return this._elapsed;
@@ -153,6 +258,10 @@ export class KhrReplayRecorder {
     reset(): void {
         this._elapsed = 0;
         this._frameCount = 0;
+        this._droppedFrameCount = 0;
+        this._inRecordFrame = false;
+        this._frameEvictedCount = 0;
+        this._lastEvictedTime = -Infinity;
         this._tracks.clear();
     }
 
@@ -191,6 +300,20 @@ export class KhrReplayRecorder {
         this.capturePoseInternal(getReplayNodePath(object), object.position, object.quaternion, time, object.uuid);
     }
 
+    private noteEviction(evictedCount: number, time: number): void {
+        if (evictedCount <= 0)
+            return;
+        if (this._inRecordFrame) {
+            if (evictedCount > this._frameEvictedCount)
+                this._frameEvictedCount = evictedCount;
+            return;
+        }
+        if (Math.abs(time - this._lastEvictedTime) > TIME_EPS) {
+            this._droppedFrameCount += evictedCount;
+            this._lastEvictedTime = time;
+        }
+    }
+
     private capturePoseInternal(
         nodeName: string,
         position: readonly [number, number, number] | THREE.Vector3,
@@ -208,7 +331,7 @@ export class KhrReplayRecorder {
         const [px, py, pz] = readPositionTuple(position, nodeName);
         const [qx, qy, qz, qw] = readNormalizedQuatTuple(quaternion, nodeName);
 
-        let key = targetUuid ? `uuid:${targetUuid}` : `name:${nodeName}`;
+        const key = targetUuid ? `uuid:${targetUuid}` : `name:${nodeName}`;
         let buf = this._tracks.get(key);
         if (!buf && targetUuid) {
             const legacy = this._tracks.get(`name:${nodeName}`);
@@ -225,37 +348,84 @@ export class KhrReplayRecorder {
                 buf = matchingUuidTracks[0];
         }
         if (!buf) {
-            buf = createTrackBuffers(nodeName, targetUuid);
+            buf = createTrackBuffers(nodeName, targetUuid, this._initialCapacity);
             this._tracks.set(key, buf);
         }
 
-        let writeIdx = buf.count;
-        if (writeIdx > 0) {
-            const prevTime = buf.times[writeIdx - 1];
+        if (buf.count > 0) {
+            const lastSlot = (buf.head + buf.count - 1) % buf.capacity;
+            const prevTime = buf.times[lastSlot];
             if (time < prevTime - TIME_EPS) {
                 throw new KhrValidationError(
                     `KhrReplayRecorder.capturePose: non-monotonic timestamp ${time} < ${prevTime} for "${nodeName}"`,
                 );
             }
             if (Math.abs(time - prevTime) <= TIME_EPS) {
-                writeIdx -= 1;
+                this.writeSlot(buf, lastSlot, time, px, py, pz, qx, qy, qz, qw);
+                return;
             }
         }
 
-        if (writeIdx >= buf.capacity)
-            growBuffers(buf);
+        if (this._evictionPolicy === "stop") {
+            const exceedsFrames = buf.count >= this._maxFrames;
+            const exceedsDuration =
+                buf.count > 0 && time - buf.times[buf.head] > this._maxDurationSeconds + TIME_EPS;
+            if (exceedsFrames || exceedsDuration) {
+                this._recording = false;
+                return;
+            }
+        }
 
-        buf.times[writeIdx] = time;
-        const pOff = writeIdx * 3;
+        let evictedThisCall = 0;
+        if (this._evictionPolicy === "ring" && buf.count > 0) {
+            while (buf.count > 1 && time - buf.times[buf.head] > this._maxDurationSeconds + TIME_EPS) {
+                buf.head = (buf.head + 1) % buf.capacity;
+                buf.count -= 1;
+                evictedThisCall += 1;
+            }
+        }
+
+        if (buf.count === buf.capacity && buf.capacity < this._maxFrames) {
+            growBuffers(buf, this._maxFrames);
+        }
+
+        let writeSlotIdx: number;
+        if (buf.count < buf.capacity) {
+            writeSlotIdx = (buf.head + buf.count) % buf.capacity;
+            buf.count += 1;
+        }
+        else {
+            writeSlotIdx = buf.head;
+            buf.head = (buf.head + 1) % buf.capacity;
+            evictedThisCall += 1;
+        }
+
+        this.writeSlot(buf, writeSlotIdx, time, px, py, pz, qx, qy, qz, qw);
+        this.noteEviction(evictedThisCall, time);
+    }
+
+    private writeSlot(
+        buf: MutableTrackBuffers,
+        slot: number,
+        time: number,
+        px: number,
+        py: number,
+        pz: number,
+        qx: number,
+        qy: number,
+        qz: number,
+        qw: number,
+    ): void {
+        buf.times[slot] = time;
+        const pOff = slot * 3;
         buf.positions[pOff] = px;
         buf.positions[pOff + 1] = py;
         buf.positions[pOff + 2] = pz;
-        const qOff = writeIdx * 4;
+        const qOff = slot * 4;
         buf.quaternions[qOff] = qx;
         buf.quaternions[qOff + 1] = qy;
         buf.quaternions[qOff + 2] = qz;
         buf.quaternions[qOff + 3] = qw;
-        buf.count = writeIdx + 1;
     }
 
     recordFrame(
@@ -266,14 +436,42 @@ export class KhrReplayRecorder {
     ): number {
         if (!this._recording)
             return this._elapsed;
+        const nextTime = this._elapsed + deltaSeconds;
+        if (!Number.isFinite(deltaSeconds) || deltaSeconds < 0) {
+            throw new KhrValidationError(`KhrReplayRecorder.advance: expected finite delta >= 0, got ${String(deltaSeconds)}`);
+        }
+        if (this._evictionPolicy === "stop") {
+            let maxCount = 0;
+            let oldestTime = Infinity;
+            for (const buf of this._tracks.values()) {
+                if (buf.count > maxCount)
+                    maxCount = buf.count;
+                if (buf.count > 0 && buf.times[buf.head] < oldestTime)
+                    oldestTime = buf.times[buf.head];
+            }
+            if (maxCount >= this._maxFrames || (maxCount > 0 && nextTime - oldestTime > this._maxDurationSeconds + TIME_EPS)) {
+                this._recording = false;
+                return this._elapsed;
+            }
+        }
+
         const t = this.advance(deltaSeconds);
         this._frameCount += 1;
-        const iterable = entries instanceof Map ? entries.entries() : Object.entries(entries);
-        for (const [nodeName, entry] of iterable) {
-            if (isObject3D(entry))
-                this.capturePoseInternal(nodeName, entry.position, entry.quaternion, t, entry.uuid);
-            else
-                this.capturePoseInternal(nodeName, entry.position, entry.quaternion, t);
+        this._inRecordFrame = true;
+        this._frameEvictedCount = 0;
+        try {
+            const iterable = entries instanceof Map ? entries.entries() : Object.entries(entries);
+            for (const [nodeName, entry] of iterable) {
+                if (isObject3D(entry))
+                    this.capturePoseInternal(nodeName, entry.position, entry.quaternion, t, entry.uuid);
+                else
+                    this.capturePoseInternal(nodeName, entry.position, entry.quaternion, t);
+            }
+            this._droppedFrameCount += this._frameEvictedCount;
+        }
+        finally {
+            this._inRecordFrame = false;
+            this._frameEvictedCount = 0;
         }
         return t;
     }
@@ -283,12 +481,13 @@ export class KhrReplayRecorder {
         for (const buf of this._tracks.values()) {
             if (buf.count === 0)
                 continue;
+            const linear = linearizeTrackBuffers(buf);
             out.push({
                 nodeName: buf.nodeName,
                 ...(buf.targetUuid ? { targetUuid: buf.targetUuid } : {}),
-                times: buf.times.slice(0, buf.count),
-                positions: buf.positions.slice(0, buf.count * 3),
-                quaternions: buf.quaternions.slice(0, buf.count * 4),
+                times: linear.times,
+                positions: linear.positions,
+                quaternions: linear.quaternions,
             });
         }
         return out;

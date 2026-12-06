@@ -589,7 +589,7 @@ export function inspectAndNormalizeSiAsset(
         const groundAndCenter = options?.groundAndCenter ?? true;
         maxDescendantScaleBaked = descendantScaleBefore;
 
-        if (options?.flattenHierarchy && !hasArticulatedOrTaggedSubtree(root)) {
+        if (options?.flattenHierarchy && !isArticulatedOrTaggedNode(root) && !hasArticulatedOrTaggedSubtree(root)) {
             scaleApplied = bakeStaticHierarchy(root, autoFactor, groundAndCenter);
         }
         else {

@@ -295,3 +295,80 @@ test("exportReplayGlb rejects ambiguous bare node names and round-trips duplicat
     assert.equal(gltf.animations[0].name, "DualWheels");
     assert.equal(gltf.animations[0].tracks.length, 4);
 });
+
+test("gate preserves root THREE.SkinnedMesh skeleton and vertices even with flattenHierarchy: true", () => {
+    const { wrapper, skinnedMesh, bones } = buildThreeBoneSkinnedRig(false);
+    // Detach skinnedMesh with wrapper transform applied directly to skinnedMesh as root
+    wrapper.remove(skinnedMesh);
+    skinnedMesh.position.set(0.5, 0.2, -0.3);
+    skinnedMesh.rotation.set(0, 0.4, 0);
+    skinnedMesh.scale.setScalar(0.01);
+    skinnedMesh.updateMatrixWorld(true);
+    skinnedMesh.skeleton.calculateInverses();
+    skinnedMesh.bind(skinnedMesh.skeleton, skinnedMesh.matrixWorld.clone());
+    bones[1].rotation.z += 0.2;
+    bones[2].rotation.x -= 0.15;
+
+    const beforeVerts = getSkinnedWorldVertices(skinnedMesh);
+    const res = inspectAndNormalizeSiAsset(
+        skinnedMesh,
+        { min: 0.5, max: 3.0 },
+        { bake: true, flattenHierarchy: true, groundAndCenter: false },
+    );
+
+    assert.equal(res.valid, true, `issues: ${res.issues.join("; ")}`);
+    assert.ok(skinnedMesh.skeleton);
+    assert.equal(skinnedMesh.scale.x, 1);
+    assert.equal(skinnedMesh.position.lengthSq(), 0);
+    for (const b of bones) {
+        assert.equal(b.scale.x, 1);
+        assert.equal(b.scale.y, 1);
+        assert.equal(b.scale.z, 1);
+    }
+
+    const afterVerts = getSkinnedWorldVertices(skinnedMesh);
+    let maxErr = 0;
+    for (let i = 0; i < beforeVerts.length; i++) {
+        const err = beforeVerts[i].distanceTo(afterVerts[i]);
+        if (err > maxErr)
+            maxErr = err;
+    }
+    assert.ok(maxErr < 1e-4, `Root SkinnedMesh max vertex error ${maxErr} >= 1e-4 m`);
+});
+
+test("bounded replay recorder enforces maxFrames ring eviction (droppedFrameCount === 900) and stop policy", () => {
+    const ring = new KhrReplayRecorder({ maxFrames: 100, evictionPolicy: "ring" });
+    assert.equal(ring.maxFrames, 100);
+    assert.equal(ring.evictionPolicy, "ring");
+    assert.equal(ring.maxDurationSeconds, 600);
+
+    for (let i = 0; i < 1000; i++) {
+        ring.recordFrame(0.016, {
+            CarA: { position: [i, 0, 0], quaternion: [0, 0, 0, 1] },
+            CarB: { position: [0, 0, i], quaternion: [0, 0, 0, 1] },
+        });
+    }
+    assert.equal(ring.droppedFrameCount, 900);
+    const ringTracks = ring.getTracks();
+    assert.equal(ringTracks.length, 2);
+    for (const tr of ringTracks) {
+        assert.equal(tr.times.length, 100);
+        // Retained samples must be the newest 100 frames (900..999) in ascending timestamp order!
+        assert.ok(tr.times[0] < tr.times[99]);
+        const expectedFirstX = tr.nodeName === "CarA" ? 900 : 0;
+        assert.equal(tr.positions[0], expectedFirstX);
+        assert.equal(tr.positions[99 * 3 + (tr.nodeName === "CarA" ? 0 : 2)], 999);
+    }
+
+    const stopper = new KhrReplayRecorder({ maxFrames: 100, evictionPolicy: "stop" });
+    for (let i = 0; i < 1000; i++) {
+        stopper.recordFrame(0.016, { Car: { position: [i, 0, 0], quaternion: [0, 0, 0, 1] } });
+    }
+    assert.equal(stopper.isRecording, false);
+    assert.equal(stopper.frameCount, 100);
+    assert.equal(stopper.droppedFrameCount, 0);
+    const stopTracks = stopper.getTracks();
+    assert.equal(stopTracks[0].times.length, 100);
+    assert.equal(stopTracks[0].positions[0], 0);
+    assert.equal(stopTracks[0].positions[99 * 3], 99);
+});
