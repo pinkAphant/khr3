@@ -25,7 +25,9 @@ export {
     type KhrImplicitShape,
     type KhrJointDriveSpec,
     type KhrJointSpec,
+    type KhrLoadedBundle,
     type KhrPluginOptions,
+    type KhrSocketPose,
     type LoadKhrGlbOptions,
     type OmiVehicleThrusterSpec,
     type OmiVehicleWheelSpec,
@@ -93,3 +95,17 @@ export {
     releaseVehiclePanelSlot,
     toggleDrivenJoint,
 } from "./joints.js";
+export {
+    inspectAndNormalizeSiAsset,
+    type SiExtentRange,
+    type SiGateOptions,
+    type SiGateResult,
+} from "./gate.js";
+export {
+    KhrReplayRecorder,
+    exportReplayGlb,
+    type KhrReplayExportOptions,
+    type KhrReplayPose,
+    type KhrReplayTrackData,
+    type KhrReplayTracksInput,
+} from "./replay.js";

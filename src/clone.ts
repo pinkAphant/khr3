@@ -1,6 +1,6 @@
 import React, { useLayoutEffect, useRef } from "react";
 import * as THREE from "three";
-import { type KhrAssetBundle, type KhrCarConfig, type KhrCurveData, KhrValidationError } from "./types.js";
+import { type KhrAssetBundle, type KhrCarConfig, type KhrCurveData, type KhrSocketPose, KhrValidationError } from "./types.js";
 
 const mountedScenes = new WeakSet<THREE.Object3D>();
 const clonedScenes = new WeakSet<THREE.Object3D>();
@@ -182,6 +182,15 @@ export function cloneKhrBundle(bundle: KhrAssetBundle): KhrAssetBundle {
         const sockets: Record<string, [number, number, number]> = Object.create(null);
         for (const [k, v] of Object.entries(bundle.sockets))
             sockets[k] = [v[0], v[1], v[2]];
+        const socketPoses: Record<string, KhrSocketPose> = Object.create(null);
+        for (const [k, pose] of Object.entries(bundle.socketPoses)) {
+            socketPoses[k] = {
+                name: pose.name,
+                position: [pose.position[0], pose.position[1], pose.position[2]],
+                quaternion: [pose.quaternion[0], pose.quaternion[1], pose.quaternion[2], pose.quaternion[3]],
+                parentPartName: pose.parentPartName,
+            };
+        }
 
         return {
             scene,
@@ -232,6 +241,7 @@ export function cloneKhrBundle(bundle: KhrAssetBundle): KhrAssetBundle {
                 ...(p.quaternion ? { quaternion: [...p.quaternion] } : {}),
             })),
             sockets,
+            socketPoses,
             totalDynamicMass: bundle.totalDynamicMass,
             centerOfMass: [...bundle.centerOfMass],
             ...(bundle.tune ? { tune: cloneCarTune(bundle.tune) } : {}),

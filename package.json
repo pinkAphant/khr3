@@ -1,6 +1,6 @@
 {
   "name": "@khr3/core",
-  "version": "0.2.24",
+  "version": "0.2.25",
   "description": "KHR_physics_rigid_bodies + KHR_implicit_shapes loader, exporter, Rapier assembly and ecctrl vehicle rig for React Three Fiber",
   "license": "MIT",
   "type": "module",
@@ -15,6 +15,14 @@
     "./vehicle": {
       "types": "./dist/vehicle.d.ts",
       "import": "./dist/vehicle.js"
+    },
+    "./gate": {
+      "types": "./dist/gate.d.ts",
+      "import": "./dist/gate.js"
+    },
+    "./replay": {
+      "types": "./dist/replay.d.ts",
+      "import": "./dist/replay.js"
     },
     "./package.json": "./package.json"
   },
@@ -35,7 +43,7 @@
   },
   "peerDependencies": {
     "@dimforge/rapier3d-compat": "^0.19.2",
-    "@pinkaphant/ecctrl": ">=2.0.4-beta.12",
+    "@pinkaphant/ecctrl": ">=2.0.4-beta.13",
     "@react-three/fiber": "^9.0.0",
     "@react-three/rapier": "^2.2.0",
     "react": "^19.0.0",
@@ -52,7 +60,7 @@
   },
   "devDependencies": {
     "@dimforge/rapier3d-compat": "0.19.2",
-    "@pinkaphant/ecctrl": "2.0.4-beta.12",
+    "@pinkaphant/ecctrl": "2.0.4-beta.13",
     "@react-three/fiber": "^9.6.1",
     "@react-three/rapier": "^2.2.0",
     "@types/node": "^22.20.5",

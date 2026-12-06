@@ -13,6 +13,8 @@ export default defineConfig({
       entry: {
         index: "src/index.ts",
         vehicle: "src/vehicle.tsx",
+        gate: "src/gate.ts",
+        replay: "src/replay.ts",
       },
       fileName: (_format, entryName) => `${entryName}.js`,
     },

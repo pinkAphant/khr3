@@ -20,6 +20,7 @@ import {
     type KhrJointDriveSpec,
     type KhrJointSpec,
     type KhrPluginOptions,
+    type KhrSocketPose,
     KhrValidationError,
     optFiniteNum,
 } from "./types.js";
@@ -28,6 +29,8 @@ export interface KhrNodeMeta {
     nodeName: string;
     extras: Record<string, unknown>;
     worldPosition: [number, number, number];
+    worldQuaternion: [number, number, number, number];
+    parentPartName: string | null;
     inferredSocket?: string;
     contactDots?: Array<[string, [number, number, number]]>;
 }
@@ -681,6 +684,7 @@ export function decodeBreakawaySpec(raw: unknown): KhrBreakawaySpec | undefined 
 }
 
 const SOCKET_PREFIX_RE = /^(?:socket|ik)_(.+)$/i;
+const SOCKET_POSE_RE = /^(?:socket|ik)_/i;
 const SEAT_NODE_RE = /^seat(?:_[lr])?$/i;
 const _seatBox = new THREE.Box3();
 const _seatCenter = new THREE.Vector3();
@@ -717,12 +721,29 @@ export function collectNodeSockets(
     extras: Record<string, unknown>,
     sockets: Record<string, [number, number, number]>,
     isSocketNode?: KhrPluginOptions["isSocketNode"],
+    socketPoses?: Record<string, KhrSocketPose>,
+    parentPartName: string | null = null,
 ): KhrNodeMeta {
     if (extras.socketId !== undefined && (typeof extras.socketId !== "string" || extras.socketId.length === 0)) {
         throw new KhrValidationError(`Node "${name}" has invalid extras.socketId`);
     }
     obj.getWorldPosition(_wpA);
+    obj.getWorldQuaternion(_quat);
+    if (_quat.lengthSq() > 0)
+        _quat.normalize();
+    else
+        _quat.identity();
     const worldPosition: [number, number, number] = [_wpA.x, _wpA.y, _wpA.z];
+    const worldQuaternion: [number, number, number, number] = [_quat.x, _quat.y, _quat.z, _quat.w];
+
+    if (socketPoses && SOCKET_POSE_RE.test(name)) {
+        socketPoses[name] = {
+            name,
+            position: [...worldPosition],
+            quaternion: [...worldQuaternion],
+            parentPartName,
+        };
+    }
 
     let inferredSocket: string | undefined;
     const custom = isSocketNode?.(name, extras);
@@ -776,6 +797,8 @@ export function collectNodeSockets(
         nodeName: name,
         extras,
         worldPosition,
+        worldQuaternion,
+        parentPartName,
         ...(inferredSocket ? { inferredSocket } : {}),
         ...(contactDots ? { contactDots } : {}),
     };

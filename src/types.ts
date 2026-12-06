@@ -245,18 +245,28 @@ export interface KhrBodySpec {
     role: string | null;
 }
 
+export interface KhrSocketPose {
+    name: string;
+    position: [number, number, number];
+    quaternion: [number, number, number, number];
+    parentPartName: string | null;
+}
+
 export interface KhrAssetBundle {
     scene: THREE.Group;
     bodies: KhrBodySpec[];
     wheels: EcctrlWheelTag[];
     propellers: EcctrlPropellerTag[];
     sockets: Record<string, [number, number, number]>;
+    socketPoses: Record<string, KhrSocketPose>;
     totalDynamicMass: number;
     centerOfMass: [number, number, number];
     tune?: Partial<KhrCarConfig>;
     droneTune?: Partial<KhrDroneConfig>;
     flightTune?: Partial<KhrFlightConfig>;
 }
+
+export type KhrLoadedBundle = KhrAssetBundle;
 
 export interface KhrExportNodeSpec {
     nodeName: string;

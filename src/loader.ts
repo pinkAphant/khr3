@@ -36,6 +36,7 @@ import {
     type KhrFlightConfig,
     type KhrImplicitShape,
     type KhrPluginOptions,
+    type KhrSocketPose,
     KhrValidationError,
     type LoadKhrGlbOptions,
 } from "./types.js";
@@ -118,8 +119,17 @@ export function applyKhrCustomExtractors(
     }
     if (isSocketNode) {
         const sockets: Record<string, [number, number, number]> = Object.create(null);
+        const socketPoses: Record<string, KhrSocketPose> = Object.create(null);
         for (const [k, v] of Object.entries(templateBundle.sockets))
             sockets[k] = [...v];
+        for (const [k, pose] of Object.entries(templateBundle.socketPoses)) {
+            socketPoses[k] = {
+                name: pose.name,
+                position: [...pose.position],
+                quaternion: [...pose.quaternion],
+                parentPartName: pose.parentPartName,
+            };
+        }
         for (const node of meta.nodes) {
             const custom = isSocketNode(node.nodeName, node.extras);
             if (custom || node.extras.isIkAnchor === true || typeof node.extras.socketId === "string") {
@@ -127,6 +137,14 @@ export function applyKhrCustomExtractors(
                     ? custom
                     : (typeof node.extras.socketId === "string" ? node.extras.socketId : node.nodeName);
                 sockets[key] = [...node.worldPosition];
+                if (/^(?:socket|ik)_/i.test(node.nodeName)) {
+                    socketPoses[node.nodeName] ??= {
+                        name: node.nodeName,
+                        position: [...node.worldPosition],
+                        quaternion: [...node.worldQuaternion],
+                        parentPartName: node.parentPartName,
+                    };
+                }
             }
             if (node.contactDots) {
                 for (const [role, pos] of node.contactDots)
@@ -136,6 +154,7 @@ export function applyKhrCustomExtractors(
         for (const [key, pos] of meta.ikSockets)
             sockets[key] = [...pos];
         clonedBundle.sockets = sockets;
+        clonedBundle.socketPoses = socketPoses;
     }
 }
 
@@ -265,6 +284,20 @@ function buildNodeGraphLookup(
     };
 }
 
+function resolveParentPartName(
+    idx: number,
+    parentIdx: Int32Array,
+    rawNodes: readonly RawNode[],
+    nodeNames: readonly string[],
+): string | null {
+    for (let p = parentIdx[idx]; p !== -1; p = parentIdx[p]) {
+        const rawName = rawNodes[p].name;
+        if (typeof rawName === "string" && rawName.length > 0)
+            return nodeNames[p];
+    }
+    return null;
+}
+
 function findOwnerBodyIdx(idx: number, parentIdx: Int32Array, rawNodes: readonly RawNode[]): number {
     for (let p = parentIdx[idx]; p !== -1; p = parentIdx[p]) {
         if (rawNodes[p].extensions?.KHR_physics_rigid_bodies?.motion)
@@ -367,6 +400,7 @@ export function extractKhrBundleFromGltf(gltf: GLTF, options?: KhrPluginOptions)
     const { parentIdx, nodeNames, resolveObj } = buildNodeGraphLookup(gltf, rawNodes, json);
     const nodeMetas: KhrNodeMeta[] = [];
     const sockets: Record<string, [number, number, number]> = Object.create(null);
+    const socketPoses: Record<string, KhrSocketPose> = Object.create(null);
 
     for (let i = 0; i < rawNodes.length; i++) {
         const obj = resolveObj(i);
@@ -376,7 +410,8 @@ export function extractKhrBundleFromGltf(gltf: GLTF, options?: KhrPluginOptions)
         if (rawExt !== undefined && !isObj(rawExt))
             throw new KhrValidationError(`Node "${nodeNames[i]}" has invalid extensions`);
         const extras = isObj(rawNodes[i].extras) ? rawNodes[i].extras! : {};
-        nodeMetas.push(collectNodeSockets(obj, nodeNames[i], extras, sockets, options?.isSocketNode));
+        const parentPartName = resolveParentPartName(i, parentIdx, rawNodes, nodeNames);
+        nodeMetas.push(collectNodeSockets(obj, nodeNames[i], extras, sockets, options?.isSocketNode, socketPoses, parentPartName));
     }
 
     const bodies: KhrBodySpec[] = [];
@@ -566,6 +601,7 @@ export function extractKhrBundleFromGltf(gltf: GLTF, options?: KhrPluginOptions)
         wheels,
         propellers,
         sockets,
+        socketPoses,
         totalDynamicMass,
         centerOfMass,
         ...(tune ? { tune } : {}),

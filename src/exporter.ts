@@ -1,5 +1,5 @@
 import type * as THREE from "three";
-import { GLTFExporter } from "three/examples/jsm/exporters/GLTFExporter.js";
+import { GLTFExporter, type GLTFExporterOptions } from "three/examples/jsm/exporters/GLTFExporter.js";
 import { snapshotSceneWithMountedSubtrees } from "./clone.js";
 import { ensureHeadlessFileReader, packJsonToGlb, patchGlbJsonChunk } from "./glb.js";
 import { readFiniteVec3, readUnitQuat } from "./inertia.js";
@@ -347,20 +347,18 @@ function internJson(table: Record<string, unknown>[], map: Map<string, number>, 
     return idx;
 }
 
-export async function exportKhrGlb(
+export async function exportSceneToRawGlb(
     root: THREE.Object3D,
-    specs: readonly KhrExportNodeSpec[],
-    sceneExtras?: Record<string, unknown>,
+    options: Omit<GLTFExporterOptions, "binary"> = {},
 ): Promise<ArrayBuffer> {
     ensureHeadlessFileReader();
     const exportRoot = snapshotSceneWithMountedSubtrees(root);
     exportRoot.updateMatrixWorld(true);
     const exporter = new GLTFExporter();
     const swaps = isolateUnloadedTextures(exportRoot);
-    let rawBuf: ArrayBuffer;
     try {
-        const res = await exporter.parseAsync(exportRoot, { binary: true });
-        rawBuf = res instanceof ArrayBuffer ? res : packJsonToGlb(res);
+        const res = await exporter.parseAsync(exportRoot, { ...options, binary: true });
+        return res instanceof ArrayBuffer ? res : packJsonToGlb(res);
     }
     finally {
         for (const s of swaps) {
@@ -369,6 +367,14 @@ export async function exportKhrGlb(
                 c.dispose();
         }
     }
+}
+
+export async function exportKhrGlb(
+    root: THREE.Object3D,
+    specs: readonly KhrExportNodeSpec[],
+    sceneExtras?: Record<string, unknown>,
+): Promise<ArrayBuffer> {
+    const rawBuf = await exportSceneToRawGlb(root);
 
     return patchGlbJsonChunk(rawBuf, (gltf) => {
         const nodes = gltf.nodes ?? [];

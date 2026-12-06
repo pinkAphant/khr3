@@ -77,9 +77,19 @@ import {
   openTargetForLimits,
   closedTargetForLimits,
 
-  // Validation error (../src/types.ts)
+  // SI Gate & Variable-dt Replay (../src/gate.ts, ../src/replay.ts)
+  inspectAndNormalizeSiAsset,
+  KhrReplayRecorder,
+  exportReplayGlb,
+
+  // Validation error & types (../src/types.ts)
   KhrValidationError,
+  type KhrSocketPose,
+  type KhrLoadedBundle,
 } from "@khr3/core";
+
+import { inspectAndNormalizeSiAsset, type SiExtentRange, type SiGateOptions, type SiGateResult } from "@khr3/core/gate";
+import { KhrReplayRecorder, exportReplayGlb, type KhrReplayPose, type KhrReplayTrackData } from "@khr3/core/replay";
 
 import {
   KhrVehicle,
@@ -104,6 +114,7 @@ import {
 | `wheels` | `EcctrlWheelTag[]` | Decoded `OMI_vehicle_wheel` and/or `extras.ecctrlWheel` wheel tags with exact hub pivots. |
 | `propellers` | `EcctrlPropellerTag[]` | Decoded `OMI_vehicle_thruster` and/or `extras.ecctrlPropeller` rotor & thruster tags. |
 | `sockets` | `Record<string, [number, number, number]>` | Named scene-space attachment points from `extras.socketId`, `extras.isIkAnchor`, `extras.contactDots`, `scene.extras.ikSockets`, `Socket_*`/`IK_*` nodes, and `Seat_L`/`Seat_R` fallbacks. |
+| `socketPoses` | `Record<string, KhrSocketPose>` | Full socket poses (`{ name, position, quaternion, parentPartName }`) for every `Socket_*` and `IK_*` node. |
 | `totalDynamicMass` | `number` | Sum of `mass` across all non-kinematic bodies (`kg`). |
 | `centerOfMass` | `[number, number, number]` | Mass-weighted assembly center of mass in scene space (`m`). |
 | `tune` | `Partial<KhrCarConfig>` | Optional car powertrain/steering tune from `scene.extras.tune` or `scene.extras.ecctrl`. |
@@ -166,6 +177,19 @@ const jointsRef = useRef<KhrVehicleJointsHandle>(null);
   carConfig={{ transmissionMode: "auto" }}
 />
 ```
+
+---
+
+## Numeric SI Gate (`@khr3/core/gate`, [`../src/gate.ts`](../src/gate.ts))
+
+`inspectAndNormalizeSiAsset(root, expectedExtentM, options?)` measures exact world `Box3` dimensions `[w, h, l]` in SI metres (`1.0 = 1 m`, `+Y` up, `+Z` forward), checks node scales and extent bounds `[min, max]`, and optionally bakes root/node scales and offsets into geometry vertices (`{ bake: true, autoScale?, groundAndCenter? }`) so exported nodes have `[0, 0, 0]` pos/rot and `[1, 1, 1]` scale. Returns `{ valid, sizeM, scaleApplied, issues }`.
+
+---
+
+## Variable-`dt` Replay Exporter (`@khr3/core/replay`, [`../src/replay.ts`](../src/replay.ts))
+
+- **`KhrReplayRecorder`**: Accumulates variable `delta` seconds per step into packed `Float32Array` timestamped `.position` (`VectorKeyframeTrack`) and `.quaternion` (`QuaternionKeyframeTrack`) buffers (`recordFrame(delta, entries)`, `advance(delta)`, `capturePose`, `captureObject`, `toKeyframeTracks()`, `toAnimationClip(name?)`).
+- **`exportReplayGlb(tracks, sceneRoot, options?)`**: Serializes `sceneRoot` and variable-`dt` replay tracks into a binary `.glb` (`GLTFExporter` with `binary: true`, `animations: [clip]`).
 
 ---
 
