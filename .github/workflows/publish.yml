@@ -36,5 +36,11 @@ jobs:
           npm test
           npm run build
 
-      - name: Publish to npm
-        run: npm publish --access public --ignore-scripts
+      - name: Publish to npm (skip cleanly if version already published locally)
+        run: |
+          PKG_VER=$(node -p "require('./package.json').version")
+          if npm view "@khr3/core@${PKG_VER}" version >/dev/null 2>&1; then
+            echo "@khr3/core@${PKG_VER} is already published on npm; skipping duplicate publish."
+          else
+            npm publish --access public --ignore-scripts
+          fi
