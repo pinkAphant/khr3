@@ -129,12 +129,19 @@ export function snapshotSceneWithMountedSubtrees(root: THREE.Object3D): THREE.Ob
     const reattach = detachMountedSubtrees(root);
     try {
         const cloned = root.clone(true);
+        preserveSourceUuids(root, cloned);
         rebindClonedLightTargets(root, cloned);
         return cloned;
     }
     finally {
         reattach();
     }
+}
+
+function preserveSourceUuids(srcRoot: THREE.Object3D, dstRoot: THREE.Object3D): void {
+    dstRoot.uuid = srcRoot.uuid;
+    for (let i = 0; i < srcRoot.children.length; i++)
+        preserveSourceUuids(srcRoot.children[i], dstRoot.children[i]);
 }
 
 function rebindClonedLightTargets(srcRoot: THREE.Object3D, dstRoot: THREE.Object3D): void {

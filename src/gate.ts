@@ -210,14 +210,14 @@ function flipGeometryWinding(geometry: THREE.BufferGeometry): void {
 function bakeMatrixIntoMeshGeometry(
     mesh: THREE.Mesh,
     matrix: THREE.Matrix4,
-    clonedMap: Map<THREE.BufferGeometry, THREE.BufferGeometry>,
+    clonedMap: Map<THREE.Mesh, THREE.BufferGeometry>,
 ): void {
     if (!mesh.geometry)
         return;
-    let geo = clonedMap.get(mesh.geometry);
+    let geo = clonedMap.get(mesh);
     if (!geo) {
         geo = mesh.geometry.clone();
-        clonedMap.set(mesh.geometry, geo);
+        clonedMap.set(mesh, geo);
     }
     mesh.geometry = geo;
 
@@ -318,7 +318,7 @@ function bakeStaticHierarchy(
     root.updateMatrixWorld(true);
     const invParent = root.parent ? root.parent.matrixWorld.clone().invert() : new THREE.Matrix4();
     const preScaleMat = new THREE.Matrix4().makeScale(uniformAutoScale, uniformAutoScale, uniformAutoScale);
-    const clonedGeos = new Map<THREE.BufferGeometry, THREE.BufferGeometry>();
+    const clonedGeos = new Map<THREE.Mesh, THREE.BufferGeometry>();
 
     const leafScales: number[] = [];
     const worldScaleScratch = new THREE.Vector3();
@@ -397,7 +397,7 @@ function bakeNormalizedHierarchy(
         }
     });
 
-    const clonedGeos = new Map<THREE.BufferGeometry, THREE.BufferGeometry>();
+    const clonedGeos = new Map<THREE.Mesh, THREE.BufferGeometry>();
     const rootQuat = root.quaternion.clone().normalize();
     const rootPos = root.position.clone();
     const rootScale = root.scale.clone().multiplyScalar(uniformAutoScale);
