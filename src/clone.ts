@@ -131,6 +131,7 @@ export function snapshotSceneWithMountedSubtrees(root: THREE.Object3D): THREE.Ob
         const cloned = root.clone(true);
         preserveSourceUuids(root, cloned);
         rebindClonedLightTargets(root, cloned);
+        rebindClonedSkeletons(root, cloned);
         return cloned;
     }
     finally {
@@ -164,6 +165,36 @@ function rebindClonedLightTargets(srcRoot: THREE.Object3D, dstRoot: THREE.Object
     });
 }
 
+function isDescendantOrSelf(root: THREE.Object3D, candidate: THREE.Object3D): boolean {
+    let cur: THREE.Object3D | null = candidate;
+    while (cur) {
+        if (cur === root)
+            return true;
+        cur = cur.parent;
+    }
+    return false;
+}
+
+function rebindClonedSkeletons(srcRoot: THREE.Object3D, dstRoot: THREE.Object3D): void {
+    const clonedSkeletons = new Map<THREE.Skeleton, THREE.Skeleton>();
+    srcRoot.traverse((srcNode) => {
+        const srcSkinned = srcNode as THREE.SkinnedMesh;
+        if (!srcSkinned.isSkinnedMesh || !srcSkinned.skeleton)
+            return;
+        const dstSkinned = remapNode(srcRoot, srcSkinned, dstRoot) as THREE.SkinnedMesh;
+        let dstSkeleton = clonedSkeletons.get(srcSkinned.skeleton);
+        if (!dstSkeleton) {
+            const remappedBones = srcSkinned.skeleton.bones.map((bone) =>
+                isDescendantOrSelf(srcRoot, bone) ? (remapNode(srcRoot, bone, dstRoot) as THREE.Bone) : bone,
+            );
+            const clonedInverses = srcSkinned.skeleton.boneInverses.map((m) => m.clone());
+            dstSkeleton = new THREE.Skeleton(remappedBones, clonedInverses);
+            clonedSkeletons.set(srcSkinned.skeleton, dstSkeleton);
+        }
+        dstSkinned.bind(dstSkeleton, srcSkinned.bindMatrix.clone());
+    });
+}
+
 /**
  * Clones a parsed `KhrAssetBundle` in O(nodes) while sharing GPU `BufferGeometry` / `Material` buffers
  * and Rapier `Float32Array` collider vertices. Only restores subtrees belonging to `bundle.scene`.
@@ -177,6 +208,7 @@ export function cloneKhrBundle(bundle: KhrAssetBundle): KhrAssetBundle {
     try {
         const scene = bundle.scene.clone(true);
         rebindClonedLightTargets(bundle.scene, scene);
+        rebindClonedSkeletons(bundle.scene, scene);
         clonedScenes.add(scene);
         const template = templateByClone.get(bundle.scene) ?? bundle.scene;
         templateByClone.set(scene, template);

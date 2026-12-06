@@ -460,7 +460,17 @@ export function KhrVehicle({ scale, colliders, bundle, ...rest }: KhrVehicleProp
     const internalJointsRef = useRef<KhrVehicleJointsHandle | null>(null);
     const assignJointsRef = useCallback((handle: KhrVehicleJointsHandle | null) => {
         internalJointsRef.current = handle;
-        assignRef(jointsRef, handle);
+        const cleanup = assignRef(jointsRef, handle);
+        if (!handle)
+            return;
+        return () => {
+            if (internalJointsRef.current === handle)
+                internalJointsRef.current = null;
+            if (cleanup)
+                cleanup();
+            else
+                assignRef(jointsRef, null);
+        };
     }, [jointsRef]);
     useEffect(() => {
         const rb = innerRef.current?.body;
@@ -523,8 +533,24 @@ export function KhrVehicle({ scale, colliders, bundle, ...rest }: KhrVehicleProp
             else if (!handle) {
                 appliedBodyRef.current = null;
             }
-            assignRef(vehicleRef, handle);
-            assignRef(ref, handle);
+            const c1 = assignRef(vehicleRef, handle);
+            const c2 = assignRef(ref, handle);
+            if (!handle)
+                return;
+            return () => {
+                if (innerRef.current === handle) {
+                    innerRef.current = null;
+                    appliedBodyRef.current = null;
+                }
+                if (c1)
+                    c1();
+                else
+                    assignRef(vehicleRef, null);
+                if (c2)
+                    c2();
+                else
+                    assignRef(ref, null);
+            };
         },
         [world, ref, vehicleRef],
     );

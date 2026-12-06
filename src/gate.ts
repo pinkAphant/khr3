@@ -264,7 +264,43 @@ interface SkinnedMeshSnapshot {
     mesh: THREE.SkinnedMesh;
     oldMeshWorld: THREE.Matrix4;
     oldBindMatrix: THREE.Matrix4;
-    combinedScale: THREE.Vector3;
+    localBakeMatrix: THREE.Matrix4;
+}
+
+function isIdentityMatrix4(m: THREE.Matrix4, eps = 1e-7): boolean {
+    const e = m.elements;
+    return (
+        Math.abs(e[0] - 1) <= eps && Math.abs(e[4]) <= eps && Math.abs(e[8]) <= eps && Math.abs(e[12]) <= eps &&
+        Math.abs(e[1]) <= eps && Math.abs(e[5] - 1) <= eps && Math.abs(e[9]) <= eps && Math.abs(e[13]) <= eps &&
+        Math.abs(e[2]) <= eps && Math.abs(e[6]) <= eps && Math.abs(e[10] - 1) <= eps && Math.abs(e[14]) <= eps &&
+        Math.abs(e[3]) <= eps && Math.abs(e[7]) <= eps && Math.abs(e[11]) <= eps && Math.abs(e[15] - 1) <= eps
+    );
+}
+
+function extractRigidMatrix4(worldOld: THREE.Matrix4): THREE.Matrix4 {
+    const e = worldOld.elements;
+    const c0 = new THREE.Vector3(e[0], e[1], e[2]);
+    const c1 = new THREE.Vector3(e[4], e[5], e[6]);
+    const c2 = new THREE.Vector3(e[8], e[9], e[10]);
+    const det3 = c0.dot(new THREE.Vector3().crossVectors(c1, c2));
+    if (det3 < 0)
+        c0.negate();
+
+    const e0 = c0.lengthSq() > 1e-18 ? c0.clone().normalize() : new THREE.Vector3(1, 0, 0);
+    const u1 = c1.clone().addScaledVector(e0, -c1.dot(e0));
+    let e1: THREE.Vector3;
+    if (u1.lengthSq() > 1e-18) {
+        e1 = u1.normalize();
+    }
+    else {
+        const fallback = Math.abs(e0.x) < 0.9 ? new THREE.Vector3(1, 0, 0) : new THREE.Vector3(0, 1, 0);
+        e1 = fallback.addScaledVector(e0, -fallback.dot(e0)).normalize();
+    }
+    const e2 = new THREE.Vector3().crossVectors(e0, e1).normalize();
+
+    const out = new THREE.Matrix4().makeBasis(e0, e1, e2);
+    out.setPosition(e[12], e[13], e[14]);
+    return out;
 }
 
 function syncSkinnedMeshesAfterNormalize(
@@ -275,18 +311,11 @@ function syncSkinnedMeshesAfterNormalize(
     if (snapshots.length === 0)
         return;
     const processedSkeletons = new Set<THREE.Skeleton>();
-    const pos = new THREE.Vector3();
-    const quat = new THREE.Quaternion();
-    const scl = new THREE.Vector3();
     const one = new THREE.Vector3(1, 1, 1);
 
     for (const snap of snapshots) {
-        const { mesh, oldMeshWorld, oldBindMatrix, combinedScale } = snap;
-        const sMeshInv = new THREE.Matrix4().makeScale(
-            1 / combinedScale.x,
-            1 / combinedScale.y,
-            1 / combinedScale.z,
-        );
+        const { mesh, oldMeshWorld, oldBindMatrix, localBakeMatrix } = snap;
+        const sMeshInv = localBakeMatrix.clone().invert();
         const tBind = mesh.bindMode === THREE.AttachedBindMode
             ? tWorld.clone().multiply(oldMeshWorld).multiply(oldBindMatrix.clone().invert())
             : tWorld.clone();
@@ -295,15 +324,20 @@ function syncSkinnedMeshesAfterNormalize(
         if (skel && !processedSkeletons.has(skel)) {
             processedSkeletons.add(skel);
             const origInverses = oldBoneInversesBySkeleton.get(skel) ?? skel.boneInverses.map((m) => m.clone());
+            const pos = new THREE.Vector3();
+            const quat = new THREE.Quaternion();
+            const scl = new THREE.Vector3();
             for (let j = 0; j < skel.boneInverses.length; j++) {
-                const bMat = origInverses[j].clone().invert().premultiply(tBind);
-                bMat.decompose(pos, quat, scl);
-                bMat.compose(pos, quat.normalize(), one);
-                skel.boneInverses[j].copy(bMat).invert();
+                const rawBoneBind = origInverses[j].clone().invert().premultiply(tBind);
+                const rigidBoneBind = extractRigidMatrix4(rawBoneBind);
+                rigidBoneBind.decompose(pos, quat, scl);
+                rigidBoneBind.compose(pos, quat.normalize(), one);
+                skel.boneInverses[j].copy(rigidBoneBind).invert();
             }
         }
 
         mesh.bindMatrix.copy(tBind).multiply(oldBindMatrix).multiply(sMeshInv);
+        mesh.bindMatrixInverse.copy(mesh.bindMatrix).invert();
         mesh.updateMatrixWorld(true);
         mesh.computeBoundingBox();
         mesh.computeBoundingSphere();
@@ -401,82 +435,98 @@ function bakeNormalizedHierarchy(
     const rootQuat = root.quaternion.clone().normalize();
     const rootPos = root.position.clone();
     const rootScale = root.scale.clone().multiplyScalar(uniformAutoScale);
+    const sAutoMat = new THREE.Matrix4().makeScale(uniformAutoScale, uniformAutoScale, uniformAutoScale);
     const leafScales: number[] = [];
     const skinnedSnapshots: SkinnedMeshSnapshot[] = [];
 
-    const propagateNode = (node: THREE.Object3D, parentScale: THREE.Vector3): void => {
-        if (node !== root) {
-            node.position.multiply(parentScale);
-        }
-        const localScale = node === root ? rootScale : node.scale.clone();
-        const combinedScale = localScale.clone().multiply(parentScale);
-
-        const mesh = node as THREE.Mesh;
-        if ((mesh.isMesh && mesh.geometry) || (node as THREE.Bone).isBone) {
-            leafScales.push((Math.abs(combinedScale.x) + Math.abs(combinedScale.y) + Math.abs(combinedScale.z)) / 3);
-        }
-
-        if (mesh.isMesh && mesh.geometry) {
-            if (
-                Math.abs(combinedScale.x - 1) > 1e-7 ||
-                Math.abs(combinedScale.y - 1) > 1e-7 ||
-                Math.abs(combinedScale.z - 1) > 1e-7
-            ) {
-                bakeMatrixIntoMeshGeometry(
-                    mesh,
-                    new THREE.Matrix4().makeScale(combinedScale.x, combinedScale.y, combinedScale.z),
-                    clonedGeos,
-                );
-            }
-            if ((mesh as THREE.SkinnedMesh).isSkinnedMesh) {
-                const meta = preSkinnedMeta.get(mesh as THREE.SkinnedMesh);
-                if (meta) {
-                    skinnedSnapshots.push({
-                        mesh: mesh as THREE.SkinnedMesh,
-                        oldMeshWorld: meta.oldMeshWorld,
-                        oldBindMatrix: meta.oldBindMatrix,
-                        combinedScale: combinedScale.clone(),
-                    });
-                }
-            }
-        }
-
-        node.scale.set(1, 1, 1);
-        node.updateMatrix();
-        for (const child of node.children) {
-            propagateNode(child, combinedScale);
-        }
-    };
-
-    propagateNode(root, new THREE.Vector3(1, 1, 1));
-
-    const rootOffsetMat = new THREE.Matrix4().compose(
-        rootPos.clone().multiplyScalar(uniformAutoScale),
-        rootQuat,
-        new THREE.Vector3(1, 1, 1),
-    );
     const isSingleRootLeafMesh =
         (root as THREE.Mesh).isMesh &&
         !(root as THREE.SkinnedMesh).isSkinnedMesh &&
         root.children.length === 0;
 
     if (isSingleRootLeafMesh) {
-        bakeMatrixIntoMeshGeometry(root as THREE.Mesh, rootOffsetMat, clonedGeos);
+        leafScales.push((Math.abs(rootScale.x) + Math.abs(rootScale.y) + Math.abs(rootScale.z)) / 3);
+        const leafMat = new THREE.Matrix4().compose(
+            rootPos.clone().multiplyScalar(uniformAutoScale),
+            rootQuat,
+            rootScale,
+        );
+        if (!isIdentityMatrix4(leafMat)) {
+            bakeMatrixIntoMeshGeometry(root as THREE.Mesh, leafMat, clonedGeos);
+        }
+        resetNodeLocalTransform(root);
+        root.updateMatrixWorld(true);
     }
     else {
-        for (const child of root.children) {
-            child.updateMatrix();
-            const nextMat = new THREE.Matrix4().multiplyMatrices(rootOffsetMat, child.matrix);
-            const scl = new THREE.Vector3();
-            nextMat.decompose(child.position, child.quaternion, scl);
-            child.scale.set(1, 1, 1);
-            child.updateMatrix();
-        }
-    }
-    resetNodeLocalTransform(root);
-    root.updateMatrixWorld(true);
+        const oldRootRelByNode = new Map<THREE.Object3D, THREE.Matrix4>();
+        const newRootRelByNode = new Map<THREE.Object3D, THREE.Matrix4>();
+        const worldScaleScratch = new THREE.Vector3();
+        const preRootToOld = new THREE.Matrix4().multiplyMatrices(sAutoMat, invParentWorld);
 
-    const sAutoMat = new THREE.Matrix4().makeScale(uniformAutoScale, uniformAutoScale, uniformAutoScale);
+        root.traverse((node) => {
+            const wOld = new THREE.Matrix4().multiplyMatrices(preRootToOld, node.matrixWorld);
+            oldRootRelByNode.set(node, wOld);
+            if (node === root) {
+                newRootRelByNode.set(node, new THREE.Matrix4());
+            }
+            else {
+                newRootRelByNode.set(node, extractRigidMatrix4(wOld));
+            }
+            const mesh = node as THREE.Mesh;
+            if ((mesh.isMesh && mesh.geometry) || (node as THREE.Bone).isBone) {
+                node.getWorldScale(worldScaleScratch);
+                leafScales.push(
+                    ((Math.abs(worldScaleScratch.x) + Math.abs(worldScaleScratch.y) + Math.abs(worldScaleScratch.z)) / 3) *
+                        uniformAutoScale,
+                );
+            }
+        });
+
+        const applyRigidTree = (node: THREE.Object3D): void => {
+            if (node === root) {
+                resetNodeLocalTransform(root);
+            }
+            else {
+                const parentRigid = newRootRelByNode.get(node.parent!) ?? new THREE.Matrix4();
+                const ownRigid = newRootRelByNode.get(node)!;
+                const localRigid = parentRigid.clone().invert().multiply(ownRigid);
+                const dummyScale = new THREE.Vector3();
+                localRigid.decompose(node.position, node.quaternion, dummyScale);
+                node.quaternion.normalize();
+                node.scale.set(1, 1, 1);
+                node.updateMatrix();
+            }
+
+            const mesh = node as THREE.Mesh;
+            if (mesh.isMesh && mesh.geometry) {
+                const wOld = oldRootRelByNode.get(node)!;
+                const wNew = newRootRelByNode.get(node)!;
+                const localBake = wNew.clone().invert().multiply(wOld);
+                if (!isIdentityMatrix4(localBake)) {
+                    bakeMatrixIntoMeshGeometry(mesh, localBake, clonedGeos);
+                }
+                if ((mesh as THREE.SkinnedMesh).isSkinnedMesh) {
+                    const meta = preSkinnedMeta.get(mesh as THREE.SkinnedMesh);
+                    if (meta) {
+                        skinnedSnapshots.push({
+                            mesh: mesh as THREE.SkinnedMesh,
+                            oldMeshWorld: meta.oldMeshWorld,
+                            oldBindMatrix: meta.oldBindMatrix,
+                            localBakeMatrix: localBake,
+                        });
+                    }
+                }
+            }
+
+            for (const child of node.children) {
+                applyRigidTree(child);
+            }
+        };
+
+        applyRigidTree(root);
+        root.updateMatrixWorld(true);
+    }
+
     const tPreWorld = new THREE.Matrix4().multiplyMatrices(parentWorld, sAutoMat).multiply(invParentWorld);
     syncSkinnedMeshesAfterNormalize(skinnedSnapshots, oldBoneInversesBySkeleton, tPreWorld);
 

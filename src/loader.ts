@@ -1,5 +1,7 @@
 import * as THREE from "three";
+import { DRACOLoader } from "three/examples/jsm/loaders/DRACOLoader.js";
 import { GLTFLoader, type GLTF, type GLTFLoaderPlugin, type GLTFParser } from "three/examples/jsm/loaders/GLTFLoader.js";
+import { MeshoptDecoder } from "three/examples/jsm/libs/meshopt_decoder.module.js";
 import {
     collectNodeSockets,
     decodeBreakawaySpec,
@@ -42,6 +44,35 @@ import {
 } from "./types.js";
 
 export const KHR_BUNDLE_USERDATA_KEY = "khrBundle";
+export const DEFAULT_DRACO_DECODER_PATH = "https://www.gstatic.com/draco/versioned/decoders/1.5.7/";
+
+const dracoLoadersByPath = new Map<string, DRACOLoader>();
+const decoderConfiguredLoaders = new WeakSet<GLTFLoader>();
+
+export function getSharedDracoLoader(decoderPath = DEFAULT_DRACO_DECODER_PATH): DRACOLoader {
+    let draco = dracoLoadersByPath.get(decoderPath);
+    if (!draco) {
+        draco = new DRACOLoader();
+        draco.setDecoderPath(decoderPath);
+        dracoLoadersByPath.set(decoderPath, draco);
+    }
+    return draco;
+}
+
+export function attachStandardGltfDecoders(loader: GLTFLoader, dracoDecoderPath?: string | false): void {
+    if (!decoderConfiguredLoaders.has(loader)) {
+        decoderConfiguredLoaders.add(loader);
+        try {
+            loader.setMeshoptDecoder(MeshoptDecoder);
+        }
+        catch {
+            // Optional in runtimes without WebAssembly support
+        }
+    }
+    if (dracoDecoderPath !== false && (dracoDecoderPath !== undefined || typeof Worker !== "undefined")) {
+        loader.setDRACOLoader(getSharedDracoLoader(dracoDecoderPath ?? DEFAULT_DRACO_DECODER_PATH));
+    }
+}
 
 const HEADLESS_TEXTURE_EXT_NAMES = ["EXT_texture_webp", "EXT_texture_avif", "KHR_texture_basisu"] as const;
 const _nodePos = new THREE.Vector3();
@@ -646,6 +677,8 @@ export async function loadKhrGlb(source: ArrayBuffer | Uint8Array, options?: Loa
             : source.buffer.slice(source.byteOffset, source.byteOffset + source.byteLength) as ArrayBuffer);
     validateGlbHeader(buf);
     const loader = options?.loader ?? new GLTFLoader();
+    if (!options?.loader || options?.dracoDecoderPath !== undefined)
+        attachStandardGltfDecoders(loader, options?.dracoDecoderPath);
     const plugin = createKhrGltfPlugin(options);
     loader.register(plugin);
     try {

@@ -33,7 +33,13 @@ export {
     type OmiVehicleWheelSpec,
     type UseKhrGlbOptions,
 } from "./types.js";
-export { createKhrGltfPlugin, loadKhrGlb } from "./loader.js";
+export {
+    DEFAULT_DRACO_DECODER_PATH,
+    attachStandardGltfDecoders,
+    createKhrGltfPlugin,
+    getSharedDracoLoader,
+    loadKhrGlb,
+} from "./loader.js";
 export { exportKhrGlb, patchGlbJsonChunk } from "./exporter.js";
 export {
     applyFlapAerodynamics,

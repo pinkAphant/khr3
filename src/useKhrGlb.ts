@@ -1,8 +1,8 @@
-import { useMemo } from "react";
+import { useEffect, useMemo, useRef } from "react";
 import { useLoader } from "@react-three/fiber";
 import { GLTFLoader, type GLTF, type GLTFLoaderPlugin, type GLTFParser } from "three/examples/jsm/loaders/GLTFLoader.js";
 import { cloneKhrBundle, disposeKhrBundle } from "./clone.js";
-import { KHR_BUNDLE_USERDATA_KEY, applyKhrCustomExtractors, createKhrGltfPlugin } from "./loader.js";
+import { KHR_BUNDLE_USERDATA_KEY, applyKhrCustomExtractors, attachStandardGltfDecoders, createKhrGltfPlugin } from "./loader.js";
 import { type KhrAssetBundle, KhrValidationError, type UseKhrGlbOptions } from "./types.js";
 
 const cachedTemplates = new WeakMap<typeof GLTFLoader, Map<string, KhrAssetBundle>>();
@@ -51,27 +51,31 @@ const fnIds = new WeakMap<NonNullable<UseKhrGlbOptions["extendLoader"]>, number>
 let nextFnId = 1;
 const scopedRegistry = new Map<string, Map<string, ScopedLoaderEntry>>();
 
-function configureKhrLoader(loader: GLTFLoader): void {
-    if (configuredLoaders.has(loader))
-        return;
-    configuredLoaders.add(loader);
-    loader.register(khrPlugin as (parser: GLTFParser) => GLTFLoaderPlugin);
+function configureKhrLoader(loader: GLTFLoader, dracoDecoderPath?: string | false): void {
+    if (!configuredLoaders.has(loader)) {
+        configuredLoaders.add(loader);
+        loader.register(khrPlugin as (parser: GLTFParser) => GLTFLoaderPlugin);
+    }
+    attachStandardGltfDecoders(loader, dracoDecoderPath);
 }
 
 function hasCustomLoaderOpts(options?: UseKhrGlbOptions): options is UseKhrGlbOptions {
-    return Boolean(options?.extendLoader || options?.cacheKey !== undefined);
+    return Boolean(options?.extendLoader || options?.cacheKey !== undefined || options?.dracoDecoderPath !== undefined);
 }
 
 function getLoaderCacheKey(options: UseKhrGlbOptions): string {
+    const dracoSuffix = options.dracoDecoderPath !== undefined ? `:draco=${String(options.dracoDecoderPath)}` : "";
     if (options.cacheKey !== undefined)
-        return `key:${options.cacheKey}`;
-    const fn = options.extendLoader!;
+        return `key:${options.cacheKey}${dracoSuffix}`;
+    if (!options.extendLoader)
+        return `default${dracoSuffix}`;
+    const fn = options.extendLoader;
     let id = fnIds.get(fn);
     if (id === undefined) {
         id = nextFnId++;
         fnIds.set(fn, id);
     }
-    return `fn:${id}`;
+    return `fn:${id}${dracoSuffix}`;
 }
 
 export function createScopedGltfLoaderClass(): typeof GLTFLoader {
@@ -90,7 +94,7 @@ function clearCachedTemplate(Proto: typeof GLTFLoader, url: string): void {
     templates?.delete(url);
     useLoader.clear(Proto, url);
     if (template)
-        disposeKhrBundle(template);
+        disposeKhrBundle(template, { disposeTemplate: true });
 }
 
 function getScopedLoaderEntry(url: string, options: UseKhrGlbOptions): ScopedLoaderEntry {
@@ -104,10 +108,11 @@ function getScopedLoaderEntry(url: string, options: UseKhrGlbOptions): ScopedLoa
     if (!entry) {
         const Proto = createScopedGltfLoaderClass();
         const extend = options.extendLoader;
+        const dracoPath = options.dracoDecoderPath;
         const created: ScopedLoaderEntry = {
             Proto,
             registerExtensions: (target: GLTFLoader) => {
-                configureKhrLoader(target);
+                configureKhrLoader(target, dracoPath);
                 if (extend && !customExtendedLoaders.has(target)) {
                     try {
                         extend(target);
@@ -141,12 +146,24 @@ export function useKhrGlb(url: string, options?: UseKhrGlbOptions): KhrAssetBund
     const template = gltf.userData[KHR_BUNDLE_USERDATA_KEY] as KhrAssetBundle | undefined;
     if (!template)
         throw new KhrValidationError(`useKhrGlb: missing "${KHR_BUNDLE_USERDATA_KEY}" on loaded GLTF for "${url}"`);
-    return useMemo(() => {
-        const cloned = cloneKhrBundle(template);
+    const cloned = useMemo(() => {
+        const next = cloneKhrBundle(template);
         if (extractRole || isSocketNode)
-            applyKhrCustomExtractors(cloned, template, extractRole, isSocketNode);
-        return cloned;
+            applyKhrCustomExtractors(next, template, extractRole, isSocketNode);
+        return next;
     }, [template, extractRole, isSocketNode]);
+    const mountsRef = useRef(0);
+    useEffect(() => {
+        mountsRef.current += 1;
+        return () => {
+            mountsRef.current -= 1;
+            queueMicrotask(() => {
+                if (mountsRef.current === 0)
+                    disposeKhrBundle(cloned);
+            });
+        };
+    }, [cloned]);
+    return cloned;
 }
 
 export namespace useKhrGlb {

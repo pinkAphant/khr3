@@ -94,11 +94,15 @@ export interface KhrPluginOptions {
 
 export interface LoadKhrGlbOptions extends KhrPluginOptions {
     loader?: GLTFLoader;
+    /** Path/URL to Draco WASM/JS decoders (`false` disables attaching `DRACOLoader`). */
+    dracoDecoderPath?: string | false;
 }
 
 export interface UseKhrGlbOptions extends KhrPluginOptions {
     extendLoader?: (loader: GLTFLoader) => void;
     cacheKey?: string;
+    /** Path/URL to Draco WASM/JS decoders (`false` disables attaching `DRACOLoader`). */
+    dracoDecoderPath?: string | false;
 }
 
 export interface OmiVehicleWheelSpec {
@@ -349,9 +353,20 @@ export function optFiniteNum(v: unknown, label: string, nonNeg = false): number 
     return v;
 }
 
-export function assignRef<T>(ref: Ref<T> | undefined, value: T | null): void {
-    if (typeof ref === "function")
-        ref(value);
-    else if (ref && typeof ref === "object")
+export function assignRef<T>(ref: Ref<T> | undefined, value: T | null): (() => void) | undefined {
+    if (typeof ref === "function") {
+        const cleanup = ref(value);
+        return typeof cleanup === "function" ? cleanup : undefined;
+    }
+    if (ref && typeof ref === "object") {
         (ref as MutableRefObject<T | null>).current = value;
+        if (value !== null) {
+            return () => {
+                if ((ref as MutableRefObject<T | null>).current === value) {
+                    (ref as MutableRefObject<T | null>).current = null;
+                }
+            };
+        }
+    }
+    return undefined;
 }

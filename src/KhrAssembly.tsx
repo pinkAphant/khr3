@@ -1,7 +1,7 @@
 import React, { useCallback, useContext, useEffect, useImperativeHandle, useMemo, useRef } from "react";
 import * as THREE from "three";
-import type { ThreeElements } from "@react-three/fiber";
-import { RigidBody, useBeforePhysicsStep, useRapier, type RapierRigidBody, type RigidBodyProps } from "@react-three/rapier";
+import { useFrame, type ThreeElements } from "@react-three/fiber";
+import { RigidBody, useRapier, type RapierRigidBody, type RigidBodyProps } from "@react-three/rapier";
 import { useCustomGravity } from "@pinkaphant/ecctrl/gravity";
 import { BundleSceneHost, MountSubtreeSlot, captureSubtreeOrigins, type SubtreeOrigin } from "./clone.js";
 import {
@@ -649,12 +649,13 @@ export function KhrAssembly({
         }
     }, []);
 
-    useBeforePhysicsStep((steppingWorld) => {
-        if (!enableCustomGravity || steppingWorld.timestep <= 0)
+    const { world } = useRapier();
+    useFrame(() => {
+        if (!enableCustomGravity || world.timestep <= 0)
             return;
         for (const rb of bodiesRef.current.values()) {
-            if (isLiveRapierBody(steppingWorld, rb) && rb.isDynamic())
-                applyGravityField(rb, steppingWorld.timestep);
+            if (isLiveRapierBody(world, rb) && rb.isDynamic())
+                applyGravityField(rb, world.timestep);
         }
     });
 
