@@ -354,6 +354,95 @@ export function isJointOpen(rt: JointRuntime): boolean {
     return Math.abs(cur - openTgt) < Math.abs(cur - closedTgt);
 }
 
+/**
+ * 3-stage automotive door detent latch state (`CLICK-CLACK`):
+ * - `0` (`LATCHED`): `0.000 rad`, `(kp, kd) = (140, 22)` + rigid `[0, 0]` closed limit once `|\theta| < 0.03 rad`
+ * - `1` (`AJAR_CLICK`): `0.14 rad` (`8°` safety catch), `(kp, kd) = (45, 10)`
+ * - `2` (`OPEN_DETENT`): `1.05 rad` (`60°` check-strap stop, clamped to joint limits), `(kp, kd) = (65, 12)`
+ */
+export const DOOR_DETENT_STATE = {
+    LATCHED: 0,
+    AJAR_CLICK: 1,
+    OPEN_DETENT: 2,
+} as const;
+
+export type DoorDetentState = (typeof DOOR_DETENT_STATE)[keyof typeof DOOR_DETENT_STATE];
+
+export const DOOR_DETENT_AJAR_RAD = 0.14;
+export const DOOR_DETENT_OPEN_RAD = 1.05;
+export const DOOR_LATCH_CLOSE_TOL_RAD = 0.03;
+
+export function resolveDoorDetentTarget(
+    limits: readonly [number, number],
+    detent: DoorDetentState,
+): { readonly targetRad: number; readonly stiffness: number; readonly damping: number } {
+    const closed = closedTargetForLimits(limits);
+    const fullOpen = openTargetForLimits(limits);
+    const sign = fullOpen < closed ? -1 : 1;
+    const maxMag = Math.abs(fullOpen - closed);
+    if (detent === DOOR_DETENT_STATE.LATCHED) {
+        return { targetRad: closed, stiffness: 140, damping: 22 };
+    }
+    if (detent === DOOR_DETENT_STATE.AJAR_CLICK) {
+        return {
+            targetRad: closed + sign * Math.min(maxMag, DOOR_DETENT_AJAR_RAD),
+            stiffness: 45,
+            damping: 10,
+        };
+    }
+    return {
+        targetRad: closed + sign * Math.min(maxMag, DOOR_DETENT_OPEN_RAD),
+        stiffness: 65,
+        damping: 12,
+    };
+}
+
+/**
+ * Drives a revolute door `JointRuntime` into one of its 3 physical detent states (`LATCHED`, `AJAR_CLICK`, `OPEN_DETENT`).
+ * When slamming toward `LATCHED` from an open angle (`|\theta - closed| > 0.03 rad`), keeps `[min, max]` limits unlocked
+ * so the Rapier motor physically swings the door shut before engaging `applyClosedLatch` + chassis slam impulse on arrival.
+ */
+export function applyDoorDetentState(rt: JointRuntime, detent: DoorDetentState): number {
+    if (rt.detached || !rt.rapierJoint || rt.kind !== "revolute" || !rt.limits)
+        return 0;
+    const { targetRad, stiffness, damping } = resolveDoorDetentTarget(rt.limits, detent);
+    const closed = closedTargetForLimits(rt.limits);
+    const curAngle = rt.getCoordinate();
+    const unit = rt.rapierJoint as RAPIER.RevoluteImpulseJoint;
+
+    rt.unlatched = detent !== DOOR_DETENT_STATE.LATCHED;
+    rt.positionTarget = targetRad;
+    unit.configureMotorPosition(targetRad, stiffness, damping);
+
+    if (detent === DOOR_DETENT_STATE.LATCHED && Math.abs(curAngle - closed) <= DOOR_LATCH_CLOSE_TOL_RAD) {
+        unit.setLimits(closed, closed);
+    } else {
+        unit.setLimits(rt.limits[0], rt.limits[1]);
+    }
+    if (rt.parentBody?.isDynamic())
+        rt.parentBody.wakeUp();
+    if (rt.childBody?.isDynamic())
+        rt.childBody.wakeUp();
+    return targetRad;
+}
+
+/**
+ * Computes the body-roll door-slam torque impulse `\vec{\tau}_{slam} = s \cdot (0.045 M_{chassis}) \hat{e}_{z,body}`
+ * in world space (rocks the sprung chassis ~1.5° on suspension springs when the latch clicks shut).
+ */
+export function computeDoorSlamTorqueImpulse(
+    sideSign: 1 | -1,
+    chassisMassKg: number,
+    bodyZAxisWorld: readonly [number, number, number],
+    out: [number, number, number] = [0, 0, 0],
+): [number, number, number] {
+    const mag = sideSign * 0.045 * Math.max(100, chassisMassKg);
+    out[0] = bodyZAxisWorld[0] * mag;
+    out[1] = bodyZAxisWorld[1] * mag;
+    out[2] = bodyZAxisWorld[2] * mag;
+    return out;
+}
+
 /** Walks ancestors of a raycast hit object to find the owning articulated joint runtime. */
 export function resolveHitJoint(
     byObject: ReadonlyMap<THREE.Object3D, JointRuntime>,
