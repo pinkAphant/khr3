@@ -1,7 +1,20 @@
 import * as THREE from "three";
 import { ConvexGeometry } from "three/examples/jsm/geometries/ConvexGeometry.js";
-import type { RapierRigidBody } from "@react-three/rapier";
 import { type KhrBodySpec, type KhrColliderShape, type KhrColliderSpec, KhrValidationError } from "./types.js";
+
+export interface RapierBodyMassTarget {
+    readonly handle: number;
+    numColliders(): number;
+    collider(index: number): { setDensity(density: number): void };
+    setAdditionalMassProperties(
+        mass: number,
+        centerOfMass: { x: number; y: number; z: number },
+        principalAngularInertia: { x: number; y: number; z: number },
+        angularInertiaLocalFrame: { x: number; y: number; z: number; w: number },
+        wakeUp: boolean,
+    ): void;
+    recomputeMassPropertiesFromColliders(): void;
+}
 
 export type Vec3Tuple = [number, number, number];
 export type QuatTuple = [number, number, number, number];
@@ -141,6 +154,27 @@ export function extractMeshColliderShape(targetObj: THREE.Object3D, meshNodeName
     return { type: "trimesh", vertices: new Float32Array(verts), indices: new Uint32Array(indices), meshNodeName };
 }
 
+export interface PolyhedralMassOptions {
+    /**
+     * When `true`, throws `KhrValidationError` if a closed watertight mesh has negative signed
+     * volume (inward-pointing / inverted triangle winding). Defaults to `false`.
+     */
+    rejectInvertedWinding?: boolean;
+    /** Optional mesh label included in `KhrValidationError` diagnostics. */
+    label?: string;
+}
+
+export interface PolyhedralMassProps {
+    /** Enclosed 3D volume (m^3) for closed watertight meshes, or surface area (m^2) for open shells. */
+    readonly volume: number;
+    readonly isVolumetric: boolean;
+    readonly isClosed: boolean;
+    readonly isInvertedWinding: boolean;
+    readonly com: Vec3Tuple;
+    readonly inertia: Vec3Tuple;
+    readonly inertiaFrame: QuatTuple;
+}
+
 /**
  * Exact 3x3 symmetric Jacobi eigendecomposition returning positive principal inertia diagonal
  * and right-handed `SO(3)` principal frame quaternion `[x, y, z, w]`.
@@ -153,6 +187,12 @@ export function jacobiPrincipalInertia(
     ixz: number,
     iyz: number,
 ): { inertia: Vec3Tuple; inertiaFrame: QuatTuple } {
+    if (
+        !Number.isFinite(ixx) || !Number.isFinite(iyy) || !Number.isFinite(izz) ||
+        !Number.isFinite(ixy) || !Number.isFinite(ixz) || !Number.isFinite(iyz)
+    ) {
+        throw new KhrValidationError("jacobiPrincipalInertia: inertia tensor contains non-finite entries");
+    }
     const a: [Vec3Tuple, Vec3Tuple, Vec3Tuple] = [
         [ixx, ixy, ixz],
         [ixy, iyy, iyz],
@@ -163,8 +203,8 @@ export function jacobiPrincipalInertia(
         [0, 1, 0],
         [0, 0, 1],
     ];
-    for (let iter = 0; iter < 32; iter++) {
-        const tr = Math.max(a[0][0] + a[1][1] + a[2][2], 0);
+    for (let iter = 0; iter < 64; iter++) {
+        const tr = Math.max(Math.abs(a[0][0]) + Math.abs(a[1][1]) + Math.abs(a[2][2]), 1e-30);
         let p = 0, q = 1, maxOff = Math.abs(a[0][1]);
         if (Math.abs(a[0][2]) > maxOff) {
             p = 0;
@@ -176,7 +216,7 @@ export function jacobiPrincipalInertia(
             q = 2;
             maxOff = Math.abs(a[1][2]);
         }
-        if (maxOff <= 1e-12 * tr)
+        if (maxOff <= 1e-13 * tr)
             break;
         const apq = a[p][q], app = a[p][p], aqq = a[q][q];
         const tau = (aqq - app) / (2 * apq);
@@ -195,6 +235,19 @@ export function jacobiPrincipalInertia(
             v[i][q] = s * vip + c * viq;
         }
     }
+    const i0 = a[0][0], i1 = a[1][1], i2 = a[2][2];
+    if (!Number.isFinite(i0) || !Number.isFinite(i1) || !Number.isFinite(i2) || i0 <= 0 || i1 <= 0 || i2 <= 0) {
+        throw new KhrValidationError(
+            `jacobiPrincipalInertia: principal moments must be positive finite values (got [${i0}, ${i1}, ${i2}])`,
+        );
+    }
+    const sorted = [i0, i1, i2].sort((x, y) => x - y);
+    if (sorted[0] + sorted[1] < sorted[2] - 1e-7 * Math.max(1, sorted[2])) {
+        throw new KhrValidationError(
+            `jacobiPrincipalInertia: principal moments [${sorted[0]}, ${sorted[1]}, ${sorted[2]}] violate triangle inequality Ia + Ib >= Ic`,
+        );
+    }
+
     const det = v[0][0] * (v[1][1] * v[2][2] - v[1][2] * v[2][1])
         - v[0][1] * (v[1][0] * v[2][2] - v[1][2] * v[2][0])
         + v[0][2] * (v[1][0] * v[2][1] - v[1][1] * v[2][0]);
@@ -211,7 +264,7 @@ export function jacobiPrincipalInertia(
     );
     const q = new THREE.Quaternion().setFromRotationMatrix(mat).normalize();
     return {
-        inertia: [a[0][0], a[1][1], a[2][2]],
+        inertia: [i0, i1, i2],
         inertiaFrame: [q.x, q.y, q.z, q.w],
     };
 }
@@ -220,6 +273,7 @@ interface ShapeUnitMassProps {
     /** Measure weight (3D volume in m^3 for solid shapes; 2D area in m^2 only for open zero-volume triangle shells). */
     measure: number;
     isVolumetric: boolean;
+    isInvertedWinding?: boolean;
     centroid: THREE.Vector3;
     /** Unit-mass 3x3 inertia tensor `[ixx, iyy, izz, ixy, ixz, iyz]` about `centroid` in shape local axes. */
     unitTensor: [number, number, number, number, number, number];
@@ -228,17 +282,28 @@ interface ShapeUnitMassProps {
 /**
  * Exact 3D signed-tetrahedron divergence integration for closed solid triangle meshes.
  */
-function integrateClosedMeshProps(vertices: Float32Array, indices: Uint32Array | null): ShapeUnitMassProps | null {
+function integrateClosedMeshProps(
+    vertices: Float32Array,
+    indices: Uint32Array | null,
+    options?: PolyhedralMassOptions,
+): ShapeUnitMassProps | null {
     const triCount = indices ? Math.floor(indices.length / 3) : Math.floor(vertices.length / 9);
     if (triCount < 4)
         return null;
 
     let rx = 0, ry = 0, rz = 0;
     const vCount = Math.floor(vertices.length / 3);
+    if (vCount < 4)
+        return null;
     for (let i = 0; i < vCount; i++) {
-        rx += vertices[i * 3];
-        ry += vertices[i * 3 + 1];
-        rz += vertices[i * 3 + 2];
+        const vx = vertices[i * 3];
+        const vy = vertices[i * 3 + 1];
+        const vz = vertices[i * 3 + 2];
+        if (!Number.isFinite(vx) || !Number.isFinite(vy) || !Number.isFinite(vz))
+            return null;
+        rx += vx;
+        ry += vy;
+        rz += vz;
     }
     rx /= vCount;
     ry /= vCount;
@@ -250,9 +315,14 @@ function integrateClosedMeshProps(vertices: Float32Array, indices: Uint32Array |
     let cxy120 = 0, cxz120 = 0, cyz120 = 0;
 
     for (let t = 0; t < triCount; t++) {
-        const i0 = (indices ? indices[t * 3] : t * 3) * 3;
-        const i1 = (indices ? indices[t * 3 + 1] : t * 3 + 1) * 3;
-        const i2 = (indices ? indices[t * 3 + 2] : t * 3 + 2) * 3;
+        const idx0 = indices ? indices[t * 3] : t * 3;
+        const idx1 = indices ? indices[t * 3 + 1] : t * 3 + 1;
+        const idx2 = indices ? indices[t * 3 + 2] : t * 3 + 2;
+        if (idx0 >= vCount || idx1 >= vCount || idx2 >= vCount)
+            return null;
+        const i0 = idx0 * 3;
+        const i1 = idx1 * 3;
+        const i2 = idx2 * 3;
         const ax = vertices[i0] - rx, ay = vertices[i0 + 1] - ry, az = vertices[i0 + 2] - rz;
         const bx = vertices[i1] - rx, by = vertices[i1 + 1] - ry, bz = vertices[i1 + 2] - rz;
         const cx = vertices[i2] - rx, cy = vertices[i2 + 1] - ry, cz = vertices[i2 + 2] - rz;
@@ -272,10 +342,16 @@ function integrateClosedMeshProps(vertices: Float32Array, indices: Uint32Array |
         cyz120 += det * (sy * sz + ay * az + by * bz + cy * cz);
     }
 
-    const sign = vol6 < 0 ? -1 : 1;
+    const isInvertedWinding = vol6 < 0;
+    const sign = isInvertedWinding ? -1 : 1;
     const volume = (sign * vol6) / 6;
     if (!(volume > 1e-9))
         return null;
+    if (isInvertedWinding && options?.rejectInvertedWinding) {
+        throw new KhrValidationError(
+            `Collider mesh "${options.label ?? "trimesh"}" has inverted triangle winding (negative signed volume ${(-volume).toExponential(3)} m^3)`,
+        );
+    }
 
     const invV = 1 / volume;
     const comRelX = (sign * cx24) / (24 * volume);
@@ -298,6 +374,7 @@ function integrateClosedMeshProps(vertices: Float32Array, indices: Uint32Array |
     return {
         measure: volume,
         isVolumetric: true,
+        isInvertedWinding,
         centroid: new THREE.Vector3(rx + comRelX, ry + comRelY, rz + comRelZ),
         unitTensor: [ixx, iyy, izz, -cxy, -cxz, -cyz],
     };
@@ -484,6 +561,8 @@ function isWatertightClosedMesh(vertices: Float32Array, indices: Uint32Array | n
         return false;
 
     const vCount = Math.floor(vertices.length / 3);
+    if (vCount < 4)
+        return false;
     const canonIds = new Int32Array(vCount);
     const seenVertex = new Map<string, number>();
     let nextCanon = 0;
@@ -491,6 +570,8 @@ function isWatertightClosedMesh(vertices: Float32Array, indices: Uint32Array | n
         const vx = vertices[i * 3];
         const vy = vertices[i * 3 + 1];
         const vz = vertices[i * 3 + 2];
+        if (!Number.isFinite(vx) || !Number.isFinite(vy) || !Number.isFinite(vz))
+            return false;
         const key = `${Math.round(vx * 1e5)},${Math.round(vy * 1e5)},${Math.round(vz * 1e5)}`;
         let cid = seenVertex.get(key);
         if (cid === undefined) {
@@ -507,9 +588,14 @@ function isWatertightClosedMesh(vertices: Float32Array, indices: Uint32Array | n
     const undirectedCounts = new Map<string, number>();
     let validTris = 0;
     for (let t = 0; t < triCount; t++) {
-        const a = canonIds[indices ? indices[t * 3] : t * 3];
-        const b = canonIds[indices ? indices[t * 3 + 1] : t * 3 + 1];
-        const c = canonIds[indices ? indices[t * 3 + 2] : t * 3 + 2];
+        const i0 = indices ? indices[t * 3] : t * 3;
+        const i1 = indices ? indices[t * 3 + 1] : t * 3 + 1;
+        const i2 = indices ? indices[t * 3 + 2] : t * 3 + 2;
+        if (i0 >= vCount || i1 >= vCount || i2 >= vCount)
+            return false;
+        const a = canonIds[i0];
+        const b = canonIds[i1];
+        const c = canonIds[i2];
         if (a === b || b === c || c === a)
             continue;
         validTris++;
@@ -540,7 +626,7 @@ function isWatertightClosedMesh(vertices: Float32Array, indices: Uint32Array | n
     return true;
 }
 
-function unitInertiaForShape(shape: KhrColliderShape): ShapeUnitMassProps {
+function unitInertiaForShape(shape: KhrColliderShape, ownerLabel?: string): ShapeUnitMassProps {
     if (shape.type === "box") {
         const [x, y, z] = shape.size;
         return {
@@ -560,9 +646,32 @@ function unitInertiaForShape(shape: KhrColliderShape): ShapeUnitMassProps {
             unitTensor: [i, i, i, 0, 0, 0],
         };
     }
+    if (shape.type === "plane") {
+        const sx = shape.sizeX;
+        const sz = shape.sizeZ;
+        if (sx === 0 && sz === 0) {
+            throw new KhrValidationError(
+                `Infinite plane collider${ownerLabel ? ` on dynamic node "${ownerLabel}"` : ""} has zero volumetric measure and requires explicit motion.inertiaDiagonal`,
+            );
+        }
+        if (!Number.isFinite(sx) || !Number.isFinite(sz) || sx <= 0 || sz <= 0) {
+            throw new KhrValidationError(
+                `Invalid plane dimensions [${sx}, ${sz}]${ownerLabel ? ` on "${ownerLabel}"` : ""}`,
+            );
+        }
+        const ixx = (sz * sz) / 12;
+        const iyy = (sx * sx + sz * sz) / 12;
+        const izz = (sx * sx) / 12;
+        return {
+            measure: sx * sz,
+            isVolumetric: false,
+            centroid: new THREE.Vector3(),
+            unitTensor: [ixx, iyy, izz, 0, 0, 0],
+        };
+    }
     if (shape.type === "trimesh") {
         const closed = isWatertightClosedMesh(shape.vertices, shape.indices)
-            ? integrateClosedMeshProps(shape.vertices, shape.indices)
+            ? integrateClosedMeshProps(shape.vertices, shape.indices, { label: shape.meshNodeName })
             : null;
         return closed ?? integrateSurfaceShellProps(shape.vertices, shape.indices, shape.meshNodeName);
     }
@@ -573,7 +682,7 @@ function unitInertiaForShape(shape: KhrColliderShape): ShapeUnitMassProps {
                 const hullGeo = new ConvexGeometry(pts);
                 const pos = hullGeo.getAttribute("position");
                 const closed = pos && pos.count >= 12
-                    ? integrateClosedMeshProps(pos.array as Float32Array, null)
+                    ? integrateClosedMeshProps(pos.array as Float32Array, null, { label: shape.meshNodeName })
                     : null;
                 hullGeo.dispose();
                 if (closed)
@@ -590,6 +699,9 @@ function unitInertiaForShape(shape: KhrColliderShape): ShapeUnitMassProps {
     }
     const r = shape.radiusTop;
     const h = shape.height;
+    if (!Number.isFinite(r) || r <= 0 || !Number.isFinite(h) || h < 0 || Math.abs(r - shape.radiusBottom) > 1e-6) {
+        throw new KhrValidationError(`Invalid ${shape.type} dimensions (h=${h}, rTop=${r}, rBottom=${shape.radiusBottom})`);
+    }
     if (shape.type === "capsule") {
         const cylVol = Math.PI * r * r * h;
         const totVol = cylVol + (4 / 3) * Math.PI * r * r * r;
@@ -604,6 +716,9 @@ function unitInertiaForShape(shape: KhrColliderShape): ShapeUnitMassProps {
             unitTensor: [ix, iy, ix, 0, 0, 0],
         };
     }
+    if (!(h > 0)) {
+        throw new KhrValidationError(`Invalid cylinder height ${h}`);
+    }
     const ix = (3 * r * r + h * h) / 12;
     return {
         measure: Math.PI * r * r * h,
@@ -614,16 +729,60 @@ function unitInertiaForShape(shape: KhrColliderShape): ShapeUnitMassProps {
 }
 
 /**
+ * Computes exact polyhedral volume (or surface area for open shells), center of mass, and principal
+ * inertia tensor for a triangle mesh, with optional `rejectInvertedWinding` policy.
+ */
+export function computePolyhedralMassProperties(
+    vertices: Float32Array,
+    indices: Uint32Array | null,
+    mass = 1,
+    options?: PolyhedralMassOptions,
+): PolyhedralMassProps {
+    if (!Number.isFinite(mass) || mass <= 0) {
+        throw new KhrValidationError(`computePolyhedralMassProperties: expected positive finite mass, got ${String(mass)}`);
+    }
+    const label = options?.label ?? "polyhedron";
+    const isClosed = isWatertightClosedMesh(vertices, indices);
+    const closedProps = isClosed ? integrateClosedMeshProps(vertices, indices, options) : null;
+    const props = closedProps ?? integrateSurfaceShellProps(vertices, indices, label);
+    const [ixx, iyy, izz, ixy, ixz, iyz] = props.unitTensor;
+    const { inertia, inertiaFrame } = jacobiPrincipalInertia(
+        mass * ixx,
+        mass * iyy,
+        mass * izz,
+        mass * ixy,
+        mass * ixz,
+        mass * iyz,
+    );
+    return {
+        volume: props.measure,
+        isVolumetric: props.isVolumetric,
+        isClosed: Boolean(closedProps),
+        isInvertedWinding: Boolean(closedProps?.isInvertedWinding),
+        com: [props.centroid.x, props.centroid.y, props.centroid.z],
+        inertia,
+        inertiaFrame,
+    };
+}
+
+/**
  * Computes exact principal inertia diagonal `[I1, I2, I3]` for a single `KhrColliderShape` of `mass` kg
  * about its centroid.
  */
 export function computeShapeInertia(shape: KhrColliderShape, mass: number): Vec3Tuple {
-    const [ixx, iyy, izz, ixy, ixz, iyz] = unitInertiaForShape(shape).unitTensor;
-    if (Math.abs(ixy) + Math.abs(ixz) + Math.abs(iyz) > 1e-12 * (ixx + iyy + izz)) {
-        const { inertia } = jacobiPrincipalInertia(ixx, iyy, izz, ixy, ixz, iyz);
-        return [mass * inertia[0], mass * inertia[1], mass * inertia[2]];
+    if (!Number.isFinite(mass) || mass <= 0) {
+        throw new KhrValidationError(`computeShapeInertia: expected positive finite mass, got ${String(mass)}`);
     }
-    return [mass * ixx, mass * iyy, mass * izz];
+    const [ixx, iyy, izz, ixy, ixz, iyz] = unitInertiaForShape(shape).unitTensor;
+    const { inertia } = jacobiPrincipalInertia(
+        mass * ixx,
+        mass * iyy,
+        mass * izz,
+        mass * ixy,
+        mass * ixz,
+        mass * iyz,
+    );
+    return inertia;
 }
 
 /**
@@ -644,7 +803,7 @@ export function resolveBodyMassFromColliders(
     if (colliders.length === 0) {
         throw new KhrValidationError(`Dynamic node "${nodeName}" is missing motion.inertiaDiagonal and has no colliders`);
     }
-    const shapes = colliders.map((c) => unitInertiaForShape(c.shape));
+    const shapes = colliders.map((c) => unitInertiaForShape(c.shape, nodeName));
     const hasVolumetric = shapes.some((s) => s.isVolumetric);
     let totalWeight = 0;
     for (const s of shapes) {
@@ -902,7 +1061,7 @@ export function isLiveRapierCollider(
  * Applies exact `LumpedMassProps` directly in `RigidBody` local space (`density = 0` on colliders).
  */
 export function applyRapierBodyMass(
-    rb: RapierRigidBody,
+    rb: RapierBodyMassTarget,
     lumped: LumpedMassProps | null,
     world?: { getRigidBody(handle: number): unknown },
 ): void {

@@ -4,7 +4,7 @@ import { useFrame } from "@react-three/fiber";
 import { useRapier, type RapierRigidBody, type RigidBodyProps } from "@react-three/rapier";
 import { useCustomGravity } from "@pinkaphant/ecctrl/gravity";
 import type { EcctrlVehicleHandle } from "@pinkaphant/ecctrl/vehicle";
-import { captureSubtreeOrigins } from "./clone.js";
+import { captureSubtreeOrigins } from "../core/clone.js";
 import {
     bodyPoseMatrix,
     computeLumpedMassProps,
@@ -12,35 +12,33 @@ import {
     type LumpedMassProps,
     type QuatTuple,
     type Vec3Tuple,
-} from "./inertia.js";
+} from "../core/inertia.js";
 import {
     ATTACHED_PANEL_INTERACTION_GROUPS,
     allocateVehiclePanelSlot,
     attachedPanelInteractionGroupsForSlot,
-    closedTargetForLimits,
-    isJointOpen,
-    openTargetForLimits,
+    isAttachedPanelInteractionGroups,
     releaseVehiclePanelSlot,
-    toggleDrivenJoint,
-} from "./joints.js";
-import { ArticulatedPartBody, type PartRigidBodyInheritedProps, type PlannedCollider } from "./KhrAssembly.js";
+    resolveHitJoint,
+} from "../core/assemblyPlan.js";
+import { ArticulatedPartBody, type PartRigidBodyInheritedProps, type PlannedCollider } from "../react/KhrAssembly.js";
 import {
     type JointRuntime,
     type KhrBodySpec,
     type KhrJointSpec,
     KhrValidationError,
-} from "./types.js";
+} from "../core/types.js";
 
 export interface KhrVehicleJointsHandle {
     readonly hasJoints: boolean;
     readonly jointNames: readonly string[];
     getBody: (nodeName: string) => RapierRigidBody | null;
     getJointRuntime: (nodeName: string) => JointRuntime | null;
+    getJointCoordinate: (nodeName: string) => number | null;
     getJointAngle: (nodeName: string) => number | null;
+    resolveHitJoint: (hit: THREE.Object3D | null) => JointRuntime | null;
     setJointTarget: (nodeName: string, target: number) => void;
     setRoleTarget: (role: string, target: number) => void;
-    toggleHitObject: (hit: THREE.Object3D | null) => boolean;
-    toggleRolePrefix: (prefix: string) => void;
     shiftBodies: (dx: number, dy: number, dz: number) => void;
     syncBodiesToParent: () => void;
 }
@@ -59,6 +57,7 @@ export interface PlannedVehiclePart {
     axisChild: Vec3Tuple;
     lumpedMass: LumpedMassProps | null;
     colliders: PlannedCollider[];
+    userData: Record<string, unknown>;
 }
 
 export function mergeVehiclePanelUserData(userData?: RigidBodyProps["userData"]): Record<string, unknown> {
@@ -77,7 +76,14 @@ export function planVehicleJointParts(
     bodies: readonly KhrBodySpec[],
     chassisOffset: Vec3Tuple = [0, 0, 0],
     panelInteractionGroups: number = ATTACHED_PANEL_INTERACTION_GROUPS,
+    userData?: RigidBodyProps["userData"],
 ): PlannedVehiclePart[] {
+    if (!isAttachedPanelInteractionGroups(panelInteractionGroups)) {
+        throw new KhrValidationError(
+            `Vehicle panel interaction groups must correspond to slot 1..14, got 0x${(panelInteractionGroups >>> 0).toString(16)}`,
+        );
+    }
+    const panelUserData = mergeVehiclePanelUserData(userData);
     const dyn = bodies.filter((b) => !b.isKinematic);
     const byName = new Map(dyn.map((b) => [b.nodeName, b]));
     const jointed = dyn.filter((b) => b.joint !== null);
@@ -165,6 +171,7 @@ export function planVehicleJointParts(
             axisChild: [axChildVec.x, axChildVec.y, axChildVec.z],
             lumpedMass,
             colliders,
+            userData: panelUserData,
         };
         partByName.set(b.nodeName, plan);
         return plan;
@@ -207,30 +214,30 @@ export function KhrVehicleJoints({
     const { world } = useRapier();
     const applyGravityField = useCustomGravity((state) => state.applyGravityField);
     const hasJointedBodies = useMemo(() => bodies.some((b) => !b.isKinematic && b.joint !== null), [bodies]);
-    const [panelSlot, setPanelSlot] = useState<number | null>(null);
+    const [slotEntry, setSlotEntry] = useState<{ world: object; slot: number } | null>(null);
     useEffect(() => {
         if (!hasJointedBodies) {
-            setPanelSlot(null);
+            setSlotEntry(null);
             return;
         }
         const slot = allocateVehiclePanelSlot(world);
-        setPanelSlot(slot);
+        setSlotEntry({ world, slot });
         return () => {
             releaseVehiclePanelSlot(world, slot);
         };
     }, [world, hasJointedBodies]);
+    const panelSlot = slotEntry && slotEntry.world === world ? slotEntry.slot : null;
     const panelGroups = panelSlot !== null
         ? attachedPanelInteractionGroupsForSlot(panelSlot)
         : ATTACHED_PANEL_INTERACTION_GROUPS;
     const parts = useMemo(
-        () => planVehicleJointParts(bodies, chassisOffset, panelGroups),
-        [bodies, chassisOffset, panelGroups],
+        () => planVehicleJointParts(bodies, chassisOffset, panelGroups, userData),
+        [bodies, chassisOffset, panelGroups, userData],
     );
     const origins = useMemo(
         () => (parts.length > 0 ? captureSubtreeOrigins(parts.map((p) => p.spec.object), bundleScene) : null),
         [parts, bundleScene],
     );
-    const panelUserData = useMemo(() => mergeVehiclePanelUserData(userData), [userData]);
     const bodyMapRef = useRef(new Map<string, RapierRigidBody>());
     const [partBodies, setPartBodies] = useState<ReadonlyMap<string, RapierRigidBody>>(() => new Map());
     const runtimeMapRef = useRef(new Map<string, JointRuntime>());
@@ -282,34 +289,15 @@ export function KhrVehicleJoints({
         },
         getBody: (nodeName: string) => bodyMapRef.current.get(nodeName) ?? null,
         getJointRuntime: (nodeName: string) => runtimeMapRef.current.get(nodeName) ?? null,
+        getJointCoordinate: (nodeName: string) => runtimeMapRef.current.get(nodeName)?.getCoordinate() ?? null,
         getJointAngle: (nodeName: string) => runtimeMapRef.current.get(nodeName)?.getCoordinate() ?? null,
+        resolveHitJoint: (hit: THREE.Object3D | null) => resolveHitJoint(byObjectRef.current, hit),
         setJointTarget: (nodeName: string, target: number) => {
             runtimeMapRef.current.get(nodeName)?.applyTarget(target);
         },
         setRoleTarget: (role: string, target: number) => {
             for (const rt of runtimeMapRef.current.values())
                 if (rt.role === role) rt.applyTarget(target);
-        },
-        toggleHitObject: (hit: THREE.Object3D | null) => {
-            for (let cur = hit; cur; cur = cur.parent) {
-                const rt = byObjectRef.current.get(cur);
-                if (rt && toggleDrivenJoint(rt))
-                    return true;
-            }
-            return false;
-        },
-        toggleRolePrefix: (prefix: string) => {
-            const low = prefix.toLowerCase();
-            const matches = [...runtimeMapRef.current.values()].filter(
-                (rt) => !rt.detached && rt.drive?.stiffness !== undefined && ((rt.role ?? "").toLowerCase().startsWith(low) || rt.nodeName.toLowerCase().startsWith(low)),
-            );
-            if (matches.length === 0)
-                return;
-            const anyOpen = matches.some((rt) => isJointOpen(rt));
-            for (const rt of matches) {
-                const limits = rt.limits ?? [0, Math.PI / 2];
-                rt.applyTarget(anyOpen ? closedTargetForLimits(limits) : openTargetForLimits(limits));
-            }
         },
         shiftBodies: (dx: number, dy: number, dz: number) => {
             for (const part of parts) {
@@ -344,7 +332,7 @@ export function KhrVehicleJoints({
 
     const resolveChassisBody = useCallback(() => vehicleRef.current?.body ?? null, [vehicleRef]);
 
-    if (parts.length === 0)
+    if (parts.length === 0 || panelSlot === null)
         return null;
     return (
         <>
@@ -357,7 +345,7 @@ export function KhrVehicleJoints({
                     linearVelocity={linearVelocity}
                     angularVelocity={angularVelocity}
                     gravityScale={gravityScale}
-                    userData={panelUserData}
+                    userData={part.userData}
                     partRigidBodyProps={partRigidBodyProps}
                     parentBody={part.parent ? (partBodies.get(part.parent.spec.nodeName) ?? null) : null}
                     resolveParentBody={part.parent ? undefined : resolveChassisBody}

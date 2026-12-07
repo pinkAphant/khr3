@@ -1,5 +1,5 @@
 import * as THREE from "three";
-import type { EcctrlWheelTag } from "./types.js";
+import { type EcctrlWheelTag, KhrValidationError } from "../core/types.js";
 
 export const STANDARD_GRAVITY = 9.81;
 
@@ -103,6 +103,12 @@ export function solveWheelLoads(
 ): SolvedWheel[] {
     if (wheels.length === 0)
         return [];
+    if (!Number.isFinite(totalMassKg) || totalMassKg <= 0) {
+        throw new KhrValidationError(`solveWheelLoads: totalMassKg must be a positive finite number, got ${totalMassKg}`);
+    }
+    if (!Number.isFinite(dampingRatio) || dampingRatio < 0) {
+        throw new KhrValidationError(`solveWheelLoads: dampingRatio must be a non-negative finite number, got ${dampingRatio}`);
+    }
     const effG = refGravity > 1e-4 ? refGravity : STANDARD_GRAVITY;
     const cornerMasses = solveCornerMasses(wheels, totalMassKg, com);
     return wheels.map((tag, i) => {

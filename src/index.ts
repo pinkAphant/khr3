@@ -1,9 +1,7 @@
-export { PhysicsWorld, type PhysicsWorldProps, type TimeControlValue } from "./PhysicsWorld.js";
-export { resolvePhysicsStep } from "./physicsStep.js";
 export {
-    JointRegistryContext,
+    KHR_TRIMESH_FLAGS,
     KhrValidationError,
-    assignRef,
+    PINNED_KHR_SPECS,
     type CurveData,
     type CurvePoint,
     type EcctrlPropellerTag,
@@ -14,6 +12,7 @@ export {
     type KhrBodySpec,
     type KhrBreakawaySpec,
     type KhrCarConfig,
+    type KhrColliderGeometry,
     type KhrColliderShape,
     type KhrColliderSpec,
     type KhrCombineMode,
@@ -26,69 +25,94 @@ export {
     type KhrJointDriveSpec,
     type KhrJointSpec,
     type KhrLoadedBundle,
+    type KhrMeshColliderGeometry,
     type KhrPluginOptions,
     type KhrSocketPose,
     type LoadKhrGlbOptions,
     type OmiVehicleThrusterSpec,
     type OmiVehicleWheelSpec,
     type UseKhrGlbOptions,
-} from "./types.js";
+} from "./core/types.js";
 export {
     DEFAULT_DRACO_DECODER_PATH,
+    KHR_BUNDLE_USERDATA_KEY,
+    applyKhrCustomExtractors,
     attachStandardGltfDecoders,
+    createHeadlessTexturePlugin,
     createKhrGltfPlugin,
+    extractKhrBundleFromGltf,
     getSharedDracoLoader,
+    isHeadlessTextureEnv,
     loadKhrGlb,
-} from "./loader.js";
-export { exportKhrGlb, patchGlbJsonChunk } from "./exporter.js";
+} from "./core/loader.js";
 export {
-    applyFlapAerodynamics,
-    applyFlapSurfaceAerodynamics,
-    evaluateFlapAerodynamics,
-    evaluateFlapSurfaceAerodynamics,
-    type FlapAerodynamicSurface,
-    type FlapAerodynamicsInput,
-    type FlapAerodynamicsOutput,
-} from "./flapAerodynamics.js";
-export { ensureHeadlessFileReader, type MutableGltfJson, type RawGltfJson } from "./glb.js";
-export { claimBundleMount, cloneKhrBundle, disposeKhrBundle, releaseBundleMount, snapshotSceneWithMountedSubtrees } from "./clone.js";
+    collectNodeSockets,
+    decodeBreakawaySpec,
+    decodeCollisionGroups,
+    decodeJoint,
+    decodeMotion,
+    decodePhysicsMaterial,
+    decodePropellerTag,
+    decodeShape,
+    decodeWheelTag,
+    extractDefaultBodyRole,
+    type KhrNodeMeta,
+    type KhrTemplateMeta,
+} from "./core/decoders.js";
+export { encodeRgba8ToPng, exportKhrGlb, exportSceneToRawGlb, patchGlbJsonChunk } from "./core/exporter.js";
+export {
+    GLB_BIN_CHUNK,
+    GLB_JSON_CHUNK,
+    GLB_MAGIC,
+    ensureHeadlessFileReader,
+    packJsonToGlb,
+    parseGlbJson,
+    validateGlbHeader,
+    validateKhrGlb,
+    type KhrGlbValidationResult,
+    type MutableGltfJson,
+    type RawGltfJson,
+} from "./core/glb.js";
+export {
+    captureSubtreeOrigins,
+    claimBundleMount,
+    cloneKhrBundle,
+    disposeKhrBundle,
+    disposeSceneGpuResources,
+    registerMountedSubtree,
+    releaseBundleMount,
+    restoreSubtreeOrigin,
+    snapshotSceneWithMountedSubtrees,
+    type SubtreeOrigin,
+} from "./core/clone.js";
 export {
     applyRapierBodyMass,
     assertIdentityWorldScale,
     assertSceneIdentityWorldScale,
     assertUnitScale,
+    bodyPoseMatrix,
+    computeAssemblyMassAndCom,
     computeLumpedMassProps,
+    computeRelativePose,
     computeShapeInertia,
+    extractMeshColliderShape,
     isLiveRapierBody,
     isLiveRapierCollider,
     jacobiPrincipalInertia,
+    readFiniteVec3,
+    readUnitQuat,
     resolveBodyMassFromColliders,
     type LumpedMassProps,
-} from "./inertia.js";
-export {
-    KHR_HEIGHTFIELD_FLAGS,
-    KhrHeightfield,
-    createHeightfieldGeometry,
-    sampleRapierHeightfield,
-    transposeHeightfieldForRapier,
-    type HeightfieldLayout,
-    type KhrHeightfieldProps,
-} from "./heightfield.js";
-export { KHR_TRIMESH_FLAGS, KhrCollider, type ColliderMass, type KhrColliderProps } from "./KhrCollider.js";
-export {
-    KhrAssembly,
-    planAssembly,
-    type AssemblyRigidBodyProps,
-    type KhrAssemblyHandle,
-    type KhrAssemblyProps,
-    type PartRigidBodyInheritedProps,
-} from "./KhrAssembly.js";
-export { KhrGLTFLoader, createScopedGltfLoaderClass, useKhrGlb } from "./useKhrGlb.js";
+    type QuatTuple,
+    type RapierBodyMassTarget,
+    type Vec3Tuple,
+} from "./core/inertia.js";
 export {
     ATTACHED_PANEL_INTERACTION_GROUPS,
     DETACHED_PANEL_INTERACTION_GROUPS,
     MAX_ATTACHED_PANEL_VEHICLE_SLOTS,
     allocateVehiclePanelSlot,
+    applyClosedLatch,
     attachedPanelInteractionGroupsForSlot,
     buildJointRuntime,
     closedTargetForLimits,
@@ -98,25 +122,21 @@ export {
     isJointOpen,
     measureJointCoordinate,
     openTargetForLimits,
+    planAssembly,
     releaseVehiclePanelSlot,
-    toggleDrivenJoint,
-} from "./joints.js";
+    resolveHitJoint,
+    resolvePhysicsStep,
+    type PartPlan,
+    type PlannedCollider,
+    type RootPlan,
+} from "./core/assemblyPlan.js";
 export {
+    bakeExplicitSiTransform,
     inspectAndNormalizeSiAsset,
+    validateSiScene,
     type SiExtentRange,
     type SiGateOptions,
     type SiGateResult,
     type SiSourceUnit,
     type SiUnitConfidence,
-} from "./gate.js";
-export {
-    KhrReplayRecorder,
-    exportReplayGlb,
-    getReplayNodePath,
-    type KhrReplayEvictionPolicy,
-    type KhrReplayExportOptions,
-    type KhrReplayPose,
-    type KhrReplayRecorderOptions,
-    type KhrReplayTrackData,
-    type KhrReplayTracksInput,
-} from "./replay.js";
+} from "./core/gate.js";

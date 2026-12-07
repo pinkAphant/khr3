@@ -1,9 +1,9 @@
 import { useEffect, useMemo, useRef } from "react";
 import { useLoader } from "@react-three/fiber";
 import { GLTFLoader, type GLTF, type GLTFLoaderPlugin, type GLTFParser } from "three/examples/jsm/loaders/GLTFLoader.js";
-import { cloneKhrBundle, disposeKhrBundle } from "./clone.js";
-import { KHR_BUNDLE_USERDATA_KEY, applyKhrCustomExtractors, attachStandardGltfDecoders, createKhrGltfPlugin } from "./loader.js";
-import { type KhrAssetBundle, KhrValidationError, type UseKhrGlbOptions } from "./types.js";
+import { cloneKhrBundle, disposeKhrBundle } from "../core/clone.js";
+import { KHR_BUNDLE_USERDATA_KEY, applyKhrCustomExtractors, attachStandardGltfDecoders, createKhrGltfPlugin } from "../core/loader.js";
+import { type KhrAssetBundle, KhrValidationError, type UseKhrGlbOptions } from "../core/types.js";
 
 const cachedTemplates = new WeakMap<typeof GLTFLoader, Map<string, KhrAssetBundle>>();
 const clearedUrls = new WeakMap<typeof GLTFLoader, Set<string>>();
@@ -152,13 +152,15 @@ export function useKhrGlb(url: string, options?: UseKhrGlbOptions): KhrAssetBund
             applyKhrCustomExtractors(next, template, extractRole, isSocketNode);
         return next;
     }, [template, extractRole, isSocketNode]);
-    const mountsRef = useRef(0);
+    const cloneMountsRef = useRef(new WeakMap<KhrAssetBundle, number>());
     useEffect(() => {
-        mountsRef.current += 1;
+        const counts = cloneMountsRef.current;
+        counts.set(cloned, (counts.get(cloned) ?? 0) + 1);
         return () => {
-            mountsRef.current -= 1;
+            const next = Math.max(0, (counts.get(cloned) ?? 1) - 1);
+            counts.set(cloned, next);
             queueMicrotask(() => {
-                if (mountsRef.current === 0)
+                if ((counts.get(cloned) ?? 0) === 0)
                     disposeKhrBundle(cloned);
             });
         };

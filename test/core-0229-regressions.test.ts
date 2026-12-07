@@ -3,7 +3,8 @@ import fs from "node:fs";
 import path from "node:path";
 import test from "node:test";
 import * as THREE from "three";
-import { assignRef, cloneKhrBundle, exportKhrGlb, inspectAndNormalizeSiAsset, loadKhrGlb } from "../src/index.js";
+import { cloneKhrBundle, exportKhrGlb, inspectAndNormalizeSiAsset, loadKhrGlb } from "../src/index.js";
+import { assignRef } from "../src/react.js";
 
 function sampleWorldVertices(mesh: THREE.Mesh): THREE.Vector3[] {
     mesh.updateMatrixWorld(true);
@@ -11,6 +12,18 @@ function sampleWorldVertices(mesh: THREE.Mesh): THREE.Vector3[] {
     const out: THREE.Vector3[] = [];
     for (let i = 0; i < pos.count; i++) {
         out.push(new THREE.Vector3().fromBufferAttribute(pos, i).applyMatrix4(mesh.matrixWorld));
+    }
+    return out;
+}
+
+function collectSourceFiles(dir: string): string[] {
+    const out: string[] = [];
+    for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+        const full = path.join(dir, entry.name);
+        if (entry.isDirectory())
+            out.push(...collectSourceFiles(full));
+        else if (entry.name.endsWith(".ts") || entry.name.endsWith(".tsx"))
+            out.push(full);
     }
     return out;
 }
@@ -160,7 +173,7 @@ test("cloneKhrBundle rebinds SkinnedMesh skeletons independently without mutatin
     assert.ok(movedVertA.distanceTo(afterVertB) > 0.2, "Clone A vertex should deform with its own Arm_L bone");
 });
 
-test("assignRef forwards React 19 ref cleanup functions and zero useBeforePhysicsStep exists in src", () => {
+test("assignRef forwards React 19 ref cleanup functions and zero useBeforePhysicsStep or toggle* exists in src", () => {
     let cleaned = 0;
     const cbRef = (val: { id: number } | null) => {
         if (!val) return;
@@ -174,13 +187,17 @@ test("assignRef forwards React 19 ref cleanup functions and zero useBeforePhysic
     assert.equal(cleaned, 1);
 
     const srcDir = path.resolve(import.meta.dirname, "../src");
-    for (const file of fs.readdirSync(srcDir)) {
-        if (!file.endsWith(".ts") && !file.endsWith(".tsx")) continue;
-        const text = fs.readFileSync(path.join(srcDir, file), "utf8");
+    for (const file of collectSourceFiles(srcDir)) {
+        const text = fs.readFileSync(file, "utf8");
         assert.equal(
             text.includes("useBeforePhysicsStep"),
             false,
-            `${file} must use ecctrl-idiomatic useFrame with world.timestep instead of useBeforePhysicsStep`,
+            `${file} must use useFrame with world.timestep instead of useBeforePhysicsStep`,
+        );
+        assert.equal(
+            /\btoggle(?:Joint|HitObject|RolePrefix|DrivenJoint)\b/.test(text),
+            false,
+            `${file} must not contain removed toggle* joint helpers`,
         );
     }
 });

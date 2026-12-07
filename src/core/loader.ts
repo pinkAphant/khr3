@@ -17,7 +17,7 @@ import {
     type KhrTemplateMeta,
 } from "./decoders.js";
 import { disposeSceneGpuResources } from "./clone.js";
-import { type RawGltfJson, validateGlbHeader } from "./glb.js";
+import { type RawGltfJson, validateColliderGeometryRef, validateGlbHeader } from "./glb.js";
 import {
     assertSceneIdentityWorldScale,
     computeAssemblyMassAndCom,
@@ -195,10 +195,12 @@ function buildNodeGraphLookup(
     gltf: GLTF,
     rawNodes: NonNullable<RawGltfJson["nodes"]>,
     rawGltf: RawGltfJson | undefined,
+    unattachedMeshes?: ReadonlyMap<number, THREE.Object3D>,
 ): {
     parentIdx: Int32Array;
     nodeNames: string[];
     resolveObj: (idx: number) => THREE.Object3D | undefined;
+    resolveMeshObj: (meshIdx: number) => THREE.Object3D | undefined;
 } {
     const parentIdx = new Int32Array(rawNodes.length).fill(-1);
     for (let i = 0; i < rawNodes.length; i++) {
@@ -289,29 +291,50 @@ function buildNodeGraphLookup(
         if (!inActiveScene.has(i)) assignName(i, false);
 
     const byNodeIdx = new Map<number, THREE.Object3D>();
+    const byMeshIdx = new Map<number, THREE.Object3D>();
     const byName = new Map<string, THREE.Object3D>();
     gltf.scene.traverse((obj) => {
-        const assoc = gltf.parser?.associations?.get(obj) as { nodes?: number } | undefined;
+        const assoc = gltf.parser?.associations?.get(obj) as { nodes?: number; meshes?: number } | undefined;
         const nIdx = assoc?.nodes;
         if (typeof nIdx === "number" && inActiveScene.has(nIdx) && !byNodeIdx.has(nIdx))
             byNodeIdx.set(nIdx, obj);
+        const mIdx = assoc?.meshes;
+        if (typeof mIdx === "number" && !byMeshIdx.has(mIdx))
+            byMeshIdx.set(mIdx, obj);
         if (obj.name && !byName.has(obj.name))
             byName.set(obj.name, obj);
     });
 
+    const resolveObj = (idx: number): THREE.Object3D | undefined => {
+        if (idx < 0 || idx >= rawNodes.length || !inActiveScene.has(idx))
+            return undefined;
+        const hit = byNodeIdx.get(idx);
+        if (hit)
+            return hit;
+        const name = nodeNames[idx];
+        const sanitized = THREE.PropertyBinding.sanitizeNodeName(name);
+        return byName.get(name) ?? byName.get(sanitized) ?? gltf.scene.getObjectByName(name);
+    };
+
+    const resolveMeshObj = (meshIdx: number): THREE.Object3D | undefined => {
+        const unattached = unattachedMeshes?.get(meshIdx);
+        if (unattached)
+            return unattached;
+        for (let i = 0; i < rawNodes.length; i++) {
+            if (rawNodes[i].mesh === meshIdx) {
+                const nodeObj = resolveObj(i);
+                if (nodeObj)
+                    return nodeObj;
+            }
+        }
+        return byMeshIdx.get(meshIdx);
+    };
+
     return {
         parentIdx,
         nodeNames,
-        resolveObj: (idx: number): THREE.Object3D | undefined => {
-            if (idx < 0 || idx >= rawNodes.length || !inActiveScene.has(idx))
-                return undefined;
-            const hit = byNodeIdx.get(idx);
-            if (hit)
-                return hit;
-            const name = nodeNames[idx];
-            const sanitized = THREE.PropertyBinding.sanitizeNodeName(name);
-            return byName.get(name) ?? byName.get(sanitized) ?? gltf.scene.getObjectByName(name);
-        },
+        resolveObj,
+        resolveMeshObj,
     };
 }
 
@@ -365,37 +388,48 @@ function resolveColliderShape(
     col: unknown,
     ownerName: string,
     shapes: readonly KhrImplicitShape[],
+    rawNodes: readonly RawNode[],
+    rawMeshes: readonly Record<string, unknown>[],
     nodeNames: readonly string[],
     resolveObj: (idx: number) => THREE.Object3D | undefined,
+    resolveMeshObj: (meshIdx: number) => THREE.Object3D | undefined,
 ): KhrColliderShape {
     if (!isObj(col))
         throw new KhrValidationError(`Node "${ownerName}" has invalid collider (expected object)`);
-    const geo = col.geometry;
-    if (!isObj(geo))
-        throw new KhrValidationError(`Node "${ownerName}" is missing collider.geometry object`);
-    if (geo.shape !== undefined) {
-        if (typeof geo.shape !== "number" || !Number.isInteger(geo.shape) || geo.shape < 0 || geo.shape >= shapes.length) {
-            throw new KhrValidationError(`Node "${ownerName}" references missing collider.geometry.shape ${String(geo.shape)}`);
-        }
-        return shapes[geo.shape];
+    const ref = validateColliderGeometryRef(col.geometry, ownerName, shapes.length, rawNodes.length, rawMeshes.length);
+    if (ref.kind === "implicit") {
+        return shapes[ref.shape];
     }
-    if (geo.node !== undefined) {
-        if (typeof geo.node !== "number" || !Number.isInteger(geo.node)) {
-            throw new KhrValidationError(`Node "${ownerName}" has invalid collider.geometry.node`);
+    if (ref.node !== undefined) {
+        if (ref.mesh !== undefined) {
+            const targetNodeMesh = rawNodes[ref.node]?.mesh;
+            if (targetNodeMesh !== undefined && targetNodeMesh !== ref.mesh) {
+                throw new KhrValidationError(
+                    `Node "${ownerName}" collider.geometry.node (${ref.node}) mesh (${String(targetNodeMesh)}) does not match collider.geometry.mesh (${ref.mesh})`,
+                );
+            }
         }
-        if (geo.convexHull !== undefined && typeof geo.convexHull !== "boolean") {
-            throw new KhrValidationError(`Node "${ownerName}" has non-boolean collider.geometry.convexHull`);
-        }
-        const target = resolveObj(geo.node);
-        const meshName = nodeNames[geo.node] ?? `node_${geo.node}`;
+        const target = resolveObj(ref.node);
+        const meshName = nodeNames[ref.node] ?? `node_${ref.node}`;
         if (!target)
             throw new KhrValidationError(`Node "${ownerName}" references missing mesh node "${meshName}"`);
-        return extractMeshColliderShape(target, meshName, Boolean(geo.convexHull));
+        return extractMeshColliderShape(target, meshName, ref.convexHull);
     }
-    throw new KhrValidationError(`Node "${ownerName}" collider.geometry must specify shape or node`);
+    const meshIdx = ref.mesh!;
+    const meshTarget = resolveMeshObj(meshIdx);
+    const meshDef = rawMeshes[meshIdx];
+    const meshName = typeof meshDef?.name === "string" && meshDef.name.length > 0 ? meshDef.name : `mesh_${meshIdx}`;
+    if (!meshTarget)
+        throw new KhrValidationError(`Node "${ownerName}" references missing mesh "${meshName}" (${meshIdx})`);
+    meshTarget.updateMatrixWorld(true);
+    return extractMeshColliderShape(meshTarget, meshName, ref.convexHull);
 }
 
-export function extractKhrBundleFromGltf(gltf: GLTF, options?: KhrPluginOptions): KhrAssetBundle {
+export function extractKhrBundleFromGltf(
+    gltf: GLTF,
+    options?: KhrPluginOptions,
+    unattachedMeshes?: ReadonlyMap<number, THREE.Object3D>,
+): KhrAssetBundle {
     if (!gltf.scene)
         throw new KhrValidationError("GLTF asset has no active scene");
     assertSceneIdentityWorldScale(gltf.scene);
@@ -427,8 +461,9 @@ export function extractKhrBundleFromGltf(gltf: GLTF, options?: KhrPluginOptions)
     const collisionGroups = decodeCollisionGroups(reqArr<Record<string, unknown>>(khrPhys?.collisionFilters, "KHR_physics_rigid_bodies.collisionFilters"));
     const joints = reqArr<Record<string, unknown>>(khrPhys?.physicsJoints, "KHR_physics_rigid_bodies.physicsJoints");
     const rawNodes = reqArr<RawNode>(json.nodes, "glTF nodes");
+    const rawMeshes = reqArr<Record<string, unknown>>(json.meshes, "glTF meshes");
 
-    const { parentIdx, nodeNames, resolveObj } = buildNodeGraphLookup(gltf, rawNodes, json);
+    const { parentIdx, nodeNames, resolveObj, resolveMeshObj } = buildNodeGraphLookup(gltf, rawNodes, json, unattachedMeshes);
     const nodeMetas: KhrNodeMeta[] = [];
     const sockets: Record<string, [number, number, number]> = Object.create(null);
     const socketPoses: Record<string, KhrSocketPose> = Object.create(null);
@@ -521,10 +556,10 @@ export function extractKhrBundleFromGltf(gltf: GLTF, options?: KhrPluginOptions)
             if (!isObj(phys.joint))
                 throw new KhrValidationError(`Node "${name}" has invalid joint`);
             const rawJ = phys.joint;
-            if (typeof rawJ.joint !== "number" || !Number.isInteger(rawJ.joint))
-                throw new KhrValidationError(`Joint on "${name}" is missing numeric joint index`);
-            if (typeof rawJ.connectedNode !== "number" || !Number.isInteger(rawJ.connectedNode))
-                throw new KhrValidationError(`Joint on "${name}" is missing numeric connectedNode index`);
+            if (typeof rawJ.joint !== "number" || !Number.isInteger(rawJ.joint) || rawJ.joint < 0 || rawJ.joint >= joints.length)
+                throw new KhrValidationError(`Joint on "${name}" references out-of-bounds joint index ${String(rawJ.joint)}`);
+            if (typeof rawJ.connectedNode !== "number" || !Number.isInteger(rawJ.connectedNode) || rawJ.connectedNode < 0 || rawJ.connectedNode >= rawNodes.length)
+                throw new KhrValidationError(`Joint on "${name}" references out-of-bounds connectedNode index ${String(rawJ.connectedNode)}`);
             if (rawJ.enableCollision !== undefined && typeof rawJ.enableCollision !== "boolean")
                 throw new KhrValidationError(`Joint on "${name}" has non-boolean enableCollision`);
 
@@ -533,6 +568,8 @@ export function extractKhrBundleFromGltf(gltf: GLTF, options?: KhrPluginOptions)
             const cObj = resolveObj(cIdx);
             if (!cObj || !resolveObj(rawJ.connectedNode))
                 throw new KhrValidationError(`Joint on "${name}" targets missing connectedNode "${cName}"`);
+            if (cIdx === i)
+                throw new KhrValidationError(`Joint on "${name}" cannot connect to itself`);
             if (isInsideRotor(rawJ.connectedNode, parentIdx, rawNodes) || isInsideRotor(cIdx, parentIdx, rawNodes))
                 throw new KhrValidationError(`Joint on "${name}" cannot target detached rotor "${cName}"`);
             joint = decodeJoint(joints, rawJ.joint, name, cObj, obj, Boolean(rawJ.enableCollision), role, cName);
@@ -569,7 +606,7 @@ export function extractKhrBundleFromGltf(gltf: GLTF, options?: KhrPluginOptions)
         const owner = bodyByIdx.get(ownerIdx);
         if (!owner)
             continue;
-        const shape = resolveColliderShape(rawCol, nodeNames[i], shapes, nodeNames, resolveObj);
+        const shape = resolveColliderShape(rawCol, nodeNames[i], shapes, rawNodes, rawMeshes, nodeNames, resolveObj, resolveMeshObj);
         const colDef = rawCol as { physicsMaterial?: unknown; collisionFilter?: unknown };
         const rel = ownerIdx === i
             ? { localPosition: [0, 0, 0] as [number, number, number], localQuaternion: [0, 0, 0, 1] as [number, number, number, number] }
@@ -656,14 +693,41 @@ export function createKhrGltfPlugin(options?: KhrPluginOptions): (parser: GLTFPa
                 }
                 : {}),
             afterRoot(gltf: GLTF): Promise<void> | null {
-                try {
-                    gltf.userData[KHR_BUNDLE_USERDATA_KEY] = extractKhrBundleFromGltf(gltf, options);
+                const json = gltf.parser?.json as RawGltfJson | undefined;
+                const neededMeshes = new Set<number>();
+                if (json && Array.isArray(json.nodes) && Array.isArray(json.meshes)) {
+                    const attachedMeshes = new Set<number>();
+                    gltf.scene?.traverse((obj) => {
+                        const assoc = gltf.parser?.associations?.get(obj) as { meshes?: number } | undefined;
+                        if (typeof assoc?.meshes === "number")
+                            attachedMeshes.add(assoc.meshes);
+                    });
+                    for (const node of json.nodes) {
+                        const geo = node?.extensions?.KHR_physics_rigid_bodies?.collider as { geometry?: { node?: unknown; mesh?: unknown } } | undefined;
+                        const m = geo?.geometry?.mesh;
+                        if (geo?.geometry?.node === undefined && typeof m === "number" && Number.isInteger(m) && m >= 0 && m < json.meshes.length && !attachedMeshes.has(m)) {
+                            neededMeshes.add(m);
+                        }
+                    }
+                }
+                const finalize = (unattached?: ReadonlyMap<number, THREE.Object3D>): void => {
+                    try {
+                        gltf.userData[KHR_BUNDLE_USERDATA_KEY] = extractKhrBundleFromGltf(gltf, options, unattached);
+                    }
+                    catch (error) {
+                        disposeSceneGpuResources([gltf.scene]);
+                        throw error;
+                    }
+                };
+                if (neededMeshes.size === 0) {
+                    finalize();
                     return null;
                 }
-                catch (error) {
-                    disposeSceneGpuResources([gltf.scene]);
-                    throw error;
-                }
+                return Promise.all(
+                    [...neededMeshes].map(async (mIdx) => [mIdx, await gltf.parser.getDependency("mesh", mIdx) as THREE.Object3D] as const),
+                ).then((entries) => {
+                    finalize(new Map(entries));
+                });
             },
         };
     };

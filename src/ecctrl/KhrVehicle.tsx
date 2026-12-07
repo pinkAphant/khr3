@@ -16,12 +16,11 @@ import {
     type WheelInfoType,
 } from "@pinkaphant/ecctrl/vehicle";
 import {
-    BundleSceneHost,
     captureSubtreeOrigins,
     registerMountedSubtree,
     restoreSubtreeOrigin,
     type SubtreeOrigin,
-} from "./clone.js";
+} from "../core/clone.js";
 import {
     applyRapierBodyMass,
     assertSceneIdentityWorldScale,
@@ -32,11 +31,8 @@ import {
     type LumpedMassProps,
     type QuatTuple,
     type Vec3Tuple,
-} from "./inertia.js";
-import { KhrCollider } from "./KhrCollider.js";
-import { KhrFlapAerodynamics } from "./KhrFlapAerodynamics.js";
+} from "../core/inertia.js";
 import {
-    assignRef,
     type EcctrlPropellerTag,
     type KhrAssetBundle,
     type KhrBodySpec,
@@ -45,10 +41,42 @@ import {
     type KhrDroneConfig,
     type KhrFlightConfig,
     KhrValidationError,
-} from "./types.js";
-import { KhrVehicleJoints, mergeVehiclePanelUserData, type KhrVehicleJointsHandle } from "./vehicleJoints.js";
+} from "../core/types.js";
+import { assignRef } from "../react/context.js";
+import { KhrCollider } from "../react/KhrCollider.js";
+import { BundleSceneHost } from "../react/SceneSlots.js";
+import { KhrVehicleJoints, mergeVehiclePanelUserData, type KhrVehicleJointsHandle } from "./KhrVehicleJoints.js";
 import { STANDARD_GRAVITY, solveWheelLoads, type SolvedWheel } from "./wheelLoads.js";
-import { createComChassisFrame } from "./vehicleFrame.js";
+
+export interface ComChassisFrame {
+    /** Translation applied to every asset-space child of the COM-centered rigid body. */
+    readonly assetOffset: Vec3Tuple;
+    /** Mass properties expressed in the rigid-body frame expected by ecctrl. */
+    readonly mass: LumpedMassProps;
+    readonly position: Vec3Tuple;
+    readonly quaternion: QuatTuple;
+}
+
+/**
+ * Converts an authored asset origin into the COM-centered rigid-body frame used by ecctrl.
+ * Asset-space geometry is shifted by `assetOffset`; the world-space asset pose is unchanged.
+ */
+export function createComChassisFrame(
+    mass: LumpedMassProps,
+    assetPosition: readonly [number, number, number],
+    assetQuaternion: readonly [number, number, number, number],
+): ComChassisFrame {
+    const centered = mass.com.every((value) => value === 0);
+    const quaternion = new THREE.Quaternion().fromArray(assetQuaternion).normalize();
+    const com = new THREE.Vector3().fromArray(mass.com);
+    const position = com.clone().applyQuaternion(quaternion).add(new THREE.Vector3().fromArray(assetPosition));
+    return {
+        assetOffset: centered ? [mass.com[0], mass.com[1], mass.com[2]] : [-mass.com[0], -mass.com[1], -mass.com[2]],
+        mass: centered ? mass : { ...mass, com: [0, 0, 0] },
+        position: position.toArray(),
+        quaternion: [quaternion.x, quaternion.y, quaternion.z, quaternion.w],
+    };
+}
 
 export { mergeVehiclePanelUserData, solveWheelLoads, type SolvedWheel };
 export type { KhrVehicleJointsHandle };
@@ -259,7 +287,7 @@ function clearSingleWheelInfo(w: WheelInfoType): void {
     w.effInertia = 0;
 }
 
-function resetWheelHits(handle: EcctrlVehicleHandle | null, filter?: (name: string | undefined) => boolean): void {
+export function resetWheelHits(handle: EcctrlVehicleHandle | null, filter?: (name: string | undefined) => boolean): void {
     if (!handle)
         return;
     for (const wheelRef of handle.wheelsInfo.values()) {
@@ -269,12 +297,12 @@ function resetWheelHits(handle: EcctrlVehicleHandle | null, filter?: (name: stri
     }
 }
 
-function resetPropellerOutputs(handle: EcctrlVehicleHandle | null): void {
+export function resetPropellerOutputs(handle: EcctrlVehicleHandle | null, filter?: (name: string | undefined) => boolean): void {
     if (!handle)
         return;
     for (const propRef of handle.propellersInfo.values()) {
         const p = propRef.current as PropellerInfoType | null;
-        if (!p)
+        if (!p || (filter && !filter(p.name)))
             continue;
         p.lx = 0; p.ly = 0; p.lz = 0;
         p.ax = 0; p.ay = 0; p.az = 0;
@@ -288,23 +316,28 @@ function resetPropellerOutputs(handle: EcctrlVehicleHandle | null): void {
     }
 }
 
-interface DisabledRotorsFlags {
+export interface DisabledRotorsFlags {
     wheelsAllOff: boolean;
     frontOff: boolean;
     rearOff: boolean;
     propsOff: boolean;
     frontWheelNames: ReadonlySet<string>;
+    disabledPropNames?: ReadonlySet<string>;
 }
 
-function resetDisabledRotors(handle: EcctrlVehicleHandle | null, opts: DisabledRotorsFlags): void {
+export function resetDisabledRotors(handle: EcctrlVehicleHandle | null, opts: DisabledRotorsFlags): void {
     if (opts.wheelsAllOff) {
         resetWheelHits(handle);
     }
     else if (opts.frontOff || opts.rearOff) {
         resetWheelHits(handle, (name) => (name && opts.frontWheelNames.has(name) ? opts.frontOff : opts.rearOff));
     }
-    if (opts.propsOff)
+    if (opts.propsOff) {
         resetPropellerOutputs(handle);
+    }
+    else if (opts.disabledPropNames && opts.disabledPropNames.size > 0) {
+        resetPropellerOutputs(handle, (name) => Boolean(name && opts.disabledPropNames!.has(name)));
+    }
 }
 
 function RotorVisualSlot({
@@ -451,10 +484,19 @@ export function KhrVehicle({ scale, colliders, bundle, ...rest }: KhrVehicleProp
     const wheelsAllOff = !enable || staticZeroG || (wheelConfig?.enable === false && frontWheelConfig?.enable !== true && rearWheelConfig?.enable !== true);
     const frontOff = frontWheelConfig?.enable === false || (frontWheelConfig?.enable === undefined && wheelConfig?.enable === false);
     const rearOff = rearWheelConfig?.enable === false || (rearWheelConfig?.enable === undefined && wheelConfig?.enable === false);
-    const propsOff = !enable || propellerConfig?.enable === false;
+    const disabledPropNames = useMemo(
+        () =>
+            new Set(
+                bundle.propellers
+                    .filter((p) => !(enable && (propellerOverrides?.[p.nodeName]?.enable ?? propellerConfig?.enable ?? true)))
+                    .map((p) => p.nodeName),
+            ),
+        [bundle.propellers, enable, propellerConfig?.enable, propellerOverrides],
+    );
+    const propsOff = !enable || (bundle.propellers.length > 0 && disabledPropNames.size === bundle.propellers.length);
 
-    const disabledRotorsRef = useRef<DisabledRotorsFlags>({ wheelsAllOff, frontOff, rearOff, propsOff, frontWheelNames });
-    disabledRotorsRef.current = { wheelsAllOff, frontOff, rearOff, propsOff, frontWheelNames };
+    const disabledRotorsRef = useRef<DisabledRotorsFlags>({ wheelsAllOff, frontOff, rearOff, propsOff, frontWheelNames, disabledPropNames });
+    disabledRotorsRef.current = { wheelsAllOff, frontOff, rearOff, propsOff, frontWheelNames, disabledPropNames };
 
     const innerRef = useRef<EcctrlVehicleHandle | null>(null);
     const internalJointsRef = useRef<KhrVehicleJointsHandle | null>(null);
@@ -482,7 +524,7 @@ export function KhrVehicle({ scale, colliders, bundle, ...rest }: KhrVehicleProp
 
     useLayoutEffect(() => {
         resetDisabledRotors(innerRef.current, disabledRotorsRef.current);
-    }, [wheelsAllOff, frontOff, rearOff, propsOff, frontWheelNames]);
+    }, [wheelsAllOff, frontOff, rearOff, propsOff, frontWheelNames, disabledPropNames]);
 
     useFrame(() => {
         const handle = innerRef.current;
@@ -518,7 +560,7 @@ export function KhrVehicle({ scale, colliders, bundle, ...rest }: KhrVehicleProp
         }
         else {
             const flags = disabledRotorsRef.current;
-            if (flags.wheelsAllOff || flags.frontOff || flags.rearOff || flags.propsOff)
+            if (flags.wheelsAllOff || flags.frontOff || flags.rearOff || flags.propsOff || (flags.disabledPropNames?.size ?? 0) > 0)
                 resetDisabledRotors(handle, flags);
         }
     });
@@ -653,6 +695,28 @@ export function KhrVehicle({ scale, colliders, bundle, ...rest }: KhrVehicleProp
                         ...(tag.lngSlipRatioCurveData !== undefined ? { lngSlipRatioCurveData: tag.lngSlipRatioCurveData } : {}),
                         ...(tag.latSlipRatioCurveData !== undefined ? { latSlipRatioCurveData: tag.latSlipRatioCurveData } : {}),
                     };
+                    const isWheelEnabled = wheelEnable && (axleCfg?.enable ?? wheelConfig?.enable ?? true);
+                    const visual = (
+                        <RotorVisualSlot
+                            object={tag.object}
+                            center={tag.position}
+                            quaternion={tag.quaternion}
+                            scene={bundle.scene}
+                            origin={rotorOrigins.get(tag.object)}
+                        />
+                    );
+                    if (!isWheelEnabled) {
+                        return (
+                            <group
+                                key={`${tag.nodeName}:off`}
+                                name={tag.nodeName}
+                                position={[tag.position[0], tag.position[1], tag.position[2]]}
+                                quaternion={tag.quaternion ?? [0, 0, 0, 1]}
+                            >
+                                {visual}
+                            </group>
+                        );
+                    }
                     return (
                         <ShapeCastWheel
                             key={tag.nodeName}
@@ -662,22 +726,16 @@ export function KhrVehicle({ scale, colliders, bundle, ...rest }: KhrVehicleProp
                             {...tagWheelProps}
                             {...wheelConfig}
                             {...axleCfg}
-                            enable={wheelEnable && (axleCfg?.enable ?? wheelConfig?.enable ?? true)}
+                            enable
                         >
-                            <RotorVisualSlot
-                                object={tag.object}
-                                center={tag.position}
-                                quaternion={tag.quaternion}
-                                scene={bundle.scene}
-                                origin={rotorOrigins.get(tag.object)}
-                            />
+                            {visual}
                         </ShapeCastWheel>
                     );
                 })}
                 {enableCustomGravity ? <ZeroGWheelPostClear zeroGRef={zeroGRef} vehicleRef={innerRef} /> : null}
                 {bundle.propellers.map((tag: EcctrlPropellerTag) => {
                     const nodeOverride = propellerOverrides?.[tag.nodeName];
-                    const propEnabled = enable && (nodeOverride?.enable === true || (propellerConfig?.enable ?? true));
+                    const propEnabled = enable && (nodeOverride?.enable ?? propellerConfig?.enable ?? true);
                     const visual = (
                         <RotorVisualSlot
                             object={tag.object}
@@ -715,7 +773,7 @@ export function KhrVehicle({ scale, colliders, bundle, ...rest }: KhrVehicleProp
                             {...(tag.idleSpin !== undefined ? { idleSpin: tag.idleSpin } : {})}
                             {...propellerConfig}
                             {...nodeOverride}
-                            enable={nodeOverride?.enable ?? propellerConfig?.enable ?? true}
+                            enable={propEnabled}
                         >
                             {visual}
                         </ThrustPropeller>
@@ -723,13 +781,6 @@ export function KhrVehicle({ scale, colliders, bundle, ...rest }: KhrVehicleProp
                 })}
                 </group>
             </EcctrlVehicle>
-            <KhrFlapAerodynamics
-                enable={enable}
-                controlMode={mergedFlightConfig?.controlMode ?? mergedRawDroneConfig?.controlMode}
-                flightConfig={mergedFlightConfig}
-                vehicleRef={innerRef}
-                jointsRef={internalJointsRef}
-            />
             <KhrVehicleJoints
                 bundleScene={bundle.scene}
                 chassisOffset={chassisFrame.assetOffset}

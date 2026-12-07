@@ -1,4 +1,3 @@
-import { createContext, type MutableRefObject, type Ref } from "react";
 import type * as THREE from "three";
 import type RAPIER from "@dimforge/rapier3d-compat";
 import type { GLTFLoader } from "three/examples/jsm/loaders/GLTFLoader.js";
@@ -9,6 +8,28 @@ export class KhrValidationError extends Error {
         this.name = "KhrValidationError";
     }
 }
+
+/** `RAPIER.TriMeshFlags.FIX_INTERNAL_EDGES` (144) — merges duplicate vertices and suppresses internal seam ghost normals. */
+export const KHR_TRIMESH_FLAGS = 144;
+
+export const PINNED_KHR_SPECS = {
+    KHR_implicit_shapes: {
+        status: "Release Candidate",
+        schemaUrl: "https://github.com/KhronosGroup/glTF/tree/main/extensions/2.0/Khronos/KHR_implicit_shapes",
+    },
+    KHR_physics_rigid_bodies: {
+        status: "Draft",
+        schemaUrl: "https://github.com/eoineoineoin/glTF_Physics/tree/master/extensions/2.0/Khronos/KHR_physics_rigid_bodies",
+    },
+    OMI_vehicle_wheel: {
+        status: "OMI Draft",
+        schemaUrl: "https://github.com/omigroup/gltf-extensions/tree/main/extensions/2.0/OMI_vehicle_wheel",
+    },
+    OMI_vehicle_thruster: {
+        status: "OMI Draft",
+        schemaUrl: "https://github.com/omigroup/gltf-extensions/tree/main/extensions/2.0/OMI_vehicle_thruster",
+    },
+} as const;
 
 export interface CurvePoint {
     x: number;
@@ -173,15 +194,18 @@ export type KhrImplicitShape =
     | { type: "box"; size: [number, number, number] }
     | { type: "sphere"; radius: number }
     | { type: "cylinder"; height: number; radiusTop: number; radiusBottom: number }
-    | { type: "capsule"; height: number; radiusTop: number; radiusBottom: number };
+    | { type: "capsule"; height: number; radiusTop: number; radiusBottom: number }
+    | { type: "plane"; sizeX: number; sizeZ: number; doubleSided: boolean };
 
-export type KhrColliderShape =
-    | KhrImplicitShape
+export type KhrMeshColliderGeometry =
     | { type: "convexHull"; vertices: Float32Array; meshNodeName: string }
     | { type: "trimesh"; vertices: Float32Array; indices: Uint32Array; meshNodeName: string };
 
+export type KhrColliderGeometry = KhrImplicitShape | KhrMeshColliderGeometry;
+export type KhrColliderShape = KhrColliderGeometry;
+
 export interface KhrColliderSpec {
-    shape: KhrColliderShape;
+    shape: KhrColliderGeometry;
     localPosition: [number, number, number];
     localQuaternion: [number, number, number, number];
     friction?: number;
@@ -336,7 +360,6 @@ export interface JointRuntime {
 }
 
 export type JointRegistry = Set<JointRuntime>;
-export const JointRegistryContext = createContext<JointRegistry | null>(null);
 
 export const COMBINE_MODES = new Set<KhrCombineMode>(["average", "minimum", "maximum", "multiply"]);
 export const isObj = (v: unknown): v is Record<string, unknown> => typeof v === "object" && v !== null && !Array.isArray(v);
@@ -351,22 +374,4 @@ export function optFiniteNum(v: unknown, label: string, nonNeg = false): number 
         throw new KhrValidationError(`Invalid ${label}: expected finite number${nonNeg ? " >= 0" : ""}`);
     }
     return v;
-}
-
-export function assignRef<T>(ref: Ref<T> | undefined, value: T | null): (() => void) | undefined {
-    if (typeof ref === "function") {
-        const cleanup = ref(value);
-        return typeof cleanup === "function" ? cleanup : undefined;
-    }
-    if (ref && typeof ref === "object") {
-        (ref as MutableRefObject<T | null>).current = value;
-        if (value !== null) {
-            return () => {
-                if ((ref as MutableRefObject<T | null>).current === value) {
-                    (ref as MutableRefObject<T | null>).current = null;
-                }
-            };
-        }
-    }
-    return undefined;
 }

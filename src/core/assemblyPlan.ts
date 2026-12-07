@@ -1,6 +1,32 @@
 import * as THREE from "three";
 import type RAPIER from "@dimforge/rapier3d-compat";
-import { type JointRuntime, type KhrBreakawaySpec, type KhrJointDriveSpec, type KhrJointSpec, KhrValidationError } from "./types.js";
+import { bodyPoseMatrix, computeLumpedMassProps, type LumpedMassProps } from "./inertia.js";
+import {
+    type JointRuntime,
+    type KhrAssetBundle,
+    type KhrBodySpec,
+    type KhrBreakawaySpec,
+    type KhrColliderSpec,
+    type KhrJointDriveSpec,
+    type KhrJointSpec,
+    KhrValidationError,
+} from "./types.js";
+
+type Vec3 = [number, number, number];
+type Quat = [number, number, number, number];
+
+/** dt integrated by one manual Rapier step. Zero means this frame does not step. */
+export function resolvePhysicsStep(paused: boolean, delta: number, timeScale: number, maxDelta: number): number {
+    if (paused)
+        return 0;
+    if (!Number.isFinite(delta) || delta <= 0)
+        return 0;
+    if (!Number.isFinite(timeScale) || timeScale <= 0)
+        return 0;
+    if (!Number.isFinite(maxDelta) || maxDelta <= 0)
+        return 0;
+    return Math.min(delta, maxDelta) * timeScale;
+}
 
 /**
  * Rapier interaction group bitmask for attached vehicle articulated panels.
@@ -50,6 +76,8 @@ export function allocateVehiclePanelSlot(worldKey: object): number {
 }
 
 export function releaseVehiclePanelSlot(worldKey: object, slotBit: number): void {
+    if (!Number.isInteger(slotBit) || slotBit < 1 || slotBit > MAX_ATTACHED_PANEL_VEHICLE_SLOTS)
+        return;
     const used = _worldVehiclePanelSlotMasks.get(worldKey);
     if (used === undefined)
         return;
@@ -126,7 +154,8 @@ function selectMatchingDrive(joint: KhrJointSpec): KhrJointDriveSpec | null {
     const absY = Math.abs(joint.axis[1]);
     const absZ = Math.abs(joint.axis[2]);
     const expectedAxis = absX >= absY && absX >= absZ ? 0 : absY >= absZ ? 1 : 2;
-    for (const d of joint.drives) {
+    const candidates = joint.drives.length > 0 ? joint.drives : joint.drive ? [joint.drive] : [];
+    for (const d of candidates) {
         if ((d.type === undefined || d.type === expectedType) && (d.axis === undefined || d.axis === expectedAxis))
             return d;
     }
@@ -187,7 +216,10 @@ export function measureJointCoordinate(
     _qRel.copy(_q1).invert().multiply(_q2).normalize();
     if (_qRel.w < 0)
         _qRel.set(-_qRel.x, -_qRel.y, -_qRel.z, -_qRel.w);
-    const sinHalf = _qRel.x * axisParent[0] + _qRel.y * axisParent[1] + _qRel.z * axisParent[2];
+    const axLen = Math.hypot(axisParent[0], axisParent[1], axisParent[2]);
+    if (!(axLen > 1e-12))
+        return 0;
+    const sinHalf = (_qRel.x * axisParent[0] + _qRel.y * axisParent[1] + _qRel.z * axisParent[2]) / axLen;
     return 2 * Math.atan2(sinHalf, _qRel.w);
 }
 
@@ -225,6 +257,9 @@ export function buildJointRuntime(params: {
         detached: false,
         getCoordinate: () => measureJointCoordinate(rt.parentBody, rt.childBody, kind, axisParent, anchorParent),
         applyTarget: (target: number) => {
+            if (!Number.isFinite(target)) {
+                throw new KhrValidationError(`Joint "${nodeName}" target must be a finite number`);
+            }
             if (rt.detached || !rt.rapierJoint)
                 return;
             if (!drive || drive.stiffness === undefined) {
@@ -285,8 +320,8 @@ export function buildJointRuntime(params: {
 }
 
 /**
- * Closed + latched panels are held by a rigid [closed, closed] limit (like ecctrl's single-body vehicles),
- * not by the soft position motor, so they cannot sag or ring against the suspension. Open/unlatched restores limits.
+ * Closed + latched panels are held by a rigid [closed, closed] limit, not by the soft position motor,
+ * so they cannot sag or ring against the suspension. Open/unlatched restores limits.
  */
 export function applyClosedLatch(rt: JointRuntime): void {
     if (rt.detached || !rt.rapierJoint || rt.kind === "fixed" || !rt.limits)
@@ -319,11 +354,216 @@ export function isJointOpen(rt: JointRuntime): boolean {
     return Math.abs(cur - openTgt) < Math.abs(cur - closedTgt);
 }
 
-export function toggleDrivenJoint(rt: JointRuntime): boolean {
-    if (rt.detached || rt.drive?.stiffness === undefined)
-        return false;
-    const limits = rt.limits ?? [0, Math.PI / 2];
-    const nextTarget = isJointOpen(rt) ? closedTargetForLimits(limits) : openTargetForLimits(limits);
-    rt.applyTarget(nextTarget);
-    return true;
+/** Walks ancestors of a raycast hit object to find the owning articulated joint runtime. */
+export function resolveHitJoint(
+    byObject: ReadonlyMap<THREE.Object3D, JointRuntime>,
+    hit: THREE.Object3D | null,
+): JointRuntime | null {
+    for (let cur = hit; cur; cur = cur.parent) {
+        const rt = byObject.get(cur);
+        if (rt)
+            return rt;
+    }
+    return null;
+}
+
+export interface PlannedCollider {
+    spec: KhrColliderSpec;
+    position: Vec3;
+    quaternion: Quat;
+}
+
+export interface PartPlan {
+    spec: KhrBodySpec;
+    joint: KhrJointSpec;
+    parent: PartPlan | null;
+    restRelParentPos: Vec3;
+    restRelParentQuat: Quat;
+    restRelRootPos: Vec3;
+    restRelRootQuat: Quat;
+    axisParent: Vec3;
+    axisChild: Vec3;
+    lumpedMass: LumpedMassProps | null;
+    colliders: PlannedCollider[];
+}
+
+export interface RootPlan {
+    spec: KhrBodySpec;
+    sceneInRootPos: Vec3;
+    sceneInRootQuat: Quat;
+    mountNode: THREE.Object3D;
+    mountPosition: Vec3;
+    mountQuaternion: Quat;
+    lumpedMass: LumpedMassProps | null;
+    colliders: PlannedCollider[];
+    parts: PartPlan[];
+}
+
+function matrixToRoot(node: THREE.Object3D, sceneRoot: THREE.Object3D): THREE.Matrix4 {
+    const out = new THREE.Matrix4();
+    for (let cur: THREE.Object3D | null = node; cur && cur !== sceneRoot; cur = cur.parent) {
+        if (!cur.parent)
+            throw new KhrValidationError(`Node "${node.name}" is detached from bundle.scene`);
+        cur.updateMatrix();
+        out.premultiply(cur.matrix);
+    }
+    return out;
+}
+
+function isSceneDescendant(node: THREE.Object3D, ancestor: THREE.Object3D): boolean {
+    for (let cur: THREE.Object3D | null = node; cur; cur = cur.parent) {
+        if (cur === ancestor)
+            return true;
+    }
+    return false;
+}
+
+function lowestCommonAncestor(nodes: readonly THREE.Object3D[], sceneRoot: THREE.Object3D): THREE.Object3D {
+    let candidate = nodes[0];
+    while (candidate && candidate !== sceneRoot) {
+        if (nodes.every((n) => isSceneDescendant(n, candidate)))
+            return candidate;
+        candidate = candidate.parent ?? sceneRoot;
+    }
+    return sceneRoot;
+}
+
+function planOwnColliders(body: KhrBodySpec, frameQuat?: THREE.Quaternion): PlannedCollider[] {
+    const one = new THREE.Vector3(1, 1, 1);
+    const frameMat = frameQuat ? new THREE.Matrix4().makeRotationFromQuaternion(frameQuat) : null;
+    const pos = new THREE.Vector3(), quat = new THREE.Quaternion(), scl = new THREE.Vector3();
+    return body.colliders.map((spec) => {
+        const colQuat = new THREE.Quaternion().fromArray(spec.localQuaternion);
+        const local = new THREE.Matrix4().compose(new THREE.Vector3().fromArray(spec.localPosition), colQuat, one);
+        if (frameMat)
+            local.premultiply(frameMat);
+        local.decompose(pos, quat, scl);
+        quat.normalize();
+        return {
+            spec,
+            position: [pos.x, pos.y, pos.z],
+            quaternion: [quat.x, quat.y, quat.z, quat.w],
+        };
+    });
+}
+
+export function planAssembly(bundle: KhrAssetBundle): RootPlan[] {
+    const byName = new Map(bundle.bodies.map((b) => [b.nodeName, b]));
+    const rootMemo = new Map<string, KhrBodySpec>();
+    const depthMemo = new Map<string, number>();
+
+    const resolveRootAndDepth = (b: KhrBodySpec, visiting = new Set<string>()): { root: KhrBodySpec; depth: number } => {
+        const cachedRoot = rootMemo.get(b.nodeName);
+        const cachedDepth = depthMemo.get(b.nodeName);
+        if (cachedRoot && cachedDepth !== undefined)
+            return { root: cachedRoot, depth: cachedDepth };
+        if (!b.joint) {
+            rootMemo.set(b.nodeName, b);
+            depthMemo.set(b.nodeName, 0);
+            return { root: b, depth: 0 };
+        }
+        if (visiting.has(b.nodeName))
+            throw new KhrValidationError(`Joint cycle through "${b.nodeName}"`);
+        visiting.add(b.nodeName);
+        const parent = byName.get(b.joint.connectedNodeName);
+        if (!parent) {
+            throw new KhrValidationError(`Joint on "${b.nodeName}" targets "${b.joint.connectedNodeName}", which is not a KHR body`);
+        }
+        const up = resolveRootAndDepth(parent, visiting);
+        rootMemo.set(b.nodeName, up.root);
+        depthMemo.set(b.nodeName, up.depth + 1);
+        return { root: up.root, depth: up.depth + 1 };
+    };
+
+    for (const b of bundle.bodies)
+        resolveRootAndDepth(b);
+
+    const plans = bundle.bodies
+        .filter((b) => !b.joint)
+        .map((root): RootPlan => {
+            const rootMat = bodyPoseMatrix(root);
+            const invRoot = rootMat.clone().invert();
+            const descendants = bundle.bodies
+                .filter((b) => b.joint && rootMemo.get(b.nodeName) === root)
+                .sort((a, b) => (depthMemo.get(a.nodeName) ?? 0) - (depthMemo.get(b.nodeName) ?? 0));
+
+            const partByName = new Map<string, PartPlan>();
+            const parts: PartPlan[] = descendants.map((b) => {
+                const joint = b.joint!;
+                const parent = partByName.get(joint.connectedNodeName) ?? null;
+                if (parent && !isSceneDescendant(b.object, parent.spec.object)) {
+                    throw new KhrValidationError(`Jointed node "${b.nodeName}" must be a scene-graph descendant of its jointed parent "${joint.connectedNodeName}"`);
+                }
+                const parentSpec = parent ? parent.spec : root;
+                const relParentMat = bodyPoseMatrix(parentSpec).clone().invert().multiply(bodyPoseMatrix(b));
+                const relRootMat = invRoot.clone().multiply(bodyPoseMatrix(b));
+                const rpPos = new THREE.Vector3(), tmpQ = new THREE.Quaternion(), rpScl = new THREE.Vector3();
+                relParentMat.decompose(rpPos, tmpQ, rpScl);
+                const rrPos = new THREE.Vector3(), rrQuat = new THREE.Quaternion();
+                relRootMat.decompose(rrPos, rrQuat, rpScl);
+                rrQuat.normalize();
+
+                const axChildVec = new THREE.Vector3().fromArray(joint.axis).normalize();
+                const axParentVec = axChildVec.clone().applyQuaternion(rrQuat).normalize();
+                const anchorParent: Vec3 = parent
+                    ? [rrPos.x - parent.restRelRootPos[0], rrPos.y - parent.restRelRootPos[1], rrPos.z - parent.restRelRootPos[2]]
+                    : [rpPos.x, rpPos.y, rpPos.z];
+
+                const rrQuatTuple: Quat = [rrQuat.x, rrQuat.y, rrQuat.z, rrQuat.w];
+                const invPartFrame = new THREE.Matrix4()
+                    .compose(new THREE.Vector3().fromArray(b.localPosition), new THREE.Quaternion().fromArray(root.localQuaternion), new THREE.Vector3(1, 1, 1))
+                    .invert();
+                const lumpedMass = computeLumpedMassProps([b], invPartFrame);
+                const colliders = planOwnColliders(b, rrQuat);
+
+                const plan: PartPlan = {
+                    spec: b,
+                    joint,
+                    parent,
+                    restRelParentPos: anchorParent,
+                    restRelParentQuat: rrQuatTuple,
+                    restRelRootPos: [rrPos.x, rrPos.y, rrPos.z],
+                    restRelRootQuat: rrQuatTuple,
+                    axisParent: [axParentVec.x, axParentVec.y, axParentVec.z],
+                    axisChild: [axChildVec.x, axChildVec.y, axChildVec.z],
+                    lumpedMass,
+                    colliders,
+                };
+                partByName.set(b.nodeName, plan);
+                return plan;
+            });
+
+            const lumpedMass = computeLumpedMassProps([root], invRoot);
+            const colliders = planOwnColliders(root);
+            const mountNode = lowestCommonAncestor([root.object, ...descendants.map((d) => d.object)], bundle.scene);
+            const mountInRoot = invRoot.clone().multiply(matrixToRoot(mountNode, bundle.scene));
+
+            const scenePos = new THREE.Vector3(), sceneQuat = new THREE.Quaternion(), sceneScl = new THREE.Vector3();
+            invRoot.decompose(scenePos, sceneQuat, sceneScl);
+            sceneQuat.normalize();
+            const mountPos = new THREE.Vector3(), mountQuat = new THREE.Quaternion();
+            mountInRoot.decompose(mountPos, mountQuat, sceneScl);
+            mountQuat.normalize();
+
+            return {
+                spec: root,
+                sceneInRootPos: [scenePos.x, scenePos.y, scenePos.z],
+                sceneInRootQuat: [sceneQuat.x, sceneQuat.y, sceneQuat.z, sceneQuat.w],
+                mountNode,
+                mountPosition: [mountPos.x, mountPos.y, mountPos.z],
+                mountQuaternion: [mountQuat.x, mountQuat.y, mountQuat.z, mountQuat.w],
+                lumpedMass,
+                colliders,
+                parts,
+            };
+        });
+
+    for (const a of plans) {
+        for (const b of plans) {
+            if (a !== b && isSceneDescendant(b.mountNode, a.mountNode)) {
+                throw new KhrValidationError(`Root bodies "${a.spec.nodeName}" and "${b.spec.nodeName}" share scene subtree "${a.mountNode.name}"; split them into separate glTF branches`);
+            }
+        }
+    }
+    return plans;
 }

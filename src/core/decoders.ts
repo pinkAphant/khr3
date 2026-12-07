@@ -1,11 +1,16 @@
 import * as THREE from "three";
 import {
+    decodeCollisionGroups,
+    decodeJointConstraints,
+    decodePhysicsMaterial,
+    decodeShape,
+} from "./glb.js";
+import {
     assertIdentityWorldScale,
     readFiniteVec3,
     readUnitQuat,
 } from "./inertia.js";
 import {
-    COMBINE_MODES,
     type EcctrlPropellerTag,
     type EcctrlWheelTag,
     isFiniteNum,
@@ -14,16 +19,15 @@ import {
     isPosNum,
     type KhrBodySpec,
     type KhrBreakawaySpec,
-    type KhrCombineMode,
     type KhrCurveData,
-    type KhrImplicitShape,
-    type KhrJointDriveSpec,
     type KhrJointSpec,
     type KhrPluginOptions,
     type KhrSocketPose,
     KhrValidationError,
     optFiniteNum,
 } from "./types.js";
+
+export { decodeCollisionGroups, decodePhysicsMaterial, decodeShape };
 
 export interface KhrNodeMeta {
     nodeName: string;
@@ -49,136 +53,6 @@ const _wpB = new THREE.Vector3();
 const _wqInv = new THREE.Quaternion();
 const _dotVec = new THREE.Vector3();
 const _dotQuat = new THREE.Quaternion();
-
-export function decodeShape(raw: Record<string, unknown>, idx: number): KhrImplicitShape {
-    if (!isObj(raw))
-        throw new KhrValidationError(`KHR_implicit_shapes[${idx}] must be an object`);
-    const type = raw.type;
-    if (type === "box") {
-        if (raw.box !== undefined && !isObj(raw.box))
-            throw new KhrValidationError(`KHR_implicit_shapes[${idx}] invalid box`);
-        const box = isObj(raw.box) ? raw.box : {};
-        const size = box.size === undefined ? [1, 1, 1] : box.size;
-        if (!Array.isArray(size) || size.length !== 3 || !size.every(isPosNum)) {
-            throw new KhrValidationError(`KHR_implicit_shapes[${idx}] invalid box.size`);
-        }
-        return { type: "box", size: [size[0], size[1], size[2]] };
-    }
-    if (type === "sphere") {
-        if (raw.sphere !== undefined && !isObj(raw.sphere))
-            throw new KhrValidationError(`KHR_implicit_shapes[${idx}] invalid sphere`);
-        const sphere = isObj(raw.sphere) ? raw.sphere : {};
-        const radius = sphere.radius === undefined ? 0.5 : sphere.radius;
-        if (!isPosNum(radius))
-            throw new KhrValidationError(`KHR_implicit_shapes[${idx}] invalid sphere.radius`);
-        return { type: "sphere", radius };
-    }
-    if (type === "cylinder" || type === "capsule") {
-        if (raw[type] !== undefined && !isObj(raw[type]))
-            throw new KhrValidationError(`KHR_implicit_shapes[${idx}] invalid ${type}`);
-        const g = isObj(raw[type]) ? (raw[type] as Record<string, unknown>) : {};
-        const height = g.height === undefined ? (type === "cylinder" ? 2.0 : 1.0) : g.height;
-        if (!isPosNum(height))
-            throw new KhrValidationError(`KHR_implicit_shapes[${idx}] invalid ${type}.height`);
-        const radiusTop = g.radiusTop === undefined ? 0.5 : g.radiusTop;
-        const radiusBottom = g.radiusBottom === undefined ? 0.5 : g.radiusBottom;
-        if (!isPosNum(radiusTop))
-            throw new KhrValidationError(`KHR_implicit_shapes[${idx}] invalid ${type}.radiusTop`);
-        if (!isPosNum(radiusBottom))
-            throw new KhrValidationError(`KHR_implicit_shapes[${idx}] invalid ${type}.radiusBottom`);
-        if (Math.abs(radiusTop - radiusBottom) > 1e-6) {
-            throw new KhrValidationError(`KHR_implicit_shapes[${idx}] tapered ${type} (${radiusTop} !== ${radiusBottom}) is unsupported`);
-        }
-        return { type, height, radiusTop, radiusBottom };
-    }
-    throw new KhrValidationError(`KHR_implicit_shapes[${idx}] unsupported shape type "${String(type)}"`);
-}
-
-function optCombineMode(v: unknown, label: string): KhrCombineMode | undefined {
-    if (v === undefined)
-        return undefined;
-    if (typeof v !== "string" || !COMBINE_MODES.has(v as KhrCombineMode)) {
-        throw new KhrValidationError(`Invalid ${label}: "${String(v)}"`);
-    }
-    return v as KhrCombineMode;
-}
-
-export function decodePhysicsMaterial(
-    rawMaterials: Array<Record<string, unknown>>,
-    idx: unknown,
-    ownerName: string,
-): {
-    friction?: number;
-    staticFriction?: number;
-    dynamicFriction?: number;
-    restitution?: number;
-    frictionCombine?: KhrCombineMode;
-    restitutionCombine?: KhrCombineMode;
-} {
-    if (idx === undefined)
-        return {};
-    if (typeof idx !== "number" || !Number.isInteger(idx) || idx < 0 || idx >= rawMaterials.length) {
-        throw new KhrValidationError(`Node "${ownerName}" references out-of-bounds physicsMaterial ${String(idx)}`);
-    }
-    const mat = rawMaterials[idx];
-    if (!isObj(mat))
-        throw new KhrValidationError(`Invalid physicsMaterials[${idx}] on "${ownerName}"`);
-    const dynF = optFiniteNum(mat.dynamicFriction, `physicsMaterials[${idx}].dynamicFriction`, true);
-    const statF = optFiniteNum(mat.staticFriction, `physicsMaterials[${idx}].staticFriction`, true);
-    const rest = optFiniteNum(mat.restitution, `physicsMaterials[${idx}].restitution`, true);
-    const frictionCombine = optCombineMode(mat.frictionCombine, `physicsMaterials[${idx}].frictionCombine`);
-    const restitutionCombine = optCombineMode(mat.restitutionCombine, `physicsMaterials[${idx}].restitutionCombine`);
-    return {
-        ...(dynF !== undefined || statF !== undefined ? { friction: dynF ?? statF } : {}),
-        ...(statF === undefined ? {} : { staticFriction: statF }),
-        ...(dynF === undefined ? {} : { dynamicFriction: dynF }),
-        ...(rest === undefined ? {} : { restitution: rest }),
-        ...(frictionCombine === undefined ? {} : { frictionCombine }),
-        ...(restitutionCombine === undefined ? {} : { restitutionCombine }),
-    };
-}
-
-export function decodeCollisionGroups(rawFilters: Array<Record<string, unknown>>): number[] {
-    const collisionSystemIds = new Map<string, number>([["default", 0]]);
-    let nextCollisionBit = 1;
-    const bitFor = (sys: string): number => {
-        const hit = collisionSystemIds.get(sys);
-        if (hit !== undefined)
-            return hit;
-        if (nextCollisionBit > 15) {
-            throw new KhrValidationError(`Exceeded Rapier 16-group limit for collisionSystem "${sys}"`);
-        }
-        const b = nextCollisionBit++;
-        collisionSystemIds.set(sys, b);
-        return b;
-    };
-    const maskFor = (arr: unknown, label: string): number => {
-        if (arr === undefined)
-            return 0;
-        if (!Array.isArray(arr))
-            throw new KhrValidationError(`collisionFilter.${label} must be an array`);
-        let mask = 0;
-        for (const s of arr) {
-            if (typeof s !== "string" || s.length === 0) {
-                throw new KhrValidationError(`collisionFilter.${label} has invalid system`);
-            }
-            mask |= 1 << bitFor(s);
-        }
-        return mask;
-    };
-    return rawFilters.map((f, idx) => {
-        if (!isObj(f))
-            throw new KhrValidationError(`collisionFilters[${idx}] must be an object`);
-        if (f.collideWithSystems !== undefined && f.notCollideWithSystems !== undefined) {
-            throw new KhrValidationError(`collisionFilters[${idx}] cannot specify both collideWithSystems and notCollideWithSystems`);
-        }
-        const membership = f.collisionSystems === undefined ? 1 : maskFor(f.collisionSystems, "collisionSystems");
-        const filter = f.collideWithSystems === undefined
-            ? 0xffff & ~maskFor(f.notCollideWithSystems, "notCollideWithSystems")
-            : maskFor(f.collideWithSystems, "collideWithSystems");
-        return ((membership & 0xffff) << 16) | (filter & 0xffff);
-    });
-}
 
 export function decodeMotion(
     motion: Record<string, unknown>,
@@ -235,43 +109,6 @@ export function decodeMotion(
     };
 }
 
-const axisVector = (axis: 0 | 1 | 2): [number, number, number] => (axis === 0 ? [1, 0, 0] : axis === 1 ? [0, 1, 0] : [0, 0, 1]);
-
-function decodeJointDrives(rawDrives: unknown[], jointIdx: number, nodeName: string): KhrJointDriveSpec[] {
-    return rawDrives.map((d, i) => {
-        const label = `physicsJoints[${jointIdx}].drives[${i}] on "${nodeName}"`;
-        if (!isObj(d))
-            throw new KhrValidationError(`${label} must be an object`);
-        if (d.mode !== "force" && d.mode !== "acceleration")
-            throw new KhrValidationError(`${label} missing valid drive.mode`);
-        if (d.axis !== 0 && d.axis !== 1 && d.axis !== 2)
-            throw new KhrValidationError(`${label} missing valid drive.axis (0|1|2)`);
-        if (d.type !== undefined && d.type !== "linear" && d.type !== "angular")
-            throw new KhrValidationError(`${label} invalid drive.type`);
-        const positionTarget = optFiniteNum(d.positionTarget, `${label} drive.positionTarget`);
-        const velocityTarget = optFiniteNum(d.velocityTarget, `${label} drive.velocityTarget`);
-        if (positionTarget === undefined && velocityTarget === undefined) {
-            throw new KhrValidationError(`${label} requires finite drive.positionTarget or drive.velocityTarget`);
-        }
-        const stiffness = optFiniteNum(d.stiffness, `${label} drive.stiffness`, true);
-        const damping = optFiniteNum(d.damping, `${label} drive.damping`, true);
-        const maxForce = optFiniteNum(d.maxForce, `${label} drive.maxForce`, true);
-        return {
-            ...(d.type ? { type: d.type } : {}),
-            mode: d.mode,
-            axis: d.axis,
-            ...(positionTarget === undefined ? {} : { positionTarget }),
-            ...(velocityTarget === undefined ? {} : { velocityTarget }),
-            ...(stiffness === undefined ? {} : { stiffness }),
-            ...(damping === undefined ? {} : { damping }),
-            ...(maxForce === undefined ? {} : { maxForce }),
-        };
-    });
-}
-
-type AxisState = "unlimited" | "locked" | [number, number];
-type LimitGain = { stiffness?: number; damping?: number } | undefined;
-
 export function decodeJoint(
     rawJoints: Array<Record<string, unknown>>,
     jointIdx: number,
@@ -282,115 +119,7 @@ export function decodeJoint(
     role: string | null,
     connectedNodeName: string = connectedNode.name,
 ): KhrJointSpec {
-    const raw = rawJoints[jointIdx];
-    if (!isObj(raw))
-        throw new KhrValidationError(`physicsJoints[${jointIdx}] out of bounds for "${nodeName}"`);
-    if (raw.limits !== undefined && !Array.isArray(raw.limits))
-        throw new KhrValidationError(`physicsJoints[${jointIdx}].limits on "${nodeName}" must be an array`);
-    if (raw.drives !== undefined && !Array.isArray(raw.drives))
-        throw new KhrValidationError(`physicsJoints[${jointIdx}].drives on "${nodeName}" must be an array`);
-
-    const rawLimits = (raw.limits ?? []) as unknown[];
-    const rawDrives = (raw.drives ?? []) as unknown[];
-    const lin: [AxisState, AxisState, AxisState] = ["unlimited", "unlimited", "unlimited"];
-    const ang: [AxisState, AxisState, AxisState] = ["unlimited", "unlimited", "unlimited"];
-    const linGain: [LimitGain, LimitGain, LimitGain] = [undefined, undefined, undefined];
-    const angGain: [LimitGain, LimitGain, LimitGain] = [undefined, undefined, undefined];
-
-    const applyAxes = (axesRaw: unknown, lim: Record<string, unknown>, state: AxisState[], gains: LimitGain[]): void => {
-        if (axesRaw === undefined)
-            return;
-        if (!Array.isArray(axesRaw))
-            throw new KhrValidationError(`physicsJoints[${jointIdx}].limits axes on "${nodeName}" must be an array`);
-        const axes = axesRaw.map((ax) => {
-            if (ax !== 0 && ax !== 1 && ax !== 2)
-                throw new KhrValidationError(`physicsJoints[${jointIdx}].limits invalid axis ${String(ax)} on "${nodeName}"`);
-            return ax;
-        });
-        const min = optFiniteNum(lim.min, `physicsJoints[${jointIdx}] limit.min on "${nodeName}"`);
-        const max = optFiniteNum(lim.max, `physicsJoints[${jointIdx}] limit.max on "${nodeName}"`);
-        if ((lim.min !== undefined || lim.max !== undefined) && (min === undefined || max === undefined)) {
-            throw new KhrValidationError(`physicsJoints[${jointIdx}].limits on "${nodeName}" must specify both min and max`);
-        }
-        if (min !== undefined && max !== undefined && min > max) {
-            throw new KhrValidationError(`physicsJoints[${jointIdx}] limit.min > limit.max on "${nodeName}"`);
-        }
-        const stiffness = optFiniteNum(lim.stiffness, `physicsJoints[${jointIdx}] limit.stiffness on "${nodeName}"`, true);
-        const damping = optFiniteNum(lim.damping, `physicsJoints[${jointIdx}] limit.damping on "${nodeName}"`, true);
-        const locked = min !== undefined && max !== undefined && max - min <= 1e-6;
-        if (!locked && axes.length > 1) {
-            throw new KhrValidationError(`physicsJoints[${jointIdx}] coupled multi-axis limit on "${nodeName}" is unsupported`);
-        }
-        for (const ax of axes) {
-            state[ax] = locked ? "locked" : (min !== undefined && max !== undefined ? [min, max] : "unlimited");
-            if (!locked && (stiffness !== undefined || damping !== undefined)) {
-                gains[ax] = {
-                    ...(stiffness === undefined ? {} : { stiffness }),
-                    ...(damping === undefined ? {} : { damping }),
-                };
-            }
-        }
-    };
-
-    for (const lim of rawLimits) {
-        if (!isObj(lim))
-            throw new KhrValidationError(`physicsJoints[${jointIdx}].limits entry on "${nodeName}" must be an object`);
-        applyAxes(lim.linearAxes, lim, lin, linGain);
-        applyAxes(lim.angularAxes, lim, ang, angGain);
-    }
-
-    const freeLin = ([0, 1, 2] as const).filter((ax) => lin[ax] !== "locked");
-    const freeAng = ([0, 1, 2] as const).filter((ax) => ang[ax] !== "locked");
-    let kind: KhrJointSpec["kind"];
-    let axis: [number, number, number] = [0, 1, 0];
-    let limits: [number, number] | null = null;
-    let gain: LimitGain;
-
-    if (freeLin.length === 0 && freeAng.length === 0) {
-        kind = "fixed";
-    }
-    else if (freeLin.length === 0 && freeAng.length === 1) {
-        kind = "revolute";
-        axis = axisVector(freeAng[0]);
-        const s = ang[freeAng[0]];
-        limits = Array.isArray(s) ? s : null;
-        gain = angGain[freeAng[0]];
-    }
-    else if (freeAng.length === 0 && freeLin.length === 1) {
-        kind = "prismatic";
-        axis = axisVector(freeLin[0]);
-        const s = lin[freeLin[0]];
-        limits = Array.isArray(s) ? s : null;
-        gain = linGain[freeLin[0]];
-    }
-    else {
-        throw new KhrValidationError(`physicsJoints[${jointIdx}] unsupported DOF (${freeLin.length} lin, ${freeAng.length} ang) on "${nodeName}"`);
-    }
-
-    const drives = decodeJointDrives(rawDrives, jointIdx, nodeName);
-    if (kind === "fixed" && drives.length > 0)
-        throw new KhrValidationError(`physicsJoints[${jointIdx}] fixed joint on "${nodeName}" cannot define drives`);
-    if (kind !== "fixed") {
-        const expectedType = kind === "revolute" ? "angular" : "linear";
-        const expectedAxis = kind === "revolute" ? freeAng[0] : freeLin[0];
-        for (const drive of drives) {
-            if (drive.type !== undefined && drive.type !== expectedType)
-                throw new KhrValidationError(`physicsJoints[${jointIdx}] drive.type on "${nodeName}" must be "${expectedType}"`);
-            if (drive.axis !== expectedAxis)
-                throw new KhrValidationError(`physicsJoints[${jointIdx}] drive.axis on "${nodeName}" must match joint axis ${expectedAxis}`);
-        }
-    }
-    if (
-        isObj(raw.extras) &&
-        Array.isArray(raw.extras.jointAxis) &&
-        raw.extras.jointAxis.length === 3 &&
-        raw.extras.jointAxis.every(isFiniteNum)
-    ) {
-        const [jx, jy, jz] = raw.extras.jointAxis as [number, number, number];
-        const jLen = Math.hypot(jx, jy, jz);
-        if (jLen > 1e-8)
-            axis = [jx / jLen, jy / jLen, jz / jLen];
-    }
+    const decoded = decodeJointConstraints(rawJoints[jointIdx], jointIdx, nodeName);
 
     const anchor1Vec = childNode
         .getWorldPosition(_wpA)
@@ -401,15 +130,15 @@ export function decodeJoint(
         index: jointIdx,
         nodeName,
         connectedNodeName,
-        kind,
-        axis,
-        limits,
+        kind: decoded.kind,
+        axis: decoded.axis,
+        limits: decoded.limits,
         enableCollision,
         role,
-        ...(gain?.stiffness === undefined ? {} : { limitStiffness: gain.stiffness }),
-        ...(gain?.damping === undefined ? {} : { limitDamping: gain.damping }),
-        drive: drives[0] ?? null,
-        drives,
+        ...(decoded.limitStiffness === undefined ? {} : { limitStiffness: decoded.limitStiffness }),
+        ...(decoded.limitDamping === undefined ? {} : { limitDamping: decoded.limitDamping }),
+        drive: decoded.drives[0] ?? null,
+        drives: decoded.drives,
         anchor1: [anchor1Vec.x, anchor1Vec.y, anchor1Vec.z],
         anchor2: [0, 0, 0],
     };

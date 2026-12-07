@@ -1,4 +1,3 @@
-import React, { useLayoutEffect, useRef } from "react";
 import * as THREE from "three";
 import { type KhrAssetBundle, type KhrCarConfig, type KhrCurveData, type KhrSocketPose, KhrValidationError } from "./types.js";
 
@@ -8,6 +7,8 @@ const disposedScenes = new WeakSet<THREE.Object3D>();
 const templateByClone = new WeakMap<THREE.Object3D, THREE.Object3D>();
 const clonesByTemplate = new WeakMap<THREE.Object3D, Set<THREE.Object3D>>();
 const subtreeRestorersByScene = new WeakMap<THREE.Object3D, Set<() => () => void>>();
+const resourceRefCounts = new WeakMap<object, number>();
+const bundleTrackedResources = new WeakMap<THREE.Object3D, Set<object>>();
 
 function findSceneRoot(obj: THREE.Object3D): THREE.Object3D {
     let cur: THREE.Object3D = obj;
@@ -195,6 +196,92 @@ function rebindClonedSkeletons(srcRoot: THREE.Object3D, dstRoot: THREE.Object3D)
     });
 }
 
+function rootsForBundle(bundle: KhrAssetBundle, root: THREE.Object3D = bundle.scene): THREE.Object3D[] {
+    return [
+        root,
+        ...bundle.wheels.map((w) => w.object),
+        ...bundle.propellers.map((p) => p.object),
+    ];
+}
+
+function collectGpuResources(roots: readonly THREE.Object3D[]): Set<object> {
+    const resources = new Set<object>();
+    const visitedValues = new WeakSet<object>();
+    const collectTextures = (value: unknown): void => {
+        if (!value || typeof value !== "object")
+            return;
+        if ((value as THREE.Texture).isTexture) {
+            resources.add(value);
+            return;
+        }
+        if (visitedValues.has(value))
+            return;
+        visitedValues.add(value);
+        if (Array.isArray(value)) {
+            for (const entry of value)
+                collectTextures(entry);
+            return;
+        }
+        const proto = Object.getPrototypeOf(value);
+        if (proto === Object.prototype || proto === null) {
+            for (const entry of Object.values(value))
+                collectTextures(entry);
+        }
+    };
+    for (const root of roots) {
+        root.traverse((child) => {
+            const mesh = child as THREE.Mesh;
+            if (mesh.geometry)
+                resources.add(mesh.geometry);
+            const matList = Array.isArray(mesh.material) ? mesh.material : mesh.material ? [mesh.material] : [];
+            for (const mat of matList) {
+                if (!resources.has(mat)) {
+                    for (const value of Object.values(mat))
+                        collectTextures(value);
+                    resources.add(mat);
+                }
+            }
+            const skinned = child as THREE.SkinnedMesh;
+            if (skinned.isSkinnedMesh && skinned.skeleton)
+                resources.add(skinned.skeleton);
+        });
+    }
+    return resources;
+}
+
+function registerBundleResources(bundle: KhrAssetBundle): void {
+    if (bundleTrackedResources.has(bundle.scene) || disposedScenes.has(bundle.scene))
+        return;
+    const resources = collectGpuResources(rootsForBundle(bundle));
+    bundleTrackedResources.set(bundle.scene, resources);
+    for (const res of resources)
+        resourceRefCounts.set(res, (resourceRefCounts.get(res) ?? 0) + 1);
+}
+
+function releaseBundleResources(scene: THREE.Object3D, currentRoots: readonly THREE.Object3D[]): void {
+    const tracked = bundleTrackedResources.get(scene);
+    bundleTrackedResources.delete(scene);
+    const candidates = new Set<object>();
+    if (tracked) {
+        for (const res of tracked) {
+            const next = Math.max(0, (resourceRefCounts.get(res) ?? 0) - 1);
+            if (next === 0)
+                resourceRefCounts.delete(res);
+            else
+                resourceRefCounts.set(res, next);
+            candidates.add(res);
+        }
+    }
+    for (const res of collectGpuResources(currentRoots)) {
+        if (!tracked?.has(res))
+            candidates.add(res);
+    }
+    for (const res of candidates) {
+        if ((resourceRefCounts.get(res) ?? 0) === 0)
+            (res as { dispose?: () => void }).dispose?.();
+    }
+}
+
 /**
  * Clones a parsed `KhrAssetBundle` in O(nodes) while sharing GPU `BufferGeometry` / `Material` buffers
  * and Rapier `Float32Array` collider vertices. Only restores subtrees belonging to `bundle.scene`.
@@ -203,6 +290,7 @@ export function cloneKhrBundle(bundle: KhrAssetBundle): KhrAssetBundle {
     if (disposedScenes.has(bundle.scene)) {
         throw new KhrValidationError(`cloneKhrBundle: cannot clone disposed KhrAssetBundle "${bundle.scene.name || bundle.scene.uuid}"`);
     }
+    registerBundleResources(bundle);
     const reattach = detachMountedSubtrees(bundle.scene);
 
     try {
@@ -231,10 +319,11 @@ export function cloneKhrBundle(bundle: KhrAssetBundle): KhrAssetBundle {
             };
         }
 
-        return {
+        const cloned: KhrAssetBundle = {
             scene,
             bodies: bundle.bodies.map((b) => {
                 const drives = b.joint ? b.joint.drives.map((d) => ({ ...d })) : [];
+                const driveIdx = b.joint?.drive ? b.joint.drives.indexOf(b.joint.drive) : -1;
                 return {
                     ...b,
                     centerOfMass: [...b.centerOfMass],
@@ -255,7 +344,7 @@ export function cloneKhrBundle(bundle: KhrAssetBundle): KhrAssetBundle {
                             ...b.joint,
                             axis: [...b.joint.axis],
                             limits: b.joint.limits ? [...b.joint.limits] : null,
-                            drive: drives[0] ?? (b.joint.drive ? { ...b.joint.drive } : null),
+                            drive: driveIdx >= 0 ? drives[driveIdx] : (b.joint.drive ? { ...b.joint.drive } : null),
                             drives,
                             anchor1: [...b.joint.anchor1],
                             anchor2: [...b.joint.anchor2],
@@ -294,6 +383,8 @@ export function cloneKhrBundle(bundle: KhrAssetBundle): KhrAssetBundle {
                 }
                 : {}),
         };
+        registerBundleResources(cloned);
+        return cloned;
     }
     finally {
         reattach();
@@ -301,85 +392,33 @@ export function cloneKhrBundle(bundle: KhrAssetBundle): KhrAssetBundle {
 }
 
 export function disposeSceneGpuResources(roots: readonly THREE.Object3D[]): void {
-    const geos = new Set<THREE.BufferGeometry>();
-    const mats = new Set<THREE.Material>();
-    const texs = new Set<THREE.Texture>();
-    const visited = new WeakSet<object>();
-    const disposeTextures = (value: unknown): void => {
-        if (!value || typeof value !== "object")
-            return;
-        if ((value as THREE.Texture).isTexture) {
-            const tex = value as THREE.Texture;
-            if (!texs.has(tex)) {
-                texs.add(tex);
-                tex.dispose();
-            }
-            return;
-        }
-        if (visited.has(value))
-            return;
-        visited.add(value);
-        if (Array.isArray(value)) {
-            for (const entry of value)
-                disposeTextures(entry);
-            return;
-        }
-        const proto = Object.getPrototypeOf(value);
-        if (proto === Object.prototype || proto === null) {
-            for (const entry of Object.values(value))
-                disposeTextures(entry);
-        }
-    };
-    for (const root of roots) {
-        root.traverse((child) => {
-            const mesh = child as THREE.Mesh;
-            if (mesh.geometry && !geos.has(mesh.geometry)) {
-                geos.add(mesh.geometry);
-                mesh.geometry.dispose();
-            }
-            const matList = Array.isArray(mesh.material) ? mesh.material : mesh.material ? [mesh.material] : [];
-            for (const mat of matList) {
-                if (!mats.has(mat)) {
-                    mats.add(mat);
-                    for (const value of Object.values(mat))
-                        disposeTextures(value);
-                    mat.dispose();
-                }
-            }
-        });
-    }
+    for (const res of collectGpuResources(roots))
+        (res as { dispose?: () => void }).dispose?.();
 }
 
 /**
- * Releases mount ownership. Template GPU resources are disposed only after the template
- * and every live clone have been disposed, because clones share those resources.
+ * Releases mount ownership and decrements shared GPU resource refcounts.
+ * Shared template GPU resources are disposed only once the template and every
+ * live clone referencing them have been disposed.
  */
 export function disposeKhrBundle(bundle: KhrAssetBundle, options?: { disposeTemplate?: boolean }): void {
     mountedScenes.delete(bundle.scene);
-    if (disposedScenes.has(bundle.scene))
-        return;
-    disposedScenes.add(bundle.scene);
-
-    const rootsFor = (root: THREE.Object3D): THREE.Object3D[] => [
-        root,
-        ...bundle.wheels.map((w) => w.object),
-        ...bundle.propellers.map((p) => p.object),
-    ];
-    if (!clonedScenes.has(bundle.scene)) {
-        if ((clonesByTemplate.get(bundle.scene)?.size ?? 0) > 0)
-            return;
-        disposeSceneGpuResources(rootsFor(bundle.scene));
-        return;
+    if (!disposedScenes.has(bundle.scene)) {
+        disposedScenes.add(bundle.scene);
+        releaseBundleResources(bundle.scene, rootsForBundle(bundle));
     }
 
-    const template = templateByClone.get(bundle.scene) ?? bundle.scene;
-    const clones = clonesByTemplate.get(template);
-    clones?.delete(bundle.scene);
-    if (options?.disposeTemplate)
-        disposedScenes.add(template);
-    if (!disposedScenes.has(template) || (clones?.size ?? 0) > 0)
-        return;
-    disposeSceneGpuResources(rootsFor(template));
+    if (clonedScenes.has(bundle.scene)) {
+        const template = templateByClone.get(bundle.scene);
+        if (template) {
+            clonesByTemplate.get(template)?.delete(bundle.scene);
+            if (options?.disposeTemplate && !disposedScenes.has(template)) {
+                mountedScenes.delete(template);
+                disposedScenes.add(template);
+                releaseBundleResources(template, [template]);
+            }
+        }
+    }
 }
 
 export interface SubtreeOrigin {
@@ -450,68 +489,4 @@ export function restoreSubtreeOrigin(object: THREE.Object3D, snap: SubtreeOrigin
     }
     object.parent = origParent;
     origParent.children.splice(insertAt, 0, object);
-}
-
-export function BundleSceneHost({ bundle, owner }: { bundle: KhrAssetBundle; owner: string }): React.JSX.Element {
-    const hostRef = useRef<THREE.Group | null>(null);
-    useLayoutEffect(() => {
-        const host = hostRef.current;
-        if (!host)
-            return;
-        claimBundleMount(bundle, owner);
-        host.add(bundle.scene);
-        return () => {
-            if (bundle.scene.parent === host)
-                host.remove(bundle.scene);
-            releaseBundleMount(bundle);
-        };
-    }, [bundle, owner]);
-    return React.createElement("group", { ref: hostRef });
-}
-
-export function MountSubtreeSlot({
-    object,
-    position,
-    quaternion,
-    origin,
-}: {
-    object: THREE.Object3D;
-    position: [number, number, number];
-    quaternion: [number, number, number, number];
-    origin?: SubtreeOrigin;
-}): React.JSX.Element {
-    const slotRef = useRef<THREE.Group | null>(null);
-    useLayoutEffect(() => {
-        const slot = slotRef.current;
-        if (!slot)
-            return;
-        const snap = origin ?? captureSubtreeOrigins([object]).get(object)!;
-        if (snap.origParent)
-            snap.origParent.remove(object);
-        object.position.set(0, 0, 0);
-        object.quaternion.set(0, 0, 0, 1);
-        object.scale.set(1, 1, 1);
-        slot.add(object);
-        const untrack = registerMountedSubtree(snap.ownerScene, () => {
-            const p = object.position.clone(), q = object.quaternion.clone(), s = object.scale.clone();
-            if (object.parent === slot)
-                slot.remove(object);
-            restoreSubtreeOrigin(object, snap);
-            return () => {
-                if (snap.origParent)
-                    snap.origParent.remove(object);
-                object.position.copy(p);
-                object.quaternion.copy(q);
-                object.scale.copy(s);
-                slot.add(object);
-            };
-        });
-        return () => {
-            untrack();
-            if (object.parent === slot)
-                slot.remove(object);
-            restoreSubtreeOrigin(object, snap);
-        };
-    }, [object, origin]);
-    return React.createElement("group", { ref: slotRef, position, quaternion });
 }
