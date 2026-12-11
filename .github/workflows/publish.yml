@@ -1,0 +1,45 @@
+name: Publish to npm
+
+on:
+  workflow_dispatch:
+  push:
+    tags:
+      - "v*"
+
+permissions:
+  id-token: write
+  contents: read
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          registry-url: "https://registry.npmjs.org"
+          cache: "npm"
+
+      - name: Ensure latest npm for OIDC Trusted Publishing
+        run: npm install -g npm@latest
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Typecheck and build
+        run: |
+          npm run typecheck
+          npm run build
+
+      - name: Publish to npm (skip cleanly if version already published locally)
+        run: |
+          PKG_VER=$(node -p "require('./package.json').version")
+          if npm view "@khr3/core@${PKG_VER}" version >/dev/null 2>&1; then
+            echo "@khr3/core@${PKG_VER} is already published on npm; skipping duplicate publish."
+          else
+            npm publish --access public --ignore-scripts
+          fi
