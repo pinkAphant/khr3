@@ -17,7 +17,7 @@ import {
     type KhrTemplateMeta,
 } from "./decoders.js";
 import { disposeSceneGpuResources } from "./clone.js";
-import { type RawGltfJson, validateColliderGeometryRef, validateGlbHeader } from "./glb.js";
+import { type KhrTriggerDefRef, type RawGltfJson, validateColliderGeometryRef, validateGlbHeader, validateTriggerDef } from "./glb.js";
 import {
     assertSceneIdentityWorldScale,
     computeAssemblyMassAndCom,
@@ -39,6 +39,7 @@ import {
     type KhrImplicitShape,
     type KhrPluginOptions,
     type KhrSocketPose,
+    type KhrTriggerSpec,
     KhrValidationError,
     type LoadKhrGlbOptions,
 } from "./types.js";
@@ -384,9 +385,12 @@ function isInsideRotor(idx: number, parentIdx: Int32Array, rawNodes: readonly Ra
     return false;
 }
 
-function resolveColliderShape(
-    col: unknown,
+type GeometryRef = ReturnType<typeof validateColliderGeometryRef>;
+
+function resolveGeometryShape(
+    ref: GeometryRef,
     ownerName: string,
+    label: "collider" | "trigger",
     shapes: readonly KhrImplicitShape[],
     rawNodes: readonly RawNode[],
     rawMeshes: readonly Record<string, unknown>[],
@@ -394,9 +398,6 @@ function resolveColliderShape(
     resolveObj: (idx: number) => THREE.Object3D | undefined,
     resolveMeshObj: (meshIdx: number) => THREE.Object3D | undefined,
 ): KhrColliderShape {
-    if (!isObj(col))
-        throw new KhrValidationError(`Node "${ownerName}" has invalid collider (expected object)`);
-    const ref = validateColliderGeometryRef(col.geometry, ownerName, shapes.length, rawNodes.length, rawMeshes.length);
     if (ref.kind === "implicit") {
         return shapes[ref.shape];
     }
@@ -405,7 +406,7 @@ function resolveColliderShape(
             const targetNodeMesh = rawNodes[ref.node]?.mesh;
             if (targetNodeMesh !== undefined && targetNodeMesh !== ref.mesh) {
                 throw new KhrValidationError(
-                    `Node "${ownerName}" collider.geometry.node (${ref.node}) mesh (${String(targetNodeMesh)}) does not match collider.geometry.mesh (${ref.mesh})`,
+                    `Node "${ownerName}" ${label}.geometry.node (${ref.node}) mesh (${String(targetNodeMesh)}) does not match ${label}.geometry.mesh (${ref.mesh})`,
                 );
             }
         }
@@ -423,6 +424,22 @@ function resolveColliderShape(
         throw new KhrValidationError(`Node "${ownerName}" references missing mesh "${meshName}" (${meshIdx})`);
     meshTarget.updateMatrixWorld(true);
     return extractMeshColliderShape(meshTarget, meshName, ref.convexHull);
+}
+
+function resolveColliderShape(
+    col: unknown,
+    ownerName: string,
+    shapes: readonly KhrImplicitShape[],
+    rawNodes: readonly RawNode[],
+    rawMeshes: readonly Record<string, unknown>[],
+    nodeNames: readonly string[],
+    resolveObj: (idx: number) => THREE.Object3D | undefined,
+    resolveMeshObj: (meshIdx: number) => THREE.Object3D | undefined,
+): KhrColliderShape {
+    if (!isObj(col))
+        throw new KhrValidationError(`Node "${ownerName}" has invalid collider (expected object)`);
+    const ref = validateColliderGeometryRef(col.geometry, ownerName, shapes.length, rawNodes.length, rawMeshes.length);
+    return resolveGeometryShape(ref, ownerName, "collider", shapes, rawNodes, rawMeshes, nodeNames, resolveObj, resolveMeshObj);
 }
 
 export function extractKhrBundleFromGltf(
@@ -629,6 +646,44 @@ export function extractKhrBundleFromGltf(
         });
     }
 
+    const triggerRefs = new Map<number, KhrTriggerDefRef>();
+    for (let i = 0; i < rawNodes.length; i++) {
+        const phys = rawNodes[i].extensions?.KHR_physics_rigid_bodies;
+        if (!isObj(phys) || phys.trigger === undefined || isInsideRotor(i, parentIdx, rawNodes) || !resolveObj(i))
+            continue;
+        triggerRefs.set(i, validateTriggerDef(phys.trigger, i, nodeNames[i], rawNodes, parentIdx, shapes.length, rawMeshes.length, collisionGroups.length));
+    }
+    const motionOwnerIdx = (idx: number): number =>
+        isObj(rawNodes[idx].extensions?.KHR_physics_rigid_bodies?.motion) ? idx : findOwnerBodyIdx(idx, parentIdx, rawNodes);
+    const triggers: KhrTriggerSpec[] = [];
+    for (const [idx, ref] of triggerRefs) {
+        if (ref.kind !== "geometry")
+            continue;
+        const ownerIdx = motionOwnerIdx(idx);
+        if (ownerIdx !== -1 && !bodyByIdx.has(ownerIdx))
+            continue;
+        const obj = resolveObj(idx)!;
+        let pose: { localPosition: [number, number, number]; localQuaternion: [number, number, number, number] };
+        if (ownerIdx === idx) {
+            pose = { localPosition: [0, 0, 0], localQuaternion: [0, 0, 0, 1] };
+        }
+        else if (ownerIdx === -1) {
+            obj.getWorldPosition(_nodePos);
+            obj.getWorldQuaternion(_nodeQuat);
+            pose = { localPosition: [_nodePos.x, _nodePos.y, _nodePos.z], localQuaternion: [_nodeQuat.x, _nodeQuat.y, _nodeQuat.z, _nodeQuat.w] };
+        }
+        else {
+            pose = computeRelativePose(bodyByIdx.get(ownerIdx)!.object, obj);
+        }
+        triggers.push({
+            nodeName: nodeNames[idx],
+            ownerBodyNodeName: ownerIdx === -1 ? null : bodyByIdx.get(ownerIdx)!.nodeName,
+            shape: resolveGeometryShape(ref.geometry, nodeNames[idx], "trigger", shapes, rawNodes, rawMeshes, nodeNames, resolveObj, resolveMeshObj),
+            ...pose,
+            object: obj,
+        });
+    }
+
     for (const body of bodies) {
         if (!body.isKinematic && !body.hasExplicitInertia) {
             const solved = resolveBodyMassFromColliders(
@@ -666,6 +721,7 @@ export function extractKhrBundleFromGltf(
     return {
         scene: gltf.scene,
         bodies,
+        triggers,
         wheels,
         propellers,
         sockets,
@@ -703,10 +759,12 @@ export function createKhrGltfPlugin(options?: KhrPluginOptions): (parser: GLTFPa
                             attachedMeshes.add(assoc.meshes);
                     });
                     for (const node of json.nodes) {
-                        const geo = node?.extensions?.KHR_physics_rigid_bodies?.collider as { geometry?: { node?: unknown; mesh?: unknown } } | undefined;
-                        const m = geo?.geometry?.mesh;
-                        if (geo?.geometry?.node === undefined && typeof m === "number" && Number.isInteger(m) && m >= 0 && m < json.meshes.length && !attachedMeshes.has(m)) {
-                            neededMeshes.add(m);
+                        const phys = node?.extensions?.KHR_physics_rigid_bodies as Record<string, { geometry?: { node?: unknown; mesh?: unknown } } | undefined> | undefined;
+                        for (const geo of [phys?.collider, phys?.trigger]) {
+                            const m = geo?.geometry?.mesh;
+                            if (geo?.geometry?.node === undefined && typeof m === "number" && Number.isInteger(m) && m >= 0 && m < json.meshes.length && !attachedMeshes.has(m)) {
+                                neededMeshes.add(m);
+                            }
                         }
                     }
                 }

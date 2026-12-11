@@ -7,6 +7,7 @@ import {
     type KhrBodySpec,
     type KhrBreakawaySpec,
     type KhrColliderSpec,
+    type KhrTriggerSpec,
     type KhrJointDriveSpec,
     type KhrJointSpec,
     KhrValidationError,
@@ -542,6 +543,12 @@ export interface PlannedCollider {
     quaternion: Quat;
 }
 
+export interface PlannedTrigger {
+    spec: KhrTriggerSpec;
+    position: Vec3;
+    quaternion: Quat;
+}
+
 export interface PartPlan {
     spec: KhrBodySpec;
     joint: KhrJointSpec;
@@ -554,6 +561,7 @@ export interface PartPlan {
     axisChild: Vec3;
     lumpedMass: LumpedMassProps | null;
     colliders: PlannedCollider[];
+    triggers: PlannedTrigger[];
 }
 
 export interface RootPlan {
@@ -565,6 +573,7 @@ export interface RootPlan {
     mountQuaternion: Quat;
     lumpedMass: LumpedMassProps | null;
     colliders: PlannedCollider[];
+    triggers: PlannedTrigger[];
     parts: PartPlan[];
 }
 
@@ -597,11 +606,30 @@ function lowestCommonAncestor(nodes: readonly THREE.Object3D[], sceneRoot: THREE
     return sceneRoot;
 }
 
-function planOwnColliders(body: KhrBodySpec, frameQuat?: THREE.Quaternion): PlannedCollider[] {
+/** Body-owned triggers keyed by owner body node name. Static triggers (owner `null`) are excluded. */
+export function groupTriggersByOwner(triggers: readonly KhrTriggerSpec[] | undefined): Map<string, KhrTriggerSpec[]> {
+    const out = new Map<string, KhrTriggerSpec[]>();
+    for (const t of triggers ?? []) {
+        if (t.ownerBodyNodeName === null)
+            continue;
+        const list = out.get(t.ownerBodyNodeName);
+        if (list)
+            list.push(t);
+        else
+            out.set(t.ownerBodyNodeName, [t]);
+    }
+    return out;
+}
+
+/** Places body-local shapes (colliders or triggers) in the mounting body's frame. */
+function planLocalPoses<T extends { localPosition: Vec3; localQuaternion: Quat }>(
+    items: readonly T[],
+    frameQuat?: THREE.Quaternion,
+): Array<{ spec: T; position: Vec3; quaternion: Quat }> {
     const one = new THREE.Vector3(1, 1, 1);
     const frameMat = frameQuat ? new THREE.Matrix4().makeRotationFromQuaternion(frameQuat) : null;
     const pos = new THREE.Vector3(), quat = new THREE.Quaternion(), scl = new THREE.Vector3();
-    return body.colliders.map((spec) => {
+    return items.map((spec) => {
         const colQuat = new THREE.Quaternion().fromArray(spec.localQuaternion);
         const local = new THREE.Matrix4().compose(new THREE.Vector3().fromArray(spec.localPosition), colQuat, one);
         if (frameMat)
@@ -618,6 +646,7 @@ function planOwnColliders(body: KhrBodySpec, frameQuat?: THREE.Quaternion): Plan
 
 export function planAssembly(bundle: KhrAssetBundle): RootPlan[] {
     const byName = new Map(bundle.bodies.map((b) => [b.nodeName, b]));
+    const triggersByOwner = groupTriggersByOwner(bundle.triggers);
     const rootMemo = new Map<string, KhrBodySpec>();
     const depthMemo = new Map<string, number>();
 
@@ -683,7 +712,8 @@ export function planAssembly(bundle: KhrAssetBundle): RootPlan[] {
                     .compose(new THREE.Vector3().fromArray(b.localPosition), new THREE.Quaternion().fromArray(root.localQuaternion), new THREE.Vector3(1, 1, 1))
                     .invert();
                 const lumpedMass = computeLumpedMassProps([b], invPartFrame);
-                const colliders = planOwnColliders(b, rrQuat);
+                const colliders = planLocalPoses(b.colliders, rrQuat);
+                const triggers = planLocalPoses(triggersByOwner.get(b.nodeName) ?? [], rrQuat);
 
                 const plan: PartPlan = {
                     spec: b,
@@ -697,13 +727,15 @@ export function planAssembly(bundle: KhrAssetBundle): RootPlan[] {
                     axisChild: [axChildVec.x, axChildVec.y, axChildVec.z],
                     lumpedMass,
                     colliders,
+                    triggers,
                 };
                 partByName.set(b.nodeName, plan);
                 return plan;
             });
 
             const lumpedMass = computeLumpedMassProps([root], invRoot);
-            const colliders = planOwnColliders(root);
+            const colliders = planLocalPoses(root.colliders);
+            const triggers = planLocalPoses(triggersByOwner.get(root.nodeName) ?? []);
             const mountNode = lowestCommonAncestor([root.object, ...descendants.map((d) => d.object)], bundle.scene);
             const mountInRoot = invRoot.clone().multiply(matrixToRoot(mountNode, bundle.scene));
 
@@ -723,6 +755,7 @@ export function planAssembly(bundle: KhrAssetBundle): RootPlan[] {
                 mountQuaternion: [mountQuat.x, mountQuat.y, mountQuat.z, mountQuat.w],
                 lumpedMass,
                 colliders,
+                triggers,
                 parts,
             };
         });

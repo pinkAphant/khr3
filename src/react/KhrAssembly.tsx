@@ -1,7 +1,14 @@
 import React, { useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef } from "react";
 import * as THREE from "three";
 import { useFrame, type ThreeElements } from "@react-three/fiber";
-import { RigidBody, useRapier, type RapierRigidBody, type RigidBodyProps } from "@react-three/rapier";
+import {
+    RigidBody,
+    useRapier,
+    type IntersectionEnterPayload,
+    type IntersectionExitPayload,
+    type RapierRigidBody,
+    type RigidBodyProps,
+} from "@react-three/rapier";
 import {
     buildJointRuntime,
     createRapierImpulseJoint,
@@ -9,6 +16,7 @@ import {
     resolveHitJoint,
     type PartPlan,
     type PlannedCollider,
+    type PlannedTrigger,
     type RootPlan,
 } from "../core/assemblyPlan.js";
 import { captureSubtreeOrigins, type SubtreeOrigin } from "../core/clone.js";
@@ -25,10 +33,81 @@ import { JointRegistryContext, assignRef } from "./context.js";
 import { KhrCollider } from "./KhrCollider.js";
 import { BundleSceneHost, MountSubtreeSlot } from "./SceneSlots.js";
 
-export { planAssembly, type PartPlan, type PlannedCollider, type RootPlan };
+export { planAssembly, type PartPlan, type PlannedCollider, type PlannedTrigger, type RootPlan };
 
 type Vec3 = [number, number, number];
 type Quat = [number, number, number, number];
+
+/** Trigger callbacks, already filtered so a trigger never reports bodies of its own assembly. */
+export interface KhrTriggerHandlers {
+    enter?: (triggerNodeName: string, payload: IntersectionEnterPayload) => void;
+    exit?: (triggerNodeName: string, payload: IntersectionExitPayload) => void;
+}
+
+/** Mounts triggers as pmndrs sensor colliders (`sensor` + `onIntersectionEnter`/`onIntersectionExit`). */
+export function TriggerSensors({
+    triggers,
+    handlers,
+}: {
+    triggers: readonly PlannedTrigger[];
+    handlers?: KhrTriggerHandlers;
+}): React.JSX.Element {
+    const bound = useMemo(
+        () =>
+            triggers.map((t) => {
+                const name = t.spec.nodeName;
+                const enter = handlers?.enter;
+                const exit = handlers?.exit;
+                return {
+                    t,
+                    onIntersectionEnter: enter ? (p: IntersectionEnterPayload) => enter(name, p) : undefined,
+                    onIntersectionExit: exit ? (p: IntersectionExitPayload) => exit(name, p) : undefined,
+                };
+            }),
+        [triggers, handlers],
+    );
+    return (
+        <>
+            {bound.map(({ t, onIntersectionEnter, onIntersectionExit }) => (
+                <KhrCollider
+                    key={`trigger:${t.spec.nodeName}`}
+                    c={t.spec}
+                    position={t.position}
+                    quaternion={t.quaternion}
+                    sensor
+                    onIntersectionEnter={onIntersectionEnter}
+                    onIntersectionExit={onIntersectionExit}
+                />
+            ))}
+        </>
+    );
+}
+
+/** Wraps user trigger callbacks so events from the assembly's own bodies are dropped. */
+export function useSelfFilteredTriggerHandlers(
+    ownBodies: { readonly current: ReadonlyMap<string, RapierRigidBody> },
+    onTriggerEnter?: (triggerNodeName: string, payload: IntersectionEnterPayload) => void,
+    onTriggerExit?: (triggerNodeName: string, payload: IntersectionExitPayload) => void,
+): KhrTriggerHandlers | undefined {
+    return useMemo(() => {
+        if (!onTriggerEnter && !onTriggerExit)
+            return undefined;
+        const isOwn = (other: { rigidBody?: RapierRigidBody }): boolean => {
+            const rb = other.rigidBody;
+            if (!rb)
+                return false;
+            for (const own of ownBodies.current.values()) {
+                if (own.handle === rb.handle)
+                    return true;
+            }
+            return false;
+        };
+        return {
+            ...(onTriggerEnter ? { enter: (n: string, p: IntersectionEnterPayload) => { if (!isOwn(p.other)) onTriggerEnter(n, p); } } : {}),
+            ...(onTriggerExit ? { exit: (n: string, p: IntersectionExitPayload) => { if (!isOwn(p.other)) onTriggerExit(n, p); } } : {}),
+        };
+    }, [ownBodies, onTriggerEnter, onTriggerExit]);
+}
 
 export type AssemblyRigidBodyProps = Omit<
     RigidBodyProps,
@@ -78,6 +157,7 @@ export function ArticulatedPartBody({
     origin,
     onBody,
     onJointReady,
+    triggerHandlers,
 }: {
     part: {
         readonly spec: KhrBodySpec;
@@ -90,6 +170,7 @@ export function ArticulatedPartBody({
         readonly axisChild: Vec3;
         readonly lumpedMass: LumpedMassProps | null;
         readonly colliders: readonly PlannedCollider[];
+        readonly triggers?: readonly PlannedTrigger[];
     };
     rootPos: readonly [number, number, number];
     rootQuat: readonly [number, number, number, number];
@@ -103,6 +184,7 @@ export function ArticulatedPartBody({
     origin?: SubtreeOrigin;
     onBody: (nodeName: string, rb: RapierRigidBody | null) => void;
     onJointReady: (nodeName: string, obj: THREE.Object3D, rt: JointRuntime | null) => void;
+    triggerHandlers?: KhrTriggerHandlers;
 }): React.JSX.Element {
     const { rapier, world } = useRapier();
     const registry = useContext(JointRegistryContext);
@@ -226,6 +308,7 @@ export function ArticulatedPartBody({
                     quaternion={col.quaternion}
                 />
             ))}
+            {part.triggers && part.triggers.length > 0 ? <TriggerSensors triggers={part.triggers} handlers={triggerHandlers} /> : null}
         </RigidBody>
     );
 }
@@ -240,6 +323,7 @@ function AssemblyRootBody({
     partRigidBodyProps,
     onBody,
     onJointReady,
+    triggerHandlers,
     children,
 }: {
     plan: RootPlan;
@@ -251,6 +335,7 @@ function AssemblyRootBody({
     partRigidBodyProps?: PartRigidBodyInheritedProps;
     onBody: (nodeName: string, rb: RapierRigidBody | null) => void;
     onJointReady: (nodeName: string, obj: THREE.Object3D, rt: JointRuntime | null) => void;
+    triggerHandlers?: KhrTriggerHandlers;
     children?: React.ReactNode;
 }): React.JSX.Element {
     const { world } = useRapier();
@@ -313,6 +398,7 @@ function AssemblyRootBody({
                 {plan.colliders.map((col, idx) => (
                     <KhrCollider key={`r${idx}`} c={col.spec} position={col.position} quaternion={col.quaternion} />
                 ))}
+                {plan.triggers.length > 0 ? <TriggerSensors triggers={plan.triggers} handlers={triggerHandlers} /> : null}
             </RigidBody>
             {plan.parts.map((part) => (
                 <ArticulatedPartBody
@@ -329,6 +415,7 @@ function AssemblyRootBody({
                     origin={partOrigins?.get(part.spec.object)}
                     onBody={handlePartBody}
                     onJointReady={onJointReady}
+                    triggerHandlers={triggerHandlers}
                 />
             ))}
         </>
@@ -359,6 +446,10 @@ export interface KhrAssemblyProps extends GroupProps {
     applyGravityField?: (body: RapierRigidBody, dt: number) => void;
     rigidBodyProps?: AssemblyRigidBodyProps;
     partRigidBodyProps?: PartRigidBodyInheritedProps;
+    /** A body entered one of the asset's `KHR_physics_rigid_bodies` triggers. Never fires for this assembly's own bodies. */
+    onTriggerEnter?: (triggerNodeName: string, payload: IntersectionEnterPayload) => void;
+    /** A body left one of the asset's triggers. Never fires for this assembly's own bodies. */
+    onTriggerExit?: (triggerNodeName: string, payload: IntersectionExitPayload) => void;
     children?: React.ReactNode;
 }
 
@@ -374,6 +465,8 @@ export function KhrAssembly({
     applyGravityField,
     rigidBodyProps,
     partRigidBodyProps,
+    onTriggerEnter,
+    onTriggerExit,
     children,
     ...groupProps
 }: KhrAssemblyProps): React.JSX.Element {
@@ -415,6 +508,28 @@ export function KhrAssembly({
         return out;
     }, [isStaticMultiRootCompound, plans]);
 
+    const compoundTriggers = useMemo<PlannedTrigger[] | null>(() => {
+        if (!isStaticMultiRootCompound)
+            return null;
+        const one = new THREE.Vector3(1, 1, 1);
+        const pos = new THREE.Vector3(), quat = new THREE.Quaternion(), scl = new THREE.Vector3();
+        const out: PlannedTrigger[] = [];
+        for (const p of plans) {
+            const bMat = bodyPoseMatrix(p.spec);
+            for (const t of p.triggers) {
+                const tMat = new THREE.Matrix4().compose(
+                    new THREE.Vector3().fromArray(t.spec.localPosition),
+                    new THREE.Quaternion().fromArray(t.spec.localQuaternion),
+                    one,
+                );
+                bMat.clone().multiply(tMat).decompose(pos, quat, scl);
+                quat.normalize();
+                out.push({ spec: t.spec, position: [pos.x, pos.y, pos.z], quaternion: [quat.x, quat.y, quat.z, quat.w] });
+            }
+        }
+        return out;
+    }, [isStaticMultiRootCompound, plans]);
+
     const origins = useMemo(
         () => (!isStaticMultiRootCompound && plans.length > 1 ? captureSubtreeOrigins(plans.map((p) => p.mountNode), bundle.scene) : null),
         [isStaticMultiRootCompound, plans, bundle.scene],
@@ -446,6 +561,21 @@ export function KhrAssembly({
     );
 
     const bodiesRef = useRef(new Map<string, RapierRigidBody>());
+    const triggerHandlers = useSelfFilteredTriggerHandlers(bodiesRef, onTriggerEnter, onTriggerExit);
+    const staticTriggers = useMemo<PlannedTrigger[]>(
+        () =>
+            (bundle.triggers ?? [])
+                .filter((t) => t.ownerBodyNodeName === null)
+                .map((t) => ({ spec: t, position: t.localPosition, quaternion: t.localQuaternion })),
+        [bundle.triggers],
+    );
+    const staticTriggerBody = staticTriggers.length > 0
+        ? (
+            <RigidBody type="fixed" colliders={false} position={position} quaternion={[spawnQuat.x, spawnQuat.y, spawnQuat.z, spawnQuat.w]}>
+                <TriggerSensors triggers={staticTriggers} handlers={triggerHandlers} />
+            </RigidBody>
+        )
+        : null;
     const jointsRef = useRef(new Map<string, JointRuntime>());
     const byObjectRef = useRef(new Map<THREE.Object3D, JointRuntime>());
 
@@ -542,7 +672,9 @@ export function KhrAssembly({
                     {compoundColliders.map((col) => (
                         <KhrCollider key={col.key} c={col.spec} position={col.position} quaternion={col.quaternion} />
                     ))}
+                    {compoundTriggers && compoundTriggers.length > 0 ? <TriggerSensors triggers={compoundTriggers} handlers={triggerHandlers} /> : null}
                 </RigidBody>
+                {staticTriggerBody}
             </group>
         );
     }
@@ -562,12 +694,14 @@ export function KhrAssembly({
                     partRigidBodyProps={partRigidBodyProps}
                     onBody={handleBody}
                     onJointReady={handleJointReady}
+                    triggerHandlers={triggerHandlers}
                 >
                     <group position={plan.sceneInRootPos} quaternion={plan.sceneInRootQuat}>
                         <BundleSceneHost bundle={bundle} owner="KhrAssembly" />
                         {children}
                     </group>
                 </AssemblyRootBody>
+                {staticTriggerBody}
             </group>
         );
     }
@@ -590,6 +724,7 @@ export function KhrAssembly({
                     partRigidBodyProps={partRigidBodyProps}
                     onBody={handleBody}
                     onJointReady={handleJointReady}
+                    triggerHandlers={triggerHandlers}
                 >
                     <MountSubtreeSlot
                         object={plan.mountNode}
@@ -599,6 +734,7 @@ export function KhrAssembly({
                     />
                 </AssemblyRootBody>
             ))}
+            {staticTriggerBody}
         </group>
     );
 }

@@ -1,4 +1,4 @@
-# `@khr3/core` (`0.3.2`)
+# `@khr3/core` (`0.3.5`)
 
 Khronos `KHR_physics_rigid_bodies` + `KHR_implicit_shapes` + `OMI_vehicle_wheel` + `OMI_vehicle_thruster` loader, binary `.glb` exporter, exact solid/surface inertia solver, 3-stage `CLICK-CLACK` door detents + striker slam torque, 20-byte dyadic $2^{-7}\mathbb{Z}^3$ Yoshimura vehicle crumple kernel, articulated multi-body assemblies, flap aerodynamics, and `@pinkaphant/ecctrl` vehicle/flight rigs for React Three Fiber.
 
@@ -52,6 +52,7 @@ export default function App() {
   - 20-Byte Dyadic $2^{-7}\mathbb{Z}^3$ Vehicle Damage Kernel ([`./src/core/vehicleDamage.ts`](./src/core/vehicleDamage.ts)): `VehicleDamageWords` (`w0..w4`, `20` bytes), `packVehicleDamageBytes`, `unpackVehicleDamageBytes`, `ratchetVehicleImpact`, `repairVehicleZoneStep`, `ratchetGlassHit`, `deformMeshPositionsDyadic` (`1/128 m = 7.8125 mm` snap + Yoshimura triangle-wave folds + cabin survival-cell clamp), `refitBarycentricDecals`, `rollDeterministicJunkWreck`.
 - `@khr3/core/react` ([`./src/react.ts`](./src/react.ts)) — React Three Fiber + Rapier WASM components:
   - `PhysicsWorld` (`<Physics timeStep="vary">`), `KhrAssembly`, `KhrCollider`, `useKhrGlb`, `JointRegistryContext`.
+  - Triggers (`KHR_physics_rigid_bodies` `trigger.geometry`): loaded into `bundle.triggers` and mounted by `<KhrAssembly onTriggerEnter={(nodeName, payload) => …} onTriggerExit={…}>` as plain Rapier sensors (no mass, never fixed-vs-fixed, never the assembly's own bodies). `<KhrCollider sensor onIntersectionEnter onIntersectionExit>` for a single volume. No collision bitmasks are read from or written to the `.glb`. `KhrVehicle` does not mount triggers yet.
   - Heightfields are not part of `@khr3/core`. Use `@khr3/world/terrain` (`KhrHeightfield`, `sampleRapierHeightfield`, `transposeHeightfieldForRapier`, `createHeightfieldGeometry`).
 - `@khr3/core/ecctrl` & `@khr3/core/vehicle` ([`./src/ecctrl.ts`](./src/ecctrl.ts)):
   - `KhrVehicle`, `KhrVehicleJoints`, `solveWheelLoads`, `planVehicleJointParts`, `mergeVehiclePanelUserData`, `KhrFlapAerodynamics`, `applyFlapAerodynamics`, `evaluateFlapSurfaceAerodynamics`.

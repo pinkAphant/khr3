@@ -217,6 +217,22 @@ export interface KhrColliderSpec {
     collisionGroups?: number;
 }
 
+/**
+ * A `KHR_physics_rigid_bodies` trigger with `geometry`: a volume that reports overlaps and never pushes back.
+ * It adds no mass or inertia. A compound trigger (`trigger.nodes`) is accepted on load; its member nodes
+ * each carry their own `trigger.geometry` and appear here individually.
+ */
+export interface KhrTriggerSpec {
+    nodeName: string;
+    /** The body the trigger moves with: the nearest node with `motion`, itself or an ancestor. `null` means static. */
+    ownerBodyNodeName: string | null;
+    shape: KhrColliderGeometry;
+    /** Pose relative to the owning body's node, or in scene space when the trigger is static. */
+    localPosition: [number, number, number];
+    localQuaternion: [number, number, number, number];
+    object: THREE.Object3D;
+}
+
 export interface KhrJointDriveSpec {
     type?: "linear" | "angular";
     mode: "force" | "acceleration";
@@ -283,6 +299,8 @@ export interface KhrSocketPose {
 export interface KhrAssetBundle {
     scene: THREE.Group;
     bodies: KhrBodySpec[];
+    /** `KHR_physics_rigid_bodies` triggers. Absent on bundles built before trigger support; treat as empty. */
+    triggers?: KhrTriggerSpec[];
     wheels: EcctrlWheelTag[];
     propellers: EcctrlPropellerTag[];
     sockets: Record<string, [number, number, number]>;
@@ -321,6 +339,12 @@ export interface KhrExportNodeSpec {
         collisionSystems?: string[];
         collideWithSystems?: string[];
         notCollideWithSystems?: string[];
+    };
+    /** Exactly one of `shape` or `meshNodeName` (with `convexHull`). */
+    trigger?: {
+        shape?: KhrImplicitShape;
+        meshNodeName?: string;
+        convexHull?: boolean;
     };
     joint?: {
         connectedNodeName: string;

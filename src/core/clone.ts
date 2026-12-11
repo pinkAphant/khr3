@@ -354,6 +354,17 @@ export function cloneKhrBundle(bundle: KhrAssetBundle): KhrAssetBundle {
                     object: remapNode(bundle.scene, b.object, scene),
                 };
             }),
+            ...(bundle.triggers
+                ? {
+                    triggers: bundle.triggers.map((t) => ({
+                        ...t,
+                        shape: t.shape.type === "box" ? { ...t.shape, size: [...t.shape.size] } : { ...t.shape },
+                        localPosition: [...t.localPosition],
+                        localQuaternion: [...t.localQuaternion],
+                        object: remapNode(bundle.scene, t.object, scene),
+                    })),
+                }
+                : {}),
             wheels: bundle.wheels.map((w) => ({
                 ...w,
                 object: remapNode(bundle.scene, w.object, scene),

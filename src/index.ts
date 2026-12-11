@@ -28,6 +28,7 @@ export {
     type KhrMeshColliderGeometry,
     type KhrPluginOptions,
     type KhrSocketPose,
+    type KhrTriggerSpec,
     type LoadKhrGlbOptions,
     type OmiVehicleThrusterSpec,
     type OmiVehicleWheelSpec,

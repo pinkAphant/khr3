@@ -688,9 +688,9 @@ export async function exportKhrGlb(
                 if (
                     Object.hasOwn(spec.extensions, "KHR_physics_rigid_bodies") &&
                     spec.extensions.KHR_physics_rigid_bodies !== undefined &&
-                    (spec.motion !== undefined || spec.collider !== undefined || spec.joint !== undefined)
+                    (spec.motion !== undefined || spec.collider !== undefined || spec.trigger !== undefined || spec.joint !== undefined)
                 ) {
-                    throw new KhrValidationError(`exportKhrGlb: node "${spec.nodeName}" cannot specify both extensions.KHR_physics_rigid_bodies and motion/collider/joint`);
+                    throw new KhrValidationError(`exportKhrGlb: node "${spec.nodeName}" cannot specify both extensions.KHR_physics_rigid_bodies and motion/collider/trigger/joint`);
                 }
                 node.extensions = { ...node.extensions, ...spec.extensions };
                 for (const extName of Object.keys(spec.extensions))
@@ -730,6 +730,23 @@ export async function exportKhrGlb(
                 if (filter)
                     col.collisionFilter = internJson(filters, filterMap, filter);
                 khr.collider = col;
+            }
+            if (spec.trigger) {
+                hasPhysics = true;
+                const t = spec.trigger;
+                if (Number(t.shape !== undefined) + Number(t.meshNodeName !== undefined) !== 1) {
+                    throw new KhrValidationError(`exportKhrGlb: trigger on "${spec.nodeName}" requires exactly one of shape or meshNodeName`);
+                }
+                if (t.shape !== undefined) {
+                    if (t.convexHull !== undefined)
+                        throw new KhrValidationError(`exportKhrGlb: trigger on "${spec.nodeName}" sets convexHull without meshNodeName`);
+                    khr.trigger = { geometry: { shape: internJson(shapes, shapeMap, encodeShape(t.shape, spec.nodeName)) } };
+                }
+                else {
+                    if (typeof t.convexHull !== "boolean")
+                        throw new KhrValidationError(`exportKhrGlb: mesh trigger on "${spec.nodeName}" requires explicit boolean convexHull`);
+                    khr.trigger = { geometry: { node: requireNodeIdx(t.meshNodeName!), convexHull: t.convexHull } };
+                }
             }
             if (spec.joint) {
                 hasPhysics = true;

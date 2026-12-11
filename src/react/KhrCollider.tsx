@@ -1,6 +1,6 @@
 import React, { useEffect, useMemo, useRef, useState } from "react";
 import * as THREE from "three";
-import type RAPIER from "@dimforge/rapier3d-compat";
+import RAPIER from "@dimforge/rapier3d-compat";
 import {
     BallCollider,
     CapsuleCollider,
@@ -10,6 +10,8 @@ import {
     CylinderCollider,
     TrimeshCollider,
     useRapier,
+    type IntersectionEnterHandler,
+    type IntersectionExitHandler,
     type RapierCollider,
     type RapierRigidBody,
 } from "@react-three/rapier";
@@ -18,6 +20,12 @@ import { KHR_TRIMESH_FLAGS, KhrValidationError, type KhrColliderSpec, type KhrCo
 import { assignRef } from "./context.js";
 
 export { KHR_TRIMESH_FLAGS };
+
+/**
+ * Collision types for trigger sensors: every pair Rapier reports by default plus kinematic-vs-fixed,
+ * never fixed-vs-fixed, so a static trigger does not fire against static terrain on load.
+ */
+export const KHR_TRIGGER_COLLISION_TYPES = RAPIER.ActiveCollisionTypes.DEFAULT | RAPIER.ActiveCollisionTypes.KINEMATIC_FIXED;
 
 const FINITE_PLANE_HALF_THICKNESS = 0.001;
 
@@ -44,6 +52,10 @@ export interface KhrColliderProps {
     massProperties?: ColliderMass;
     collisionGroups?: number;
     solverGroups?: number;
+    /** Mount as a trigger: a sensor with zero density that reports overlaps and never pushes back. */
+    sensor?: boolean;
+    onIntersectionEnter?: IntersectionEnterHandler;
+    onIntersectionExit?: IntersectionExitHandler;
     ref?: React.Ref<RapierCollider>;
 }
 
@@ -60,6 +72,10 @@ type CommonColliderProps = {
     restitutionCombineRule?: CoefficientCombineRule;
     collisionGroups?: number;
     solverGroups?: number;
+    sensor?: boolean;
+    activeCollisionTypes?: RAPIER.ActiveCollisionTypes;
+    onIntersectionEnter?: IntersectionEnterHandler;
+    onIntersectionExit?: IntersectionExitHandler;
 };
 
 function DoubleSidedFinitePlaneCollider({
@@ -112,6 +128,9 @@ function InfinitePlaneCollider({
     massProperties,
     collisionGroups,
     solverGroups,
+    sensor,
+    onIntersectionEnter,
+    onIntersectionExit,
     colliderRef,
 }: {
     c: KhrColliderSpec;
@@ -122,9 +141,12 @@ function InfinitePlaneCollider({
     massProperties?: ColliderMass;
     collisionGroups?: number;
     solverGroups?: number;
+    sensor?: boolean;
+    onIntersectionEnter?: IntersectionEnterHandler;
+    onIntersectionExit?: IntersectionExitHandler;
     colliderRef?: React.Ref<RapierCollider>;
 }): React.JSX.Element {
-    const { rapier, world, colliderStates } = useRapier();
+    const { rapier, world, colliderStates, colliderEvents } = useRapier();
     const [parentBody, setParentBody] = useState<RapierRigidBody | null>(null);
     const objRef = useRef<THREE.Object3D | null>(null);
 
@@ -148,7 +170,14 @@ function InfinitePlaneCollider({
 
         desc.setTranslation(px, py, pz);
         desc.setRotation({ x: qx, y: qy, z: qz, w: qw });
-        if (massProperties) {
+        if (sensor) {
+            desc.setSensor(true);
+            desc.setDensity(0);
+            desc.setActiveCollisionTypes(KHR_TRIGGER_COLLISION_TYPES);
+            if (onIntersectionEnter || onIntersectionExit)
+                desc.setActiveEvents(rapier.ActiveEvents.COLLISION_EVENTS);
+        }
+        else if (massProperties) {
             desc.setMassProperties(
                 massProperties.mass,
                 massProperties.centerOfMass,
@@ -183,8 +212,11 @@ function InfinitePlaneCollider({
                 object: objRef.current,
             });
         }
+        if (sensor && (onIntersectionEnter || onIntersectionExit))
+            colliderEvents.set(collider.handle, { onIntersectionEnter, onIntersectionExit });
         const refCleanup = assignRef(colliderRef, collider);
         return () => {
+            colliderEvents.delete(collider.handle);
             if (refCleanup)
                 refCleanup();
             else
@@ -197,6 +229,7 @@ function InfinitePlaneCollider({
         rapier,
         world,
         colliderStates,
+        colliderEvents,
         parentBody,
         px,
         py,
@@ -214,6 +247,9 @@ function InfinitePlaneCollider({
         c.restitutionCombine,
         collisionGroups,
         solverGroups,
+        sensor,
+        onIntersectionEnter,
+        onIntersectionExit,
         colliderRef,
     ]);
 
@@ -231,13 +267,18 @@ export function KhrCollider({
     massProperties,
     collisionGroups,
     solverGroups,
+    sensor,
+    onIntersectionEnter,
+    onIntersectionExit,
     ref,
 }: KhrColliderProps): React.JSX.Element {
     const effPos = position ?? c.localPosition;
     const effQuat = quaternion ?? c.localQuaternion;
     const effCollisionGroups = c.collisionGroups ?? collisionGroups;
     const effSolverGroups = solverGroups ?? effCollisionGroups;
-    const massOption = massProperties
+    const massOption = sensor
+        ? { density: 0 }
+        : massProperties
         ? { massProperties }
         : mass !== undefined
             ? { mass }
@@ -254,6 +295,14 @@ export function KhrCollider({
         ...(c.restitutionCombine === undefined ? {} : { restitutionCombineRule: COMBINE_RULES[c.restitutionCombine] }),
         ...(effCollisionGroups === undefined ? {} : { collisionGroups: effCollisionGroups }),
         ...(effSolverGroups === undefined ? {} : { solverGroups: effSolverGroups }),
+        ...(sensor
+            ? {
+                sensor: true,
+                activeCollisionTypes: KHR_TRIGGER_COLLISION_TYPES,
+                ...(onIntersectionEnter ? { onIntersectionEnter } : {}),
+                ...(onIntersectionExit ? { onIntersectionExit } : {}),
+            }
+            : {}),
     };
 
     const { shape } = c;
@@ -284,6 +333,9 @@ export function KhrCollider({
                     massProperties={massProperties}
                     collisionGroups={effCollisionGroups}
                     solverGroups={effSolverGroups}
+                    sensor={sensor}
+                    onIntersectionEnter={onIntersectionEnter}
+                    onIntersectionExit={onIntersectionExit}
                     colliderRef={ref}
                 />
             );

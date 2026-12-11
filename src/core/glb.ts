@@ -472,41 +472,110 @@ export function validateColliderGeometryRef(
     shapesCount: number,
     nodesCount: number,
     meshesCount: number,
+    label: "collider" | "trigger" = "collider",
 ): { kind: "implicit"; shape: number } | { kind: "mesh"; node?: number; mesh?: number; convexHull: boolean } {
     if (!isObj(geo))
-        throw new KhrValidationError(`Node "${ownerName}" is missing collider.geometry object`);
+        throw new KhrValidationError(`Node "${ownerName}" is missing ${label}.geometry object`);
     const hasShape = geo.shape !== undefined;
     const hasMeshRef = geo.node !== undefined || geo.mesh !== undefined;
     if (hasShape && (hasMeshRef || geo.convexHull !== undefined)) {
-        throw new KhrValidationError(`Node "${ownerName}" collider.geometry cannot mix implicit shape with mesh collider fields`);
+        throw new KhrValidationError(`Node "${ownerName}" ${label}.geometry cannot mix implicit shape with mesh collider fields`);
     }
     if (hasShape) {
         if (typeof geo.shape !== "number" || !Number.isInteger(geo.shape) || geo.shape < 0 || geo.shape >= shapesCount) {
-            throw new KhrValidationError(`Node "${ownerName}" references missing collider.geometry.shape ${String(geo.shape)}`);
+            throw new KhrValidationError(`Node "${ownerName}" references missing ${label}.geometry.shape ${String(geo.shape)}`);
         }
         return { kind: "implicit", shape: geo.shape };
     }
     if (hasMeshRef) {
         if (geo.convexHull !== undefined && typeof geo.convexHull !== "boolean") {
-            throw new KhrValidationError(`Node "${ownerName}" has non-boolean collider.geometry.convexHull`);
+            throw new KhrValidationError(`Node "${ownerName}" has non-boolean ${label}.geometry.convexHull`);
         }
         let node: number | undefined;
         let mesh: number | undefined;
         if (geo.node !== undefined) {
             if (typeof geo.node !== "number" || !Number.isInteger(geo.node) || geo.node < 0 || geo.node >= nodesCount) {
-                throw new KhrValidationError(`Node "${ownerName}" has out-of-bounds collider.geometry.node ${String(geo.node)}`);
+                throw new KhrValidationError(`Node "${ownerName}" has out-of-bounds ${label}.geometry.node ${String(geo.node)}`);
             }
             node = geo.node;
         }
         if (geo.mesh !== undefined) {
             if (typeof geo.mesh !== "number" || !Number.isInteger(geo.mesh) || geo.mesh < 0 || geo.mesh >= meshesCount) {
-                throw new KhrValidationError(`Node "${ownerName}" has out-of-bounds collider.geometry.mesh ${String(geo.mesh)}`);
+                throw new KhrValidationError(`Node "${ownerName}" has out-of-bounds ${label}.geometry.mesh ${String(geo.mesh)}`);
             }
             mesh = geo.mesh;
         }
         return { kind: "mesh", node, mesh, convexHull: Boolean(geo.convexHull) };
     }
-    throw new KhrValidationError(`Node "${ownerName}" collider.geometry must specify shape, node, or mesh`);
+    throw new KhrValidationError(`Node "${ownerName}" ${label}.geometry must specify shape, node, or mesh`);
+}
+
+export type KhrTriggerDefRef =
+    | { kind: "geometry"; geometry: ReturnType<typeof validateColliderGeometryRef>; collisionFilter?: number }
+    | { kind: "compound"; nodes: number[] };
+
+/**
+ * Validates a node's `KHR_physics_rigid_bodies.trigger` against the spec schema: exactly one of `geometry`
+ * or `nodes`; `nodes` is a non-empty set of descendant nodes that themselves carry a `trigger`;
+ * a compound trigger may not carry `collisionFilter`.
+ */
+export function validateTriggerDef(
+    trig: unknown,
+    nodeIdx: number,
+    ownerName: string,
+    rawNodes: readonly unknown[],
+    parentIdx: ArrayLike<number>,
+    shapesCount: number,
+    meshesCount: number,
+    filtersCount: number,
+): KhrTriggerDefRef {
+    if (!isObj(trig))
+        throw new KhrValidationError(`Node "${ownerName}" has invalid trigger (expected object)`);
+    const hasGeometry = trig.geometry !== undefined;
+    const hasNodes = trig.nodes !== undefined;
+    if (hasGeometry === hasNodes)
+        throw new KhrValidationError(`Node "${ownerName}" trigger must specify exactly one of geometry or nodes`);
+    if (hasNodes) {
+        if (trig.collisionFilter !== undefined)
+            throw new KhrValidationError(`Node "${ownerName}" compound trigger cannot specify collisionFilter`);
+        if (!Array.isArray(trig.nodes) || trig.nodes.length === 0)
+            throw new KhrValidationError(`Node "${ownerName}" trigger.nodes must be a non-empty array`);
+        const seen = new Set<number>();
+        for (const n of trig.nodes) {
+            if (typeof n !== "number" || !Number.isInteger(n) || n < 0 || n >= rawNodes.length)
+                throw new KhrValidationError(`Node "${ownerName}" has out-of-bounds trigger.nodes entry ${String(n)}`);
+            if (seen.has(n))
+                throw new KhrValidationError(`Node "${ownerName}" trigger.nodes repeats node ${n}`);
+            seen.add(n);
+            let p = parentIdx[n];
+            while (p !== -1 && p !== nodeIdx)
+                p = parentIdx[p];
+            if (p !== nodeIdx)
+                throw new KhrValidationError(`Node "${ownerName}" trigger.nodes entry ${n} is not a descendant`);
+            const member = rawNodes[n];
+            const memberPhys = isObj(member) && isObj(member.extensions) ? member.extensions.KHR_physics_rigid_bodies : undefined;
+            if (!isObj(memberPhys) || memberPhys.trigger === undefined)
+                throw new KhrValidationError(`Node "${ownerName}" trigger.nodes entry ${n} has no trigger property`);
+        }
+        return { kind: "compound", nodes: [...seen] };
+    }
+    const geometry = validateColliderGeometryRef(trig.geometry, ownerName, shapesCount, rawNodes.length, meshesCount, "trigger");
+    if (geometry.kind === "mesh" && geometry.node !== undefined && geometry.mesh !== undefined) {
+        const target = rawNodes[geometry.node];
+        const targetMesh = isObj(target) ? target.mesh : undefined;
+        if (targetMesh !== undefined && targetMesh !== geometry.mesh) {
+            throw new KhrValidationError(
+                `Node "${ownerName}" trigger.geometry.node (${geometry.node}) mesh (${String(targetMesh)}) does not match trigger.geometry.mesh (${geometry.mesh})`,
+            );
+        }
+    }
+    if (trig.collisionFilter !== undefined) {
+        const f = trig.collisionFilter;
+        if (typeof f !== "number" || !Number.isInteger(f) || f < 0 || f >= filtersCount)
+            throw new KhrValidationError(`Node "${ownerName}" trigger references out-of-bounds collisionFilter ${String(f)}`);
+        return { kind: "geometry", geometry, collisionFilter: f };
+    }
+    return { kind: "geometry", geometry };
 }
 
 function validateOmiWheelEntry(raw: unknown, label: string): void {
@@ -938,6 +1007,9 @@ export function validateKhrGlb(source: ArrayBuffer | Uint8Array): KhrGlbValidati
                     }
                 }
             }
+        }
+        if (phys.trigger !== undefined) {
+            capture(() => validateTriggerDef(phys.trigger, i, nodeLabels[i], rawNodes, parentIdx, shapesCount, rawMeshes.length, rawFilters.length));
         }
         if (phys.joint !== undefined) {
             if (!isObj(phys.joint)) {
