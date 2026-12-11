@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useImperativeHandle, useMemo, useRef, useState } from "react";
+import React, { useCallback, useLayoutEffect, useImperativeHandle, useMemo, useRef, useState } from "react";
 import * as THREE from "three";
 import { useFrame } from "@react-three/fiber";
 import { useRapier, type RapierRigidBody, type RigidBodyProps } from "@react-three/rapier";
@@ -151,7 +151,9 @@ export function planVehicleJointParts(
             local.decompose(cPos, cQuat, scl);
             cQuat.normalize();
             return {
-                spec: spec.collisionGroups === undefined ? { ...spec, collisionGroups: panelInteractionGroups } : spec,
+                // Older compiled cars use the default attached group as a placeholder.
+                spec: spec.collisionGroups === undefined || spec.collisionGroups === ATTACHED_PANEL_INTERACTION_GROUPS
+                    ? { ...spec, collisionGroups: panelInteractionGroups } : spec,
                 position: [cPos.x, cPos.y, cPos.z],
                 quaternion: [cQuat.x, cQuat.y, cQuat.z, cQuat.w],
             };
@@ -182,7 +184,24 @@ const _pPos = new THREE.Vector3();
 const _pQuat = new THREE.Quaternion();
 const _anchor = new THREE.Vector3();
 
+/** A slot belongs to one mount in one Rapier world. Never store it on a shared asset. */
+export function useVehicleSlot(required: boolean): number | null {
+    const { world } = useRapier();
+    const [entry, setEntry] = useState<{ world: object; slot: number } | null>(null);
+    useLayoutEffect(() => {
+        if (!required) {
+            setEntry(null);
+            return;
+        }
+        const slot = allocateVehiclePanelSlot(world);
+        setEntry({ world, slot });
+        return () => releaseVehiclePanelSlot(world, slot);
+    }, [world, required]);
+    return required && entry?.world === world ? entry.slot : null;
+}
+
 export function KhrVehicleJoints({
+    sharedSlot,
     bundleScene,
     bodies,
     vehicleRef,
@@ -197,6 +216,7 @@ export function KhrVehicleJoints({
     partRigidBodyProps,
     jointsRef,
 }: {
+    sharedSlot?: number;
     bundleScene: THREE.Object3D;
     bodies: readonly KhrBodySpec[];
     vehicleRef: React.RefObject<EcctrlVehicleHandle | null>;
@@ -214,22 +234,9 @@ export function KhrVehicleJoints({
     const { world } = useRapier();
     const applyGravityField = useCustomGravity((state) => state.applyGravityField);
     const hasJointedBodies = useMemo(() => bodies.some((b) => !b.isKinematic && b.joint !== null), [bodies]);
-    const [slotEntry, setSlotEntry] = useState<{ world: object; slot: number } | null>(null);
-    useEffect(() => {
-        if (!hasJointedBodies) {
-            setSlotEntry(null);
-            return;
-        }
-        const slot = allocateVehiclePanelSlot(world);
-        setSlotEntry({ world, slot });
-        return () => {
-            releaseVehiclePanelSlot(world, slot);
-        };
-    }, [world, hasJointedBodies]);
-    const panelSlot = slotEntry && slotEntry.world === world ? slotEntry.slot : null;
-    const panelGroups = panelSlot !== null
-        ? attachedPanelInteractionGroupsForSlot(panelSlot)
-        : ATTACHED_PANEL_INTERACTION_GROUPS;
+    const ownSlot = useVehicleSlot(hasJointedBodies && sharedSlot === undefined);
+    const panelSlot = sharedSlot ?? ownSlot;
+    const panelGroups = panelSlot === null ? ATTACHED_PANEL_INTERACTION_GROUPS : attachedPanelInteractionGroupsForSlot(panelSlot);
     const parts = useMemo(
         () => planVehicleJointParts(bodies, chassisOffset, panelGroups, userData),
         [bodies, chassisOffset, panelGroups, userData],

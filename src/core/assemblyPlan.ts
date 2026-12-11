@@ -93,6 +93,10 @@ const _q2 = new THREE.Quaternion();
 const _qRel = new THREE.Quaternion();
 const _deltaPos = new THREE.Vector3();
 const _axWorld = new THREE.Vector3();
+const _reattachPos = new THREE.Vector3();
+const _reattachP = new THREE.Vector3();
+const _reattachW = new THREE.Vector3();
+const _reattachV = new THREE.Vector3();
 
 export function createRapierImpulseJoint(
     rapier: typeof RAPIER,
@@ -238,8 +242,14 @@ export function buildJointRuntime(params: {
     rapierJoint: RAPIER.ImpulseJoint;
     parentBody: RAPIER.RigidBody;
     childBody: RAPIER.RigidBody;
+    /** Child body's rest rotation relative to the parent body; enables `reattach`. */
+    restRelParentQuat?: readonly [number, number, number, number];
+    /** Rebuilds the impulse joint from the same authored data; enables `reattach`. */
+    rebuildJoint?: () => RAPIER.ImpulseJoint;
 }): JointRuntime {
-    const { rapier, world, nodeName, role, kind, object, axisParent, anchorParent, limits, drive, breakaway, rapierJoint, parentBody, childBody } = params;
+    const { rapier, world, nodeName, role, kind, object, axisParent, anchorParent, limits, drive, breakaway, rapierJoint, parentBody, childBody, restRelParentQuat, rebuildJoint } = params;
+    /** Collision and solver groups per collider and the ecctrl ray flag, saved at detach so reattach restores them exactly. */
+    let savedAttachedState: { groups: Array<[number, number]>; excludeVehicleRay: unknown } | null = null;
     const rt: JointRuntime = {
         nodeName,
         role,
@@ -285,6 +295,15 @@ export function buildJointRuntime(params: {
                 rt.detached = true;
                 rt.unlatched = true;
                 rt.positionTarget = null;
+                const savedGroups: Array<[number, number]> = [];
+                for (let i = 0; i < childBody.numColliders(); i++) {
+                    const col = childBody.collider(i);
+                    savedGroups.push([col.collisionGroups(), col.solverGroups()]);
+                }
+                savedAttachedState = {
+                    groups: savedGroups,
+                    excludeVehicleRay: (childBody.userData as { ecctrl?: Record<string, unknown> } | undefined)?.ecctrl?.excludeVehicleRay,
+                };
                 const ud = childBody.userData as { ecctrl?: Record<string, unknown> } | undefined;
                 if (ud?.ecctrl) {
                     childBody.userData = { ...ud, ecctrl: { ...ud.ecctrl, excludeVehicleRay: false } };
@@ -313,6 +332,67 @@ export function buildJointRuntime(params: {
                 return "unlatched";
             }
             return rt.unlatched ? "unlatched" : "intact";
+        },
+        reattach: (options?: { maxDistanceM?: number }) => {
+            if (!rt.detached)
+                return "not_detached";
+            if (!rebuildJoint || !restRelParentQuat || !world)
+                return "unavailable";
+            if (!world.getRigidBody(parentBody.handle) || !world.getRigidBody(childBody.handle))
+                return "unavailable";
+
+            // Socket pose: the child's rest pose in the parent body's frame (anchorChild is the child origin).
+            const pt = parentBody.translation();
+            const pr = parentBody.rotation();
+            const parentQuat = _q1.set(pr.x, pr.y, pr.z, pr.w);
+            const socketPos = _reattachPos.set(anchorParent[0], anchorParent[1], anchorParent[2]).applyQuaternion(parentQuat).add(_reattachP.set(pt.x, pt.y, pt.z));
+            const socketQuat = _q2.set(restRelParentQuat[0], restRelParentQuat[1], restRelParentQuat[2], restRelParentQuat[3]).normalize().premultiply(parentQuat);
+
+            const maxDistanceM = options?.maxDistanceM;
+            if (maxDistanceM !== undefined) {
+                const ct = childBody.translation();
+                if (_reattachP.set(ct.x, ct.y, ct.z).distanceTo(socketPos) > maxDistanceM)
+                    return "too_far";
+            }
+
+            // Move with the parent: linvel at the socket = v + w x (socket - parent COM).
+            const v = parentBody.linvel();
+            const w = parentBody.angvel();
+            const com = parentBody.worldCom();
+            const r = _reattachP.set(socketPos.x - com.x, socketPos.y - com.y, socketPos.z - com.z);
+            const wv = _reattachW.set(w.x, w.y, w.z);
+            const pointVel = r.crossVectors(wv, r).add(_reattachV.set(v.x, v.y, v.z));
+
+            childBody.setTranslation({ x: socketPos.x, y: socketPos.y, z: socketPos.z }, true);
+            childBody.setRotation({ x: socketQuat.x, y: socketQuat.y, z: socketQuat.z, w: socketQuat.w }, true);
+            childBody.setLinvel({ x: pointVel.x, y: pointVel.y, z: pointVel.z }, true);
+            childBody.setAngvel({ x: w.x, y: w.y, z: w.z }, true);
+
+            const saved = savedAttachedState;
+            if (saved) {
+                const n = Math.min(saved.groups.length, childBody.numColliders());
+                for (let i = 0; i < n; i++) {
+                    const col = childBody.collider(i);
+                    col.setCollisionGroups(saved.groups[i]![0]);
+                    col.setSolverGroups(saved.groups[i]![1]);
+                }
+                const ud = childBody.userData as { ecctrl?: Record<string, unknown> } | undefined;
+                if (ud?.ecctrl) {
+                    childBody.userData = { ...ud, ecctrl: { ...ud.ecctrl, excludeVehicleRay: saved.excludeVehicleRay } };
+                }
+            }
+
+            rt.rapierJoint = rebuildJoint();
+            rt.detached = false;
+            rt.unlatched = false;
+            rt.positionTarget = drive?.positionTarget ?? null;
+            savedAttachedState = null;
+            applyClosedLatch(rt);
+            if (parentBody.isDynamic())
+                parentBody.wakeUp();
+            if (childBody.isDynamic())
+                childBody.wakeUp();
+            return "reattached";
         },
     };
     applyClosedLatch(rt);

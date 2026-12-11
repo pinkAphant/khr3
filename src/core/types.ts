@@ -357,6 +357,12 @@ export interface JointRuntime {
     getCoordinate: () => number;
     applyTarget: (target: number) => void;
     applyImpactImpulse: (impulseNs: number) => "intact" | "unlatched" | "detached";
+    /**
+     * Snap a detached part back onto its parent: rest pose relative to the parent, the parent's
+     * point velocity at that pose, the original collision groups and ecctrl ray flag, and a joint
+     * rebuilt from the same authored data. `maxDistanceM` limits how far the part may be from its socket.
+     */
+    reattach: (options?: { maxDistanceM?: number }) => "reattached" | "not_detached" | "too_far" | "unavailable";
 }
 
 export type JointRegistry = Set<JointRuntime>;

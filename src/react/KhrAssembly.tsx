@@ -161,6 +161,20 @@ export function ArticulatedPartBody({
             rapierJoint: imp,
             parentBody: effParent as RapierRigidBody,
             childBody,
+            restRelParentQuat: part.restRelParentQuat,
+            rebuildJoint: () =>
+                createRapierImpulseJoint(
+                    rapier,
+                    world,
+                    effParent as RapierRigidBody,
+                    childBody,
+                    part.joint,
+                    part.restRelParentPos,
+                    [0, 0, 0],
+                    part.axisParent,
+                    part.axisChild,
+                    part.restRelParentQuat,
+                ),
         });
         rtRef.current = rt;
         registry?.add(rt);

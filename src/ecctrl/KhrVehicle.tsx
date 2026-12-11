@@ -45,7 +45,8 @@ import {
 import { assignRef } from "../react/context.js";
 import { KhrCollider } from "../react/KhrCollider.js";
 import { BundleSceneHost } from "../react/SceneSlots.js";
-import { KhrVehicleJoints, mergeVehiclePanelUserData, type KhrVehicleJointsHandle } from "./KhrVehicleJoints.js";
+import { ATTACHED_PANEL_INTERACTION_GROUPS, attachedPanelInteractionGroupsForSlot } from "../core/assemblyPlan.js";
+import { KhrVehicleJoints, useVehicleSlot, mergeVehiclePanelUserData, type KhrVehicleJointsHandle } from "./KhrVehicleJoints.js";
 import { STANDARD_GRAVITY, solveWheelLoads, type SolvedWheel } from "./wheelLoads.js";
 
 export interface ComChassisFrame {
@@ -408,7 +409,14 @@ function ZeroGWheelPostClear({
     return null;
 }
 
-export function KhrVehicle({ scale, colliders, bundle, ...rest }: KhrVehicleProps): React.JSX.Element {
+export function KhrVehicle(props: KhrVehicleProps): React.JSX.Element {
+    const articulated = props.bundle.bodies.some((b) => !b.isKinematic && b.joint !== null);
+    const slot = useVehicleSlot(articulated);
+    if (articulated && slot === null) return <></>;
+    return <MountedKhrVehicle {...props} slot={slot} />;
+}
+
+function MountedKhrVehicle({ scale, colliders, bundle, slot, ...rest }: KhrVehicleProps & { slot: number | null }): React.JSX.Element {
     if (colliders !== undefined) {
         throw new KhrValidationError("KhrVehicle: colliders prop cannot be overridden; edit colliders in the .glb asset");
     }
@@ -455,7 +463,17 @@ export function KhrVehicle({ scale, colliders, bundle, ...rest }: KhrVehicleProp
     );
     const bodyPos = chassisFrame.position;
     const bodyQuat = chassisFrame.quaternion;
-    const collidersList = useMemo(() => buildChassisColliders(bundle.bodies), [bundle.bodies]);
+    const collidersList = useMemo(() => {
+        const list = buildChassisColliders(bundle.bodies);
+        if (slot !== null) {
+            const groups = attachedPanelInteractionGroupsForSlot(slot);
+            for (const { spec } of list) {
+                if (spec.collisionGroups === undefined || spec.collisionGroups === ATTACHED_PANEL_INTERACTION_GROUPS)
+                    spec.collisionGroups = groups;
+            }
+        }
+        return list;
+    }, [bundle.bodies, slot]);
     const lumpedMassRef = useRef(chassisFrame.mass);
     lumpedMassRef.current = chassisFrame.mass;
     const appliedBodyRef = useRef<unknown>(null);
@@ -782,6 +800,7 @@ export function KhrVehicle({ scale, colliders, bundle, ...rest }: KhrVehicleProp
                 </group>
             </EcctrlVehicle>
             <KhrVehicleJoints
+                sharedSlot={slot ?? undefined}
                 bundleScene={bundle.scene}
                 chassisOffset={chassisFrame.assetOffset}
                 bodies={bundle.bodies}
