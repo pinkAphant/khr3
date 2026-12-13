@@ -1,8 +1,8 @@
 import { useEffect, useMemo, useRef } from "react";
-import { useLoader } from "@react-three/fiber";
+import { useLoader, useThree } from "@react-three/fiber";
 import { GLTFLoader, type GLTF, type GLTFLoaderPlugin, type GLTFParser } from "three/examples/jsm/loaders/GLTFLoader.js";
 import { cloneKhrBundle, disposeKhrBundle } from "../core/clone.js";
-import { KHR_BUNDLE_USERDATA_KEY, applyKhrCustomExtractors, attachStandardGltfDecoders, createKhrGltfPlugin } from "../core/loader.js";
+import { KHR_BUNDLE_USERDATA_KEY, applyKhrCustomExtractors, attachStandardGltfDecoders, configureSharedKtx2Renderer, createKhrGltfPlugin } from "../core/loader.js";
 import { type KhrAssetBundle, KhrValidationError, type UseKhrGlbOptions } from "../core/types.js";
 
 const cachedTemplates = new WeakMap<typeof GLTFLoader, Map<string, KhrAssetBundle>>();
@@ -51,31 +51,33 @@ const fnIds = new WeakMap<NonNullable<UseKhrGlbOptions["extendLoader"]>, number>
 let nextFnId = 1;
 const scopedRegistry = new Map<string, Map<string, ScopedLoaderEntry>>();
 
-function configureKhrLoader(loader: GLTFLoader, dracoDecoderPath?: string | false): void {
+function configureKhrLoader(loader: GLTFLoader, dracoDecoderPath?: string | false, ktx2TranscoderPath?: string | false): void {
     if (!configuredLoaders.has(loader)) {
         configuredLoaders.add(loader);
         loader.register(khrPlugin as (parser: GLTFParser) => GLTFLoaderPlugin);
     }
-    attachStandardGltfDecoders(loader, dracoDecoderPath);
+    attachStandardGltfDecoders(loader, dracoDecoderPath, ktx2TranscoderPath);
 }
 
 function hasCustomLoaderOpts(options?: UseKhrGlbOptions): options is UseKhrGlbOptions {
-    return Boolean(options?.extendLoader || options?.cacheKey !== undefined || options?.dracoDecoderPath !== undefined);
+    return Boolean(options?.extendLoader || options?.cacheKey !== undefined || options?.dracoDecoderPath !== undefined || options?.ktx2TranscoderPath !== undefined);
 }
 
 function getLoaderCacheKey(options: UseKhrGlbOptions): string {
     const dracoSuffix = options.dracoDecoderPath !== undefined ? `:draco=${String(options.dracoDecoderPath)}` : "";
+    const ktx2Suffix = options.ktx2TranscoderPath !== undefined ? `:ktx2=${String(options.ktx2TranscoderPath)}` : "";
+    const decoderSuffix = `${dracoSuffix}${ktx2Suffix}`;
     if (options.cacheKey !== undefined)
-        return `key:${options.cacheKey}${dracoSuffix}`;
+        return `key:${options.cacheKey}${decoderSuffix}`;
     if (!options.extendLoader)
-        return `default${dracoSuffix}`;
+        return `default${decoderSuffix}`;
     const fn = options.extendLoader;
     let id = fnIds.get(fn);
     if (id === undefined) {
         id = nextFnId++;
         fnIds.set(fn, id);
     }
-    return `fn:${id}${dracoSuffix}`;
+    return `fn:${id}${decoderSuffix}`;
 }
 
 export function createScopedGltfLoaderClass(): typeof GLTFLoader {
@@ -109,10 +111,11 @@ function getScopedLoaderEntry(url: string, options: UseKhrGlbOptions): ScopedLoa
         const Proto = createScopedGltfLoaderClass();
         const extend = options.extendLoader;
         const dracoPath = options.dracoDecoderPath;
+        const ktx2Path = options.ktx2TranscoderPath;
         const created: ScopedLoaderEntry = {
             Proto,
             registerExtensions: (target: GLTFLoader) => {
-                configureKhrLoader(target, dracoPath);
+                configureKhrLoader(target, dracoPath, ktx2Path);
                 if (extend && !customExtendedLoaders.has(target)) {
                     try {
                         extend(target);
@@ -137,6 +140,10 @@ function getScopedLoaderEntry(url: string, options: UseKhrGlbOptions): ScopedLoa
 }
 
 export function useKhrGlb(url: string, options?: UseKhrGlbOptions): KhrAssetBundle {
+    const gl = useThree((s) => s.gl);
+    if (options?.ktx2TranscoderPath !== false && typeof Worker !== "undefined") {
+        configureSharedKtx2Renderer(gl, options?.ktx2TranscoderPath || undefined);
+    }
     const extractRole = options?.extractRole;
     const isSocketNode = options?.isSocketNode;
     const scoped = hasCustomLoaderOpts(options) ? getScopedLoaderEntry(url, options) : null;

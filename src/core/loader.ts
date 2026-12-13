@@ -1,6 +1,7 @@
 import * as THREE from "three";
 import { DRACOLoader } from "three/examples/jsm/loaders/DRACOLoader.js";
 import { GLTFLoader, type GLTF, type GLTFLoaderPlugin, type GLTFParser } from "three/examples/jsm/loaders/GLTFLoader.js";
+import { KTX2Loader } from "three/examples/jsm/loaders/KTX2Loader.js";
 import { MeshoptDecoder } from "three/examples/jsm/libs/meshopt_decoder.module.js";
 import {
     collectNodeSockets,
@@ -46,8 +47,10 @@ import {
 
 export const KHR_BUNDLE_USERDATA_KEY = "khrBundle";
 export const DEFAULT_DRACO_DECODER_PATH = "https://www.gstatic.com/draco/versioned/decoders/1.5.7/";
+export const DEFAULT_KTX2_TRANSCODER_PATH = "/basis/";
 
 const dracoLoadersByPath = new Map<string, DRACOLoader>();
+const ktx2LoadersByPath = new Map<string, KTX2Loader>();
 const decoderConfiguredLoaders = new WeakSet<GLTFLoader>();
 
 export function getSharedDracoLoader(decoderPath = DEFAULT_DRACO_DECODER_PATH): DRACOLoader {
@@ -60,7 +63,64 @@ export function getSharedDracoLoader(decoderPath = DEFAULT_DRACO_DECODER_PATH): 
     return draco;
 }
 
-export function attachStandardGltfDecoders(loader: GLTFLoader, dracoDecoderPath?: string | false): void {
+function autoProbeWebGlKtx2Support(ktx2: KTX2Loader): void {
+    const internal = ktx2 as unknown as { workerConfig: Record<string, boolean> | null };
+    if (internal.workerConfig !== null || typeof document === "undefined")
+        return;
+    try {
+        const canvas = document.createElement("canvas");
+        canvas.width = 1;
+        canvas.height = 1;
+        const gl = canvas.getContext("webgl2") || canvas.getContext("webgl");
+        if (!gl)
+            return;
+        const astc = gl.getExtension("WEBGL_compressed_texture_astc") as { getSupportedProfiles?: () => string[] } | null;
+        internal.workerConfig = {
+            astcSupported: Boolean(astc),
+            astcHDRSupported: Boolean(astc?.getSupportedProfiles?.().includes("hdr")),
+            etc1Supported: Boolean(gl.getExtension("WEBGL_compressed_texture_etc1")),
+            etc2Supported: Boolean(gl.getExtension("WEBGL_compressed_texture_etc")),
+            dxtSupported: Boolean(gl.getExtension("WEBGL_compressed_texture_s3tc")),
+            bptcSupported: Boolean(gl.getExtension("EXT_texture_compression_bptc")),
+            pvrtcSupported: Boolean(
+                gl.getExtension("WEBGL_compressed_texture_pvrtc") ||
+                gl.getExtension("WEBKIT_WEBGL_compressed_texture_pvrtc"),
+            ),
+        };
+        gl.getExtension("WEBGL_lose_context")?.loseContext();
+    }
+    catch {
+        // Defer support detection until `configureSharedKtx2Renderer(renderer)` is called.
+    }
+}
+
+export function getSharedKtx2Loader(transcoderPath = DEFAULT_KTX2_TRANSCODER_PATH, renderer?: THREE.WebGLRenderer): KTX2Loader {
+    const normalized = transcoderPath.endsWith("/") ? transcoderPath : `${transcoderPath}/`;
+    let ktx2 = ktx2LoadersByPath.get(normalized);
+    if (!ktx2) {
+        ktx2 = new KTX2Loader();
+        ktx2.setTranscoderPath(normalized);
+        ktx2LoadersByPath.set(normalized, ktx2);
+    }
+    if (renderer) {
+        ktx2.detectSupport(renderer);
+    }
+    else {
+        autoProbeWebGlKtx2Support(ktx2);
+    }
+    return ktx2;
+}
+
+export function configureSharedKtx2Renderer(renderer: THREE.WebGLRenderer, transcoderPath = DEFAULT_KTX2_TRANSCODER_PATH): KTX2Loader {
+    return getSharedKtx2Loader(transcoderPath, renderer);
+}
+
+export function attachStandardGltfDecoders(
+    loader: GLTFLoader,
+    dracoDecoderPath?: string | false,
+    ktx2TranscoderPath?: string | false,
+    ktx2Loader?: KTX2Loader | false,
+): void {
     if (!decoderConfiguredLoaders.has(loader)) {
         decoderConfiguredLoaders.add(loader);
         try {
@@ -72,6 +132,17 @@ export function attachStandardGltfDecoders(loader: GLTFLoader, dracoDecoderPath?
     }
     if (dracoDecoderPath !== false && (dracoDecoderPath !== undefined || typeof Worker !== "undefined")) {
         loader.setDRACOLoader(getSharedDracoLoader(dracoDecoderPath ?? DEFAULT_DRACO_DECODER_PATH));
+    }
+    if (ktx2Loader) {
+        loader.setKTX2Loader(ktx2Loader);
+    }
+    else if (
+        ktx2Loader !== false &&
+        ktx2TranscoderPath !== false &&
+        !isHeadlessTextureEnv() &&
+        typeof Worker !== "undefined"
+    ) {
+        loader.setKTX2Loader(getSharedKtx2Loader(ktx2TranscoderPath ?? DEFAULT_KTX2_TRANSCODER_PATH));
     }
 }
 
@@ -799,8 +870,8 @@ export async function loadKhrGlb(source: ArrayBuffer | Uint8Array, options?: Loa
             : source.buffer.slice(source.byteOffset, source.byteOffset + source.byteLength) as ArrayBuffer);
     validateGlbHeader(buf);
     const loader = options?.loader ?? new GLTFLoader();
-    if (!options?.loader || options?.dracoDecoderPath !== undefined)
-        attachStandardGltfDecoders(loader, options?.dracoDecoderPath);
+    if (!options?.loader || options?.dracoDecoderPath !== undefined || options?.ktx2TranscoderPath !== undefined || options?.ktx2Loader !== undefined)
+        attachStandardGltfDecoders(loader, options?.dracoDecoderPath, options?.ktx2TranscoderPath, options?.ktx2Loader);
     const plugin = createKhrGltfPlugin(options);
     loader.register(plugin);
     try {

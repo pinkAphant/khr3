@@ -1,6 +1,7 @@
 import type * as THREE from "three";
 import type RAPIER from "@dimforge/rapier3d-compat";
 import type { GLTFLoader } from "three/examples/jsm/loaders/GLTFLoader.js";
+import type { KTX2Loader } from "three/examples/jsm/loaders/KTX2Loader.js";
 
 export class KhrValidationError extends Error {
     constructor(message: string) {
@@ -117,6 +118,10 @@ export interface LoadKhrGlbOptions extends KhrPluginOptions {
     loader?: GLTFLoader;
     /** Path/URL to Draco WASM/JS decoders (`false` disables attaching `DRACOLoader`). */
     dracoDecoderPath?: string | false;
+    /** Path/URL to Basis Universal KTX2 WASM/JS transcoders (defaults to `"/basis/"`; `false` disables attaching `KTX2Loader`). */
+    ktx2TranscoderPath?: string | false;
+    /** Optional pre-configured `KTX2Loader` instance (`false` disables attaching `KTX2Loader`). */
+    ktx2Loader?: KTX2Loader | false;
 }
 
 export interface UseKhrGlbOptions extends KhrPluginOptions {
@@ -124,6 +129,8 @@ export interface UseKhrGlbOptions extends KhrPluginOptions {
     cacheKey?: string;
     /** Path/URL to Draco WASM/JS decoders (`false` disables attaching `DRACOLoader`). */
     dracoDecoderPath?: string | false;
+    /** Path/URL to Basis Universal KTX2 WASM/JS transcoders (defaults to `"/basis/"`; `false` disables attaching `KTX2Loader`). */
+    ktx2TranscoderPath?: string | false;
 }
 
 export interface OmiVehicleWheelSpec {

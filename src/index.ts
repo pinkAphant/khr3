@@ -36,13 +36,16 @@ export {
 } from "./core/types.js";
 export {
     DEFAULT_DRACO_DECODER_PATH,
+    DEFAULT_KTX2_TRANSCODER_PATH,
     KHR_BUNDLE_USERDATA_KEY,
     applyKhrCustomExtractors,
     attachStandardGltfDecoders,
+    configureSharedKtx2Renderer,
     createHeadlessTexturePlugin,
     createKhrGltfPlugin,
     extractKhrBundleFromGltf,
     getSharedDracoLoader,
+    getSharedKtx2Loader,
     isHeadlessTextureEnv,
     loadKhrGlb,
 } from "./core/loader.js";
