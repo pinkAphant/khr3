@@ -90,25 +90,18 @@ export {
     type SubtreeOrigin,
 } from "./core/clone.js";
 export {
-    applyRapierBodyMass,
     assertIdentityWorldScale,
     assertSceneIdentityWorldScale,
     assertUnitScale,
     bodyPoseMatrix,
     computeAssemblyMassAndCom,
-    computeLumpedMassProps,
     computeRelativePose,
-    computeShapeInertia,
     extractMeshColliderShape,
     isLiveRapierBody,
     isLiveRapierCollider,
-    jacobiPrincipalInertia,
     readFiniteVec3,
     readUnitQuat,
-    resolveBodyMassFromColliders,
-    type LumpedMassProps,
     type QuatTuple,
-    type RapierBodyMassTarget,
     type Vec3Tuple,
 } from "./core/inertia.js";
 export {
@@ -138,3 +131,8 @@ export {
     type PlannedCollider,
     type RootPlan,
 } from "./core/assemblyPlan.js";
+export {
+    STANDARD_GRAVITY,
+    solveWheelLoads,
+    type SolvedWheel,
+} from "./core/wheelLoads.js";

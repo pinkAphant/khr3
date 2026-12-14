@@ -139,6 +139,7 @@ export interface OmiVehicleWheelSpec {
     maxForce?: number;
     steering?: boolean;
     propulsion?: boolean;
+    currentSteeringRatio?: number;
     maxSteeringAngle?: number;
     suspensionStiffness?: number;
     suspensionDampingCompression?: number;
@@ -156,10 +157,8 @@ export interface EcctrlWheelTag {
     steer: boolean;
     steerInvert?: boolean;
     drive: boolean;
-    driveInvert?: boolean;
     brake: boolean;
     travel: number;
-    sag: number;
     springK?: number;
     dampingC?: number;
     maxBrakeTorque?: number;

@@ -282,7 +282,9 @@ export function KhrCollider({
         ? { massProperties }
         : mass !== undefined
             ? { mass }
-            : { density: density ?? 0 };
+            : density !== undefined
+                ? { density }
+                : {};
 
     const common: CommonColliderProps = {
         ...(ref === undefined ? {} : { ref }),

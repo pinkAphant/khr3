@@ -21,12 +21,10 @@ import {
 } from "../core/assemblyPlan.js";
 import { captureSubtreeOrigins, type SubtreeOrigin } from "../core/clone.js";
 import {
-    applyRapierBodyMass,
     assertSceneIdentityWorldScale,
     assertUnitScale,
     bodyPoseMatrix,
     isLiveRapierBody,
-    type LumpedMassProps,
 } from "../core/inertia.js";
 import type { JointRuntime, KhrAssetBundle, KhrBodySpec, KhrColliderSpec, KhrJointSpec } from "../core/types.js";
 import { JointRegistryContext, assignRef } from "./context.js";
@@ -168,7 +166,6 @@ export function ArticulatedPartBody({
         readonly restRelRootQuat: Quat;
         readonly axisParent: Vec3;
         readonly axisChild: Vec3;
-        readonly lumpedMass: LumpedMassProps | null;
         readonly colliders: readonly PlannedCollider[];
         readonly triggers?: readonly PlannedTrigger[];
     };
@@ -206,11 +203,6 @@ export function ArticulatedPartBody({
     }, [part.spec.nodeName, onBody]);
 
     useEffect(() => () => onBody(part.spec.nodeName, null), [part.spec.nodeName, onBody]);
-
-    useEffect(() => {
-        if (childBody && part.lumpedMass && isLiveRapierBody(world, childBody))
-            applyRapierBodyMass(childBody, part.lumpedMass, world);
-    }, [world, childBody, part.lumpedMass]);
 
     useEffect(() => {
         const effParent = parentBody ?? resolveParentBody?.() ?? null;
@@ -306,6 +298,9 @@ export function ArticulatedPartBody({
                     c={col.spec}
                     position={col.position}
                     quaternion={col.quaternion}
+                    {...(!part.spec.isKinematic && part.spec.mass > 0
+                        ? { mass: part.spec.mass / Math.max(1, part.colliders.length) }
+                        : {})}
                 />
             ))}
             {part.triggers && part.triggers.length > 0 ? <TriggerSensors triggers={part.triggers} handlers={triggerHandlers} /> : null}
@@ -360,11 +355,6 @@ function AssemblyRootBody({
 
     useEffect(() => () => onBody(rootSpec.nodeName, null), [rootSpec.nodeName, onBody]);
 
-    useEffect(() => {
-        if (rootBody && plan.lumpedMass && isLiveRapierBody(world, rootBody))
-            applyRapierBodyMass(rootBody, plan.lumpedMass, world);
-    }, [world, rootBody, plan.lumpedMass]);
-
     const handlePartBody = useCallback((nodeName: string, rb: RapierRigidBody | null) => {
         setPartBodies((prev) => {
             if ((prev.get(nodeName) ?? null) === rb)
@@ -396,7 +386,15 @@ function AssemblyRootBody({
             >
                 {children}
                 {plan.colliders.map((col, idx) => (
-                    <KhrCollider key={`r${idx}`} c={col.spec} position={col.position} quaternion={col.quaternion} />
+                    <KhrCollider
+                        key={`r${idx}`}
+                        c={col.spec}
+                        position={col.position}
+                        quaternion={col.quaternion}
+                        {...(!rootSpec.isKinematic && rootSpec.mass > 0
+                            ? { mass: rootSpec.mass / Math.max(1, plan.colliders.length) }
+                            : {})}
+                    />
                 ))}
                 {plan.triggers.length > 0 ? <TriggerSensors triggers={plan.triggers} handlers={triggerHandlers} /> : null}
             </RigidBody>

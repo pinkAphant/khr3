@@ -1,6 +1,6 @@
 import * as THREE from "three";
 import type RAPIER from "@dimforge/rapier3d-compat";
-import { bodyPoseMatrix, computeLumpedMassProps, type LumpedMassProps } from "./inertia.js";
+import { bodyPoseMatrix } from "./inertia.js";
 import {
     type JointRuntime,
     type KhrAssetBundle,
@@ -512,7 +512,6 @@ export interface PartPlan {
     restRelRootQuat: Quat;
     axisParent: Vec3;
     axisChild: Vec3;
-    lumpedMass: LumpedMassProps | null;
     colliders: PlannedCollider[];
     triggers: PlannedTrigger[];
 }
@@ -524,7 +523,6 @@ export interface RootPlan {
     mountNode: THREE.Object3D;
     mountPosition: Vec3;
     mountQuaternion: Quat;
-    lumpedMass: LumpedMassProps | null;
     colliders: PlannedCollider[];
     triggers: PlannedTrigger[];
     parts: PartPlan[];
@@ -661,10 +659,6 @@ export function planAssembly(bundle: KhrAssetBundle): RootPlan[] {
                     : [rpPos.x, rpPos.y, rpPos.z];
 
                 const rrQuatTuple: Quat = [rrQuat.x, rrQuat.y, rrQuat.z, rrQuat.w];
-                const invPartFrame = new THREE.Matrix4()
-                    .compose(new THREE.Vector3().fromArray(b.localPosition), new THREE.Quaternion().fromArray(root.localQuaternion), new THREE.Vector3(1, 1, 1))
-                    .invert();
-                const lumpedMass = computeLumpedMassProps([b], invPartFrame);
                 const colliders = planLocalPoses(b.colliders, rrQuat);
                 const triggers = planLocalPoses(triggersByOwner.get(b.nodeName) ?? [], rrQuat);
 
@@ -678,7 +672,6 @@ export function planAssembly(bundle: KhrAssetBundle): RootPlan[] {
                     restRelRootQuat: rrQuatTuple,
                     axisParent: [axParentVec.x, axParentVec.y, axParentVec.z],
                     axisChild: [axChildVec.x, axChildVec.y, axChildVec.z],
-                    lumpedMass,
                     colliders,
                     triggers,
                 };
@@ -686,7 +679,6 @@ export function planAssembly(bundle: KhrAssetBundle): RootPlan[] {
                 return plan;
             });
 
-            const lumpedMass = computeLumpedMassProps([root], invRoot);
             const colliders = planLocalPoses(root.colliders);
             const triggers = planLocalPoses(triggersByOwner.get(root.nodeName) ?? []);
             const mountNode = lowestCommonAncestor([root.object, ...descendants.map((d) => d.object)], bundle.scene);
@@ -706,7 +698,6 @@ export function planAssembly(bundle: KhrAssetBundle): RootPlan[] {
                 mountNode,
                 mountPosition: [mountPos.x, mountPos.y, mountPos.z],
                 mountQuaternion: [mountQuat.x, mountQuat.y, mountQuat.z, mountQuat.w],
-                lumpedMass,
                 colliders,
                 triggers,
                 parts,

@@ -225,6 +225,10 @@ function encodeOmiWheel(wheel: OmiVehicleWheelSpec, nodeName: string): Record<st
         if (v !== undefined && typeof v !== "boolean")
             throw new KhrValidationError(`exportKhrGlb: wheel.${k} on "${nodeName}" must be boolean`);
     }
+    const currentSteeringRatio = optFiniteNum(wheel.currentSteeringRatio, `wheel.currentSteeringRatio on "${nodeName}"`);
+    if (currentSteeringRatio !== undefined && (currentSteeringRatio < -1 || currentSteeringRatio > 1)) {
+        throw new KhrValidationError(`exportKhrGlb: wheel.currentSteeringRatio on "${nodeName}" must be within [-1, 1]`);
+    }
     const maxForce = optFiniteNum(wheel.maxForce, `wheel.maxForce on "${nodeName}"`, true);
     const maxSteeringAngle = optFiniteNum(wheel.maxSteeringAngle, `wheel.maxSteeringAngle on "${nodeName}"`, true);
     const suspensionStiffness = optFiniteNum(wheel.suspensionStiffness, `wheel.suspensionStiffness on "${nodeName}"`, true);
@@ -237,35 +241,12 @@ function encodeOmiWheel(wheel: OmiVehicleWheelSpec, nodeName: string): Record<st
         ...(maxForce === undefined ? {} : { maxForce }),
         ...(wheel.steering === undefined ? {} : { steering: wheel.steering }),
         ...(wheel.propulsion === undefined ? {} : { propulsion: wheel.propulsion }),
+        ...(currentSteeringRatio === undefined ? {} : { currentSteeringRatio }),
         ...(maxSteeringAngle === undefined ? {} : { maxSteeringAngle }),
         ...(suspensionStiffness === undefined ? {} : { suspensionStiffness }),
         ...(suspensionDampingCompression === undefined ? {} : { suspensionDampingCompression }),
         ...(suspensionDampingRebound === undefined ? {} : { suspensionDampingRebound }),
         ...(suspensionTravel === undefined ? {} : { suspensionTravel }),
-    };
-}
-
-function synthesizeOmiWheel(raw: unknown): OmiVehicleWheelSpec | null {
-    if (!isObj(raw))
-        return null;
-    if (!isPosNum(raw.radius) || !isPosNum(raw.width) || !isNonNegNum(raw.travel) || !isNonNegNum(raw.sag) || raw.sag > raw.travel)
-        return null;
-    if (typeof raw.steer !== "boolean" || typeof raw.drive !== "boolean" || typeof raw.brake !== "boolean")
-        return null;
-    const springK = isNonNegNum(raw.springK) ? raw.springK : undefined;
-    const dampingC = isNonNegNum(raw.dampingC) ? raw.dampingC : undefined;
-    const maxForce = isNonNegNum(raw.maxBrakeTorque) ? raw.maxBrakeTorque / raw.radius : undefined;
-    const maxSteeringAngle = isNonNegNum(raw.maxSteeringAngle) ? raw.maxSteeringAngle : undefined;
-    return {
-        radius: raw.radius,
-        width: raw.width,
-        steering: raw.steer,
-        propulsion: raw.drive,
-        suspensionTravel: raw.travel,
-        ...(maxForce === undefined ? {} : { maxForce }),
-        ...(maxSteeringAngle === undefined ? {} : { maxSteeringAngle }),
-        ...(springK === undefined ? {} : { suspensionStiffness: springK }),
-        ...(dampingC === undefined ? {} : { suspensionDampingCompression: dampingC, suspensionDampingRebound: dampingC }),
     };
 }
 
@@ -277,16 +258,6 @@ function encodeOmiThruster(thruster: OmiVehicleThrusterSpec, nodeName: string): 
     const maxGimbalAngle = optFiniteNum(thruster.maxGimbalAngle, `thruster.maxGimbalAngle on "${nodeName}"`, true);
     return {
         maxForce: thruster.maxForce,
-        ...(maxGimbalAngle === undefined ? {} : { maxGimbalAngle }),
-    };
-}
-
-function synthesizeOmiThruster(raw: unknown): OmiVehicleThrusterSpec | null {
-    if (!isObj(raw) || !isPosNum(raw.maxThrust))
-        return null;
-    const maxGimbalAngle = isNonNegNum(raw.maxGimbalAngle) ? raw.maxGimbalAngle : undefined;
-    return {
-        maxForce: raw.maxThrust,
         ...(maxGimbalAngle === undefined ? {} : { maxGimbalAngle }),
     };
 }
@@ -758,18 +729,16 @@ export async function exportKhrGlb(
                     enableCollision: Boolean(spec.joint.enableCollision),
                 };
             }
-            const wheelSpec = spec.wheel ?? (!hasPreIndexedOmiWheel ? synthesizeOmiWheel(spec.extras?.ecctrlWheel) : null);
-            if (wheelSpec) {
-                const wIdx = internJson(omiWheels, wheelMap, encodeOmiWheel(wheelSpec, spec.nodeName));
+            if (spec.wheel) {
+                const wIdx = internJson(omiWheels, wheelMap, encodeOmiWheel(spec.wheel, spec.nodeName));
                 used.add("OMI_vehicle_wheel");
                 node.extensions = {
                     ...node.extensions,
                     OMI_vehicle_wheel: { wheel: wIdx },
                 };
             }
-            const thrusterSpec = spec.thruster ?? (!hasPreIndexedOmiThruster ? synthesizeOmiThruster(spec.extras?.ecctrlPropeller) : null);
-            if (thrusterSpec) {
-                const tIdx = internJson(omiThrusters, thrusterMap, encodeOmiThruster(thrusterSpec, spec.nodeName));
+            if (spec.thruster) {
+                const tIdx = internJson(omiThrusters, thrusterMap, encodeOmiThruster(spec.thruster, spec.nodeName));
                 used.add("OMI_vehicle_thruster");
                 node.extensions = {
                     ...node.extensions,

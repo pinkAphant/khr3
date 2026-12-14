@@ -588,6 +588,10 @@ function validateOmiWheelEntry(raw: unknown, label: string): void {
     for (const key of ["maxForce", "maxSteeringAngle", "suspensionStiffness", "suspensionDampingCompression", "suspensionDampingRebound", "suspensionTravel"] as const) {
         optFiniteNum(raw[key], `${label}.${key}`, true);
     }
+    const csr = optFiniteNum(raw.currentSteeringRatio, `${label}.currentSteeringRatio`);
+    if (csr !== undefined && (csr < -1 || csr > 1)) {
+        throw new KhrValidationError(`${label}.currentSteeringRatio must be within [-1, 1]`);
+    }
     for (const key of ["steering", "propulsion"] as const) {
         const v = raw[key];
         if (v !== undefined && typeof v !== "boolean" && !isNonNegNum(v)) {

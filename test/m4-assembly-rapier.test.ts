@@ -7,7 +7,6 @@ import { renderToStaticMarkup } from "react-dom/server";
 import * as THREE from "three";
 import RAPIER from "@dimforge/rapier3d-compat";
 import {
-    applyRapierBodyMass,
     ATTACHED_PANEL_INTERACTION_GROUPS,
     DETACHED_PANEL_INTERACTION_GROUPS,
     isAttachedPanelInteractionGroups,
@@ -406,16 +405,16 @@ test("live headless Rapier WASM simulation drives revolute door and prismatic dr
                     w: rootPlan.spec.localQuaternion[3],
                 }),
         );
+        const perColMass = part.spec.mass / Math.max(1, part.colliders.length);
         for (const col of part.colliders) {
             const s = col.spec.shape;
             assert.equal(s.type, "box");
             const desc = RAPIER.ColliderDesc.cuboid(s.size[0] * 0.5, s.size[1] * 0.5, s.size[2] * 0.5)
-                .setDensity(0)
+                .setMass(perColMass)
                 .setTranslation(col.position[0], col.position[1], col.position[2])
                 .setRotation({ x: col.quaternion[0], y: col.quaternion[1], z: col.quaternion[2], w: col.quaternion[3] });
             world.createCollider(desc, rb);
         }
-        applyRapierBodyMass(rb, part.lumpedMass, world);
 
         const imp = createRapierImpulseJoint(
             RAPIER,

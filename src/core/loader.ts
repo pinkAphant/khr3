@@ -25,7 +25,6 @@ import {
     computeRelativePose,
     extractMeshColliderShape,
     readFiniteVec3,
-    resolveBodyMassFromColliders,
 } from "./inertia.js";
 import {
     type EcctrlPropellerTag,
@@ -447,9 +446,6 @@ function resolveConnectedBodyIdx(cIdx: number, parentIdx: Int32Array, rawNodes: 
 function isInsideRotor(idx: number, parentIdx: Int32Array, rawNodes: readonly RawNode[]): boolean {
     for (let p = idx; p !== -1; p = parentIdx[p]) {
         const node = rawNodes[p];
-        const ex = node.extras;
-        if (isObj(ex) && (ex.ecctrlWheel !== undefined || ex.ecctrlPropeller !== undefined))
-            return true;
         if (isObj(node.extensions) && (node.extensions.OMI_vehicle_wheel !== undefined || node.extensions.OMI_vehicle_thruster !== undefined))
             return true;
     }
@@ -580,39 +576,30 @@ export function extractKhrBundleFromGltf(
         const obj = resolveObj(i);
         if (!obj)
             continue;
-        const extras = isObj(raw.extras) ? raw.extras : {};
         const hasOmiWheel = isObj(raw.extensions) && raw.extensions.OMI_vehicle_wheel !== undefined;
         const hasOmiThruster = isObj(raw.extensions) && raw.extensions.OMI_vehicle_thruster !== undefined;
-        if (extras.ecctrlWheel !== undefined || extras.ecctrlPropeller !== undefined || hasOmiWheel || hasOmiThruster) {
+        if (hasOmiWheel || hasOmiThruster) {
             if (parentIdx[i] !== -1 && isInsideRotor(parentIdx[i], parentIdx, rawNodes)) {
                 throw new KhrValidationError(`Nested rotor "${name}" inside detached rotor is unsupported`);
             }
-            if ((extras.ecctrlPropeller !== undefined || hasOmiThruster) && (extras.ecctrlWheel !== undefined || hasOmiWheel)) {
+            if (hasOmiThruster && hasOmiWheel) {
                 throw new KhrValidationError(`Node "${name}" cannot be both wheel and propeller/thruster`);
             }
-            if (extras.ecctrlPropeller !== undefined || hasOmiThruster) {
-                let rawOmiThruster: unknown;
-                if (hasOmiThruster) {
-                    const omiRef = raw.extensions!.OMI_vehicle_thruster;
-                    if (!isObj(omiRef) || typeof omiRef.thruster !== "number" || !Number.isInteger(omiRef.thruster) ||
-                        omiRef.thruster < 0 || omiRef.thruster >= omiThrusters.length) {
-                        throw new KhrValidationError(`Node "${name}" references invalid OMI_vehicle_thruster.thruster ${String(isObj(omiRef) ? omiRef.thruster : omiRef)}`);
-                    }
-                    rawOmiThruster = omiThrusters[omiRef.thruster];
+            if (hasOmiThruster) {
+                const omiRef = raw.extensions!.OMI_vehicle_thruster;
+                if (!isObj(omiRef) || typeof omiRef.thruster !== "number" || !Number.isInteger(omiRef.thruster) ||
+                    omiRef.thruster < 0 || omiRef.thruster >= omiThrusters.length) {
+                    throw new KhrValidationError(`Node "${name}" references invalid OMI_vehicle_thruster.thruster ${String(isObj(omiRef) ? omiRef.thruster : omiRef)}`);
                 }
-                propellers.push(decodePropellerTag(obj, name, extras.ecctrlPropeller, gltf.scene, rawOmiThruster));
+                propellers.push(decodePropellerTag(obj, name, omiThrusters[omiRef.thruster], gltf.scene));
             }
             else {
-                let rawOmiWheel: unknown;
-                if (hasOmiWheel) {
-                    const omiRef = raw.extensions!.OMI_vehicle_wheel;
-                    if (!isObj(omiRef) || typeof omiRef.wheel !== "number" || !Number.isInteger(omiRef.wheel) ||
-                        omiRef.wheel < 0 || omiRef.wheel >= omiWheels.length) {
-                        throw new KhrValidationError(`Node "${name}" references invalid OMI_vehicle_wheel.wheel ${String(isObj(omiRef) ? omiRef.wheel : omiRef)}`);
-                    }
-                    rawOmiWheel = omiWheels[omiRef.wheel];
+                const omiRef = raw.extensions!.OMI_vehicle_wheel;
+                if (!isObj(omiRef) || typeof omiRef.wheel !== "number" || !Number.isInteger(omiRef.wheel) ||
+                    omiRef.wheel < 0 || omiRef.wheel >= omiWheels.length) {
+                    throw new KhrValidationError(`Node "${name}" references invalid OMI_vehicle_wheel.wheel ${String(isObj(omiRef) ? omiRef.wheel : omiRef)}`);
                 }
-                wheels.push(decodeWheelTag(obj, name, extras.ecctrlWheel, gltf.scene, rawOmiWheel));
+                wheels.push(decodeWheelTag(obj, name, omiWheels[omiRef.wheel], gltf.scene));
             }
             continue;
         }
@@ -623,6 +610,7 @@ export function extractKhrBundleFromGltf(
             continue;
         if (!isObj(phys))
             throw new KhrValidationError(`Node "${name}" has invalid KHR_physics_rigid_bodies`);
+        const extras = isObj(raw.extras) ? raw.extras : {};
         if (phys.motion === undefined && phys.collider === undefined && phys.joint === undefined)
             continue;
         if (phys.motion === undefined && findOwnerBodyIdx(i, parentIdx, rawNodes) !== -1) {
@@ -753,21 +741,6 @@ export function extractKhrBundleFromGltf(
             ...pose,
             object: obj,
         });
-    }
-
-    for (const body of bodies) {
-        if (!body.isKinematic && !body.hasExplicitInertia) {
-            const solved = resolveBodyMassFromColliders(
-                body.colliders,
-                body.mass,
-                body.hasExplicitCom ? body.centerOfMass : null,
-                body.hasExplicitInertiaOrientation ? body.inertiaOrientation : null,
-                body.nodeName,
-            );
-            body.centerOfMass = solved.centerOfMass;
-            body.inertiaDiagonal = solved.inertiaDiagonal;
-            body.inertiaOrientation = solved.inertiaOrientation;
-        }
     }
 
     const { totalDynamicMass, centerOfMass } = computeAssemblyMassAndCom(bodies);

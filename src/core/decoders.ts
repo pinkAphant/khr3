@@ -242,86 +242,57 @@ function optBoolOrNumFlag(
     throw new KhrValidationError(`${tagKind} "${owner}" has invalid ${tagKind}.${key}`);
 }
 
-function optCurve(val: unknown, key: string, owner: string): KhrCurveData | undefined {
-    if (val === undefined)
-        return undefined;
-    if (!isObj(val) || !Array.isArray(val.points) || val.points.length === 0) {
-        throw new KhrValidationError(`ecctrlWheel "${owner}" has invalid ecctrlWheel.${key}`);
-    }
-    for (const pt of val.points) {
-        if (!isObj(pt) || !isFiniteNum(pt.x) || !isFiniteNum(pt.y)) {
-            throw new KhrValidationError(`ecctrlWheel "${owner}" has invalid point in ecctrlWheel.${key}`);
-        }
-    }
-    if (val.samples !== undefined && !isPosNum(val.samples)) {
-        throw new KhrValidationError(`ecctrlWheel "${owner}" has invalid samples in ecctrlWheel.${key}`);
-    }
-    return val as unknown as KhrCurveData;
-}
-
 export function decodeWheelTag(
     obj: THREE.Object3D,
     name: string,
-    rawWheel: unknown,
+    rawOmiWheel: unknown,
     scene?: THREE.Object3D,
-    rawOmiWheel?: unknown,
 ): EcctrlWheelTag {
     assertIdentityWorldScale(obj, name);
-    const hasOmi = rawOmiWheel !== undefined;
-    if (hasOmi && !isObj(rawOmiWheel))
+    if (!isObj(rawOmiWheel))
         throw new KhrValidationError(`OMI_vehicle_wheel "${name}" must be an object`);
-    if (rawWheel !== undefined && !isObj(rawWheel))
-        throw new KhrValidationError(`ecctrlWheel "${name}" must be an object`);
-    if (!hasOmi && rawWheel === undefined)
-        throw new KhrValidationError(`ecctrlWheel "${name}" must be an object`);
 
-    const ec = isObj(rawWheel) ? rawWheel : {};
-    const omi = isObj(rawOmiWheel) ? rawOmiWheel : undefined;
-
-    const omiRadius = omi ? optRotorNum(omi, "radius", "OMI_vehicle_wheel", name, true) : undefined;
-    const omiWidth = omi ? optRotorNum(omi, "width", "OMI_vehicle_wheel", name, true) : undefined;
-    const radius = optRotorNum(ec, "radius", "ecctrlWheel", name, true) ?? omiRadius;
-    const width = optRotorNum(ec, "width", "ecctrlWheel", name, true) ?? omiWidth;
+    const radius = optRotorNum(rawOmiWheel, "radius", "OMI_vehicle_wheel", name, true);
+    const width = optRotorNum(rawOmiWheel, "width", "OMI_vehicle_wheel", name, true);
     if (radius === undefined)
         throw new KhrValidationError(`Wheel "${name}" is missing positive finite radius`);
     if (width === undefined)
         throw new KhrValidationError(`Wheel "${name}" is missing positive finite width`);
 
-    const omiTravel = omi ? optRotorNum(omi, "suspensionTravel", "OMI_vehicle_wheel", name) : undefined;
-    const omiMaxForce = omi ? optRotorNum(omi, "maxForce", "OMI_vehicle_wheel", name) : undefined;
-    const omiMaxSteerRaw = omi ? optRotorNum(omi, "maxSteeringAngle", "OMI_vehicle_wheel", name) : undefined;
-    const omiStiffness = omi ? optRotorNum(omi, "suspensionStiffness", "OMI_vehicle_wheel", name) : undefined;
-    const omiDampComp = omi ? optRotorNum(omi, "suspensionDampingCompression", "OMI_vehicle_wheel", name) : undefined;
-    const omiDampReb = omi ? optRotorNum(omi, "suspensionDampingRebound", "OMI_vehicle_wheel", name) : undefined;
-    const omiSteer = omi ? optBoolOrNumFlag(omi, "steering", "OMI_vehicle_wheel", name) : undefined;
-    const omiProp = omi ? optBoolOrNumFlag(omi, "propulsion", "OMI_vehicle_wheel", name) : undefined;
-    const omiMaxSteer = omiMaxSteerRaw ?? (omiSteer?.numeric !== undefined && omiSteer.numeric > 0 ? omiSteer.numeric : undefined);
-
-    const travel = omi ? optRotorNum(ec, "travel", "ecctrlWheel", name) ?? omiTravel ?? 0.25 : reqRotorNum(ec, "travel", "ecctrlWheel", name);
-    const sag = omi
-        ? optRotorNum(ec, "sag", "ecctrlWheel", name) ?? (travel > 0 ? Math.min(travel * 0.4, 0.1) : 0)
-        : reqRotorNum(ec, "sag", "ecctrlWheel", name);
-    if (sag > travel) {
-        throw new KhrValidationError(`ecctrlWheel "${name}" has invalid sag (${sag}) > travel (${travel})`);
+    const omiTravel = optRotorNum(rawOmiWheel, "suspensionTravel", "OMI_vehicle_wheel", name);
+    const omiMaxForce = optRotorNum(rawOmiWheel, "maxForce", "OMI_vehicle_wheel", name);
+    const omiMaxSteerRaw = optRotorNum(rawOmiWheel, "maxSteeringAngle", "OMI_vehicle_wheel", name);
+    const springK = optRotorNum(rawOmiWheel, "suspensionStiffness", "OMI_vehicle_wheel", name);
+    const omiDampComp = optRotorNum(rawOmiWheel, "suspensionDampingCompression", "OMI_vehicle_wheel", name);
+    const omiDampReb = optRotorNum(rawOmiWheel, "suspensionDampingRebound", "OMI_vehicle_wheel", name);
+    const omiSteer = optBoolOrNumFlag(rawOmiWheel, "steering", "OMI_vehicle_wheel", name);
+    const omiProp = optBoolOrNumFlag(rawOmiWheel, "propulsion", "OMI_vehicle_wheel", name);
+    const rawSteerRatio = rawOmiWheel.currentSteeringRatio;
+    if (
+        rawSteerRatio !== undefined &&
+        (!isFiniteNum(rawSteerRatio) || rawSteerRatio < -1 || rawSteerRatio > 1)
+    ) {
+        throw new KhrValidationError(`OMI_vehicle_wheel "${name}" has invalid OMI_vehicle_wheel.currentSteeringRatio`);
     }
-    const steer = omi
-        ? optRotorBool(ec, "steer", "ecctrlWheel", name) ?? omiSteer?.flag ?? (omiMaxSteer !== undefined ? omiMaxSteer > 0 : false)
-        : reqRotorBool(ec, "steer", "ecctrlWheel", name);
-    const drive = omi
-        ? optRotorBool(ec, "drive", "ecctrlWheel", name) ?? omiProp?.flag ?? false
-        : reqRotorBool(ec, "drive", "ecctrlWheel", name);
-    const brake = omi
-        ? optRotorBool(ec, "brake", "ecctrlWheel", name) ?? true
-        : reqRotorBool(ec, "brake", "ecctrlWheel", name);
+    const maxSteeringAngle =
+        omiMaxSteerRaw ?? (omiSteer?.numeric !== undefined && omiSteer.numeric > 0 ? omiSteer.numeric : undefined);
 
-    const omiDamping = omiDampComp !== undefined && omiDampReb !== undefined
-        ? 0.5 * (omiDampComp + omiDampReb)
-        : (omiDampComp ?? omiDampReb);
-    const springK = optRotorNum(ec, "springK", "ecctrlWheel", name) ?? omiStiffness;
-    const dampingC = optRotorNum(ec, "dampingC", "ecctrlWheel", name) ?? omiDamping;
-    const maxBrakeTorque = optRotorNum(ec, "maxBrakeTorque", "ecctrlWheel", name)
-        ?? (omiMaxForce !== undefined ? omiMaxForce * radius : undefined);
-    const maxSteeringAngle = optRotorNum(ec, "maxSteeringAngle", "ecctrlWheel", name) ?? omiMaxSteer;
+    const travel = omiTravel ?? 0.25;
+    const steer =
+        omiSteer?.flag ??
+        (rawSteerRatio !== undefined && rawSteerRatio !== 0
+            ? true
+            : maxSteeringAngle !== undefined
+              ? maxSteeringAngle > 0
+              : false);
+    const steerInvert = rawSteerRatio !== undefined && rawSteerRatio < 0 ? true : undefined;
+    const drive = omiProp?.flag ?? false;
+    const brake = omiMaxForce === undefined ? true : omiMaxForce > 0;
+    const dampingC =
+        omiDampComp !== undefined && omiDampReb !== undefined
+            ? 0.5 * (omiDampComp + omiDampReb)
+            : (omiDampComp ?? omiDampReb);
+    const maxBrakeTorque = omiMaxForce !== undefined && omiMaxForce > 0 ? omiMaxForce * radius : undefined;
 
     return {
         nodeName: name,
@@ -331,63 +302,32 @@ export function decodeWheelTag(
         radius,
         width,
         steer,
-        steerInvert: optRotorBool(ec, "steerInvert", "ecctrlWheel", name),
+        ...(steerInvert ? { steerInvert } : {}),
         drive,
-        driveInvert: optRotorBool(ec, "driveInvert", "ecctrlWheel", name),
         brake,
         travel,
-        sag,
-        springK,
-        dampingC,
-        maxBrakeTorque,
+        ...(springK === undefined ? {} : { springK }),
+        ...(dampingC === undefined ? {} : { dampingC }),
+        ...(maxBrakeTorque === undefined ? {} : { maxBrakeTorque }),
         ...(maxSteeringAngle === undefined ? {} : { maxSteeringAngle }),
-        rollingResistanceCoef: optRotorNum(ec, "rollingResistanceCoef", "ecctrlWheel", name),
-        wheelDensity: optRotorNum(ec, "wheelDensity", "ecctrlWheel", name, true),
-        driveTorqueWeight: optRotorNum(ec, "driveTorqueWeight", "ecctrlWheel", name),
-        tireGripFactor: optRotorNum(ec, "tireGripFactor", "ecctrlWheel", name),
-        latFrictionEllipseScale: optRotorNum(ec, "latFrictionEllipseScale", "ecctrlWheel", name),
-        relaxLngRate: optRotorNum(ec, "relaxLngRate", "ecctrlWheel", name),
-        relaxLatRate: optRotorNum(ec, "relaxLatRate", "ecctrlWheel", name),
-        lngSlipRatioCurveData: optCurve(ec.lngSlipRatioCurveData, "lngSlipRatioCurveData", name),
-        latSlipRatioCurveData: optCurve(ec.latSlipRatioCurveData, "latSlipRatioCurveData", name),
     };
 }
 
 export function decodePropellerTag(
     obj: THREE.Object3D,
     name: string,
-    rawPropeller: unknown,
+    rawOmiThruster: unknown,
     scene?: THREE.Object3D,
-    rawOmiThruster?: unknown,
 ): EcctrlPropellerTag {
     assertIdentityWorldScale(obj, name);
-    const hasOmi = rawOmiThruster !== undefined;
-    if (hasOmi && !isObj(rawOmiThruster))
+    if (!isObj(rawOmiThruster))
         throw new KhrValidationError(`OMI_vehicle_thruster "${name}" must be an object`);
-    if (rawPropeller !== undefined && !isObj(rawPropeller))
-        throw new KhrValidationError(`ecctrlPropeller "${name}" must be an object`);
-    if (!hasOmi && rawPropeller === undefined)
-        throw new KhrValidationError(`ecctrlPropeller "${name}" must be an object`);
 
-    const ec = isObj(rawPropeller) ? rawPropeller : {};
-    const omi = isObj(rawOmiThruster) ? rawOmiThruster : undefined;
-
-    const omiMaxForce = omi ? optRotorNum(omi, "maxForce", "OMI_vehicle_thruster", name, true) : undefined;
-    const omiGimbal = omi ? optRotorNum(omi, "maxGimbalAngle", "OMI_vehicle_thruster", name) : undefined;
-    const ecMaxThrust = optRotorNum(ec, "maxThrust", "ecctrlPropeller", name, true);
-    const maxThrust = ecMaxThrust ?? omiMaxForce;
+    const maxThrust = optRotorNum(rawOmiThruster, "maxForce", "OMI_vehicle_thruster", name, true);
     if (maxThrust === undefined) {
-        throw new KhrValidationError(`Thruster "${name}" is missing positive finite maxThrust / maxForce`);
+        throw new KhrValidationError(`Thruster "${name}" is missing positive finite maxForce`);
     }
-
-    const explicitSpin = optRotorBool(ec, "spinVisual", "ecctrlPropeller", name);
-    // Pure OMI_vehicle_thruster without ecctrlPropeller defaults to static nozzle (spinVisual = false, torqueRatio = 0)
-    const spinVisual = explicitSpin ?? (rawPropeller === undefined ? false : undefined);
-    const explicitTorqueRatio = optFiniteNum(ec.torqueRatio, `ecctrlPropeller "${name}".torqueRatio`);
-    const torqueRatio = explicitTorqueRatio ?? (spinVisual === false ? 0 : undefined);
-    const boostMultiplier = optRotorNum(ec, "boostMultiplier", "ecctrlPropeller", name, true);
-    const idleSpin = optRotorNum(ec, "idleSpin", "ecctrlPropeller", name);
-    const maxGimbalAngle = optRotorNum(ec, "maxGimbalAngle", "ecctrlPropeller", name) ?? omiGimbal;
+    const maxGimbalAngle = optRotorNum(rawOmiThruster, "maxGimbalAngle", "OMI_vehicle_thruster", name);
 
     return {
         nodeName: name,
@@ -395,12 +335,8 @@ export function decodePropellerTag(
         position: resolveRotorHubPosition(obj),
         quaternion: getRelativeQuatArray(obj, scene),
         maxThrust,
-        torqueRatio,
-        invertThrust: optRotorBool(ec, "invertThrust", "ecctrlPropeller", name),
-        invertTorque: optRotorBool(ec, "invertTorque", "ecctrlPropeller", name),
-        ...(spinVisual === undefined ? {} : { spinVisual }),
-        ...(boostMultiplier === undefined ? {} : { boostMultiplier }),
-        ...(idleSpin === undefined ? {} : { idleSpin }),
+        spinVisual: false,
+        torqueRatio: 0,
         ...(maxGimbalAngle === undefined ? {} : { maxGimbalAngle }),
     };
 }

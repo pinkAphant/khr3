@@ -5,13 +5,10 @@ import test from "node:test";
 import { pathToFileURL } from "node:url";
 import * as THREE from "three";
 import RAPIER from "@dimforge/rapier3d-compat";
-import type { EcctrlVehicleHandle, PropellerInfoType, WheelInfoType } from "@pinkaphant/ecctrl/vehicle";
 import {
-    applyRapierBodyMass,
     ATTACHED_PANEL_INTERACTION_GROUPS,
     buildJointRuntime,
     closedTargetForLimits,
-    computeLumpedMassProps,
     createRapierImpulseJoint,
     disposeKhrBundle,
     exportKhrGlb,
@@ -19,21 +16,15 @@ import {
     KhrValidationError,
     loadKhrGlb,
     openTargetForLimits,
+    solveWheelLoads,
+    STANDARD_GRAVITY,
     type KhrAssetBundle,
     type KhrExportNodeSpec,
 } from "../src/index.js";
 import {
-    createComChassisFrame,
     mergeVehiclePanelUserData,
     planVehicleJointParts,
-    solveWheelLoads,
-    STANDARD_GRAVITY,
 } from "../src/ecctrl.js";
-import {
-    resetDisabledRotors,
-    resetPropellerOutputs,
-    resetWheelHits,
-} from "../src/ecctrl/KhrVehicle.js";
 
 const ROOT_DIR = path.resolve(import.meta.dirname, "..");
 const DIST_DIR = path.join(ROOT_DIR, "dist");
@@ -178,27 +169,19 @@ async function buildTestVehicleBundle(): Promise<KhrAssetBundle> {
         },
         ...wheelDefs.map((wd): KhrExportNodeSpec => ({
             nodeName: wd.name,
-            extras: {
-                ecctrlWheel: {
-                    radius: 0.35,
-                    width: 0.24,
-                    travel: 0.28,
-                    sag: 0.12,
-                    steer: wd.steer,
-                    drive: wd.drive,
-                    brake: true,
-                    maxSteeringAngle: 0.52,
-                },
+            wheel: {
+                radius: 0.35,
+                width: 0.24,
+                suspensionTravel: 0.28,
+                steering: wd.steer,
+                propulsion: wd.drive,
+                maxSteeringAngle: 0.52,
             },
         })),
         ...propDefs.map((pd): KhrExportNodeSpec => ({
             nodeName: pd.name,
-            extras: {
-                ecctrlPropeller: {
-                    maxThrust: 1800,
-                    boostMultiplier: 2.2,
-                    torqueRatio: 0.25,
-                },
+            thruster: {
+                maxForce: 1800,
             },
         })),
     ];
@@ -212,34 +195,27 @@ test("4-wheel + twin-propeller + hinged-door GLB export/load, solveWheelLoads, a
     try {
         assert.equal(bundle.wheels.length, 4);
         assert.equal(bundle.propellers.length, 2);
-        assert.equal(bundle.propellers[0].boostMultiplier, 2.2);
-        assert.equal(bundle.propellers[1].boostMultiplier, 2.2);
+        assert.equal(bundle.propellers[0].maxThrust, 1800);
+        assert.equal(bundle.propellers[1].maxThrust, 1800);
         assert.ok(Math.abs(bundle.totalDynamicMass - 1200) < 1e-6);
 
-        // 1. solveWheelLoads: positive loads summing to totalDynamicMass * 9.81 within 1e-4
+        // 1. solveWheelLoads: equal M/N slinky loads summing to totalDynamicMass * 9.81 within 1e-4
         const solved = solveWheelLoads(bundle.wheels, bundle.totalDynamicMass, bundle.centerOfMass);
         assert.equal(solved.length, 4);
         let loadSum = 0;
-        let springSagSum = 0;
+        let springRestSum = 0;
         for (const w of solved) {
-            assert.ok(w.cornerMassKg > 0, `expected positive cornerMassKg on ${w.tag.nodeName}`);
+            assert.ok(Math.abs(w.cornerMassKg - bundle.totalDynamicMass / 4) < 1e-6);
             assert.ok(w.springK > 0, `expected positive springK on ${w.tag.nodeName}`);
             assert.ok(w.dampingC > 0, `expected positive dampingC on ${w.tag.nodeName}`);
-            assert.ok(Math.abs(w.mountPos[1] - (w.tag.position[1] + (w.tag.travel - w.tag.sag))) < 1e-6);
+            const staticDeflection = Math.min(w.tag.travel, (w.cornerMassKg * STANDARD_GRAVITY) / w.springK);
+            assert.ok(Math.abs(w.mountPos[1] - (w.tag.position[1] + (w.tag.travel - staticDeflection))) < 1e-6);
             loadSum += w.cornerMassKg * STANDARD_GRAVITY;
-            springSagSum += w.springK * w.tag.sag;
+            springRestSum += w.springK * staticDeflection;
         }
         const expectedWeight = bundle.totalDynamicMass * 9.81;
         assert.ok(Math.abs(loadSum - expectedWeight) < 1e-4, `loadSum=${loadSum} vs ${expectedWeight}`);
-        assert.ok(Math.abs(springSagSum - expectedWeight) < 1e-4, `springSagSum=${springSagSum} vs ${expectedWeight}`);
-
-        // Asymmetric front-biased COM shifts more load onto front wheels while preserving total weight
-        const frontComSolved = solveWheelLoads(bundle.wheels, bundle.totalDynamicMass, [0, 0.4, 0.5]);
-        const frontMass = frontComSolved.filter((w) => w.tag.position[2] > 0).reduce((s, w) => s + w.cornerMassKg, 0);
-        const rearMass = frontComSolved.filter((w) => w.tag.position[2] < 0).reduce((s, w) => s + w.cornerMassKg, 0);
-        assert.ok(frontMass > rearMass);
-        const asymLoadSum = frontComSolved.reduce((s, w) => s + w.cornerMassKg * 9.81, 0);
-        assert.ok(Math.abs(asymLoadSum - expectedWeight) < 1e-4);
+        assert.ok(Math.abs(springRestSum - expectedWeight) < 1e-4, `springRestSum=${springRestSum} vs ${expectedWeight}`);
 
         assert.throws(() => solveWheelLoads(bundle.wheels, 0, bundle.centerOfMass), KhrValidationError);
         assert.throws(() => solveWheelLoads(bundle.wheels, -100, bundle.centerOfMass), KhrValidationError);
@@ -250,21 +226,16 @@ test("4-wheel + twin-propeller + hinged-door GLB export/load, solveWheelLoads, a
         assert.equal((mergedUd.ecctrl as Record<string, unknown>).custom, "keep");
         assert.equal(mergedUd.tag, 42);
 
-        const chassisDyn = bundle.bodies.filter((b) => !b.isKinematic && b.joint === null);
-        const chassisLumped = computeLumpedMassProps(chassisDyn);
-        assert.ok(chassisLumped);
-        const frame = createComChassisFrame(chassisLumped, [0, 1, 0], [0, 0, 0, 1]);
-
         const groups = ATTACHED_PANEL_INTERACTION_GROUPS;
-        const parts = planVehicleJointParts(bundle.bodies, frame.assetOffset, groups, { ecctrl: { excludeVehicleRay: false } });
+        const parts = planVehicleJointParts(bundle.bodies, [0, 0, 0], groups, { ecctrl: { excludeVehicleRay: false } });
         assert.equal(parts.length, 1);
         assert.equal(parts[0].spec.nodeName, "door_fl");
         assert.equal((parts[0].userData.ecctrl as Record<string, unknown>).excludeVehicleRay, true);
         assert.equal(parts[0].colliders[0].spec.collisionGroups, groups);
 
         // Any other bitmask is rejected
-        assert.throws(() => planVehicleJointParts(bundle.bodies, frame.assetOffset, 0xffffffff), KhrValidationError);
-        assert.throws(() => planVehicleJointParts(bundle.bodies, frame.assetOffset, 0), KhrValidationError);
+        assert.throws(() => planVehicleJointParts(bundle.bodies, [0, 0, 0], 0xffffffff), KhrValidationError);
+        assert.throws(() => planVehicleJointParts(bundle.bodies, [0, 0, 0], 0), KhrValidationError);
     } finally {
         disposeKhrBundle(bundle);
     }
@@ -284,51 +255,44 @@ test("live Rapier WASM vehicle suspension + hinged door drive simulation & disab
         world.createCollider(RAPIER.ColliderDesc.cuboid(50, 0.5, 50).setFriction(1.0), ground);
 
         const chassisSpec = bundle.bodies.find((b) => b.nodeName === "Chassis")!;
-        const chassisLumped = computeLumpedMassProps([chassisSpec]);
-        assert.ok(chassisLumped);
         const spawnY = 0.8;
-        const chassisFrame = createComChassisFrame(chassisLumped, [0, spawnY, 0], [0, 0, 0, 1]);
 
         const chassisRb = world.createRigidBody(
             RAPIER.RigidBodyDesc.dynamic()
-                .setTranslation(...chassisFrame.position)
-                .setRotation({
-                    x: chassisFrame.quaternion[0],
-                    y: chassisFrame.quaternion[1],
-                    z: chassisFrame.quaternion[2],
-                    w: chassisFrame.quaternion[3],
-                })
+                .setTranslation(0, spawnY, 0)
+                .setRotation({ x: 0, y: 0, z: 0, w: 1 })
                 .setLinearDamping(0.2)
                 .setAngularDamping(0.8)
                 .setCanSleep(false),
         );
+        const perChassisColMass = chassisSpec.mass / Math.max(1, chassisSpec.colliders.length);
         for (const col of chassisSpec.colliders) {
             assert.equal(col.shape.type, "box");
             const [sx, sy, sz] = col.shape.size;
             const cPos = [
-                chassisSpec.localPosition[0] + col.localPosition[0] + chassisFrame.assetOffset[0],
-                chassisSpec.localPosition[1] + col.localPosition[1] + chassisFrame.assetOffset[1],
-                chassisSpec.localPosition[2] + col.localPosition[2] + chassisFrame.assetOffset[2],
+                chassisSpec.localPosition[0] + col.localPosition[0],
+                chassisSpec.localPosition[1] + col.localPosition[1],
+                chassisSpec.localPosition[2] + col.localPosition[2],
             ];
             world.createCollider(
                 RAPIER.ColliderDesc.cuboid(sx * 0.5, sy * 0.5, sz * 0.5)
+                    .setMass(perChassisColMass)
                     .setTranslation(cPos[0], cPos[1], cPos[2])
                     .setFriction(0.6),
                 chassisRb,
             );
         }
-        applyRapierBodyMass(chassisRb, chassisFrame.mass, world);
 
-        const parts = planVehicleJointParts(bundle.bodies, chassisFrame.assetOffset, ATTACHED_PANEL_INTERACTION_GROUPS);
+        const parts = planVehicleJointParts(bundle.bodies, [0, 0, 0], ATTACHED_PANEL_INTERACTION_GROUPS);
         assert.equal(parts.length, 1);
         const doorPart = parts[0];
 
         const doorRb = world.createRigidBody(
             RAPIER.RigidBodyDesc.dynamic()
                 .setTranslation(
-                    chassisFrame.position[0] + doorPart.restRelChassisPos[0],
-                    chassisFrame.position[1] + doorPart.restRelChassisPos[1],
-                    chassisFrame.position[2] + doorPart.restRelChassisPos[2],
+                    doorPart.restRelChassisPos[0],
+                    spawnY + doorPart.restRelChassisPos[1],
+                    doorPart.restRelChassisPos[2],
                 )
                 .setRotation({
                     x: doorPart.restRelChassisQuat[0],
@@ -339,11 +303,13 @@ test("live Rapier WASM vehicle suspension + hinged door drive simulation & disab
                 .setCanSleep(false),
         );
         doorRb.userData = doorPart.userData;
+        const perDoorColMass = doorPart.spec.mass / Math.max(1, doorPart.colliders.length);
         for (const col of doorPart.colliders) {
             assert.equal(col.spec.shape.type, "box");
             const [sx, sy, sz] = col.spec.shape.size;
             world.createCollider(
                 RAPIER.ColliderDesc.cuboid(sx * 0.5, sy * 0.5, sz * 0.5)
+                    .setMass(perDoorColMass)
                     .setTranslation(...col.position)
                     .setRotation({
                         x: col.quaternion[0],
@@ -356,7 +322,6 @@ test("live Rapier WASM vehicle suspension + hinged door drive simulation & disab
                 doorRb,
             );
         }
-        applyRapierBodyMass(doorRb, doorPart.lumpedMass, world);
 
         const imp = createRapierImpulseJoint(
             RAPIER,
@@ -408,11 +373,7 @@ test("live Rapier WASM vehicle suspension + hinged door drive simulation & disab
 
             for (let i = 0; i < solvedWheels.length; i++) {
                 const sw = solvedWheels[i];
-                // Origin is top jounce mount (hub + (travel - sag)) shifted into COM frame by assetOffset
-                const mountLocalX = sw.mountPos[0] + chassisFrame.assetOffset[0];
-                const mountLocalY = sw.mountPos[1] + chassisFrame.assetOffset[1];
-                const mountLocalZ = sw.mountPos[2] + chassisFrame.assetOffset[2];
-                attachWorld.set(mountLocalX, mountLocalY, mountLocalZ).applyQuaternion(quatQ).add(posV);
+                attachWorld.set(sw.mountPos[0], sw.mountPos[1], sw.mountPos[2]).applyQuaternion(quatQ).add(posV);
                 const maxRayLen = sw.tag.travel + sw.tag.radius;
                 const hit = world.castRay(
                     new RAPIER.Ray(
@@ -460,7 +421,7 @@ test("live Rapier WASM vehicle suspension + hinged door drive simulation & disab
         const settledPos = chassisRb.translation();
         const settledVel = chassisRb.linvel();
         assert.ok(Number.isFinite(settledPos.x) && Number.isFinite(settledPos.y) && Number.isFinite(settledPos.z));
-        assert.ok(settledPos.y > 0.35 && settledPos.y < 1.2, `settled chassis y=${settledPos.y}`);
+        assert.ok(Math.abs(settledPos.y - 0.35) < 0.02, `settled chassis y=${settledPos.y} (expected ~0.35m wheel radius)`);
         assert.ok(Math.hypot(settledVel.x, settledVel.y, settledVel.z) < 0.25, `chassis failed to settle: vel=${JSON.stringify(settledVel)}`);
 
         // Open hinged door via motor drive within [min, max] limits
@@ -484,122 +445,6 @@ test("live Rapier WASM vehicle suspension + hinged door drive simulation & disab
         const closedCoord = doorRt.getCoordinate();
         assert.equal(isJointOpen(doorRt), false);
         assert.ok(Math.abs(closedCoord - closedTarget) < 0.05, `expected door to close near ${closedTarget}, got ${closedCoord}`);
-
-        // Disabled-wheel and disabled-propeller reset helpers clear state cleanly
-        const mkWheel = (name: string): WheelInfoType => ({
-            id: name,
-            name,
-            rayPos: new THREE.Vector3(),
-            rayDir: new THREE.Vector3(0, -1, 0),
-            rayRot: new THREE.Quaternion(),
-            rayUpDir: new THREE.Vector3(0, 1, 0),
-            rayFwdDir: new THREE.Vector3(0, 0, 1),
-            rayLeftDir: new THREE.Vector3(1, 0, 0),
-            floatImp: new THREE.Vector3(0, 120, 0),
-            rayHit: { timeOfImpact: 0.2 } as unknown as WheelInfoType["rayHit"],
-            rayHitBody: ground as unknown as WheelInfoType["rayHitBody"],
-            rayHitPos: new THREE.Vector3(),
-            rayHitNormal: new THREE.Vector3(0, 1, 0),
-            rayHitFriciton: 1,
-            rayOriginVel: new THREE.Vector3(),
-            rayHitPointVel: new THREE.Vector3(),
-            isOnPlatform: true,
-            lngSlipRatio: 0.4,
-            latSlipRatio: -0.2,
-            slipStrength: 0.5,
-            lngAxis: new THREE.Vector3(0, 0, 1),
-            latAxis: new THREE.Vector3(1, 0, 0),
-            lngFricImp: new THREE.Vector3(0, 0, 50),
-            latFricImp: new THREE.Vector3(20, 0, 0),
-            effInertia: 3.5,
-            supPos: new THREE.Vector3(),
-            steerAngle: 0.1,
-            driveTorque: 100,
-            brakeTorque: 0,
-            wheelLinVel: 10,
-            wheelAngVel: 28,
-        });
-
-        let throttleCalls: Record<string, number[]> = { prop_l: [], prop_r: [] };
-        const mkProp = (name: string): PropellerInfoType => ({
-            id: name,
-            name,
-            maxThrust: 1800,
-            boostMultiplier: 2.2,
-            thrustPos: new THREE.Vector3(0, 0, -2),
-            thrustDir: new THREE.Vector3(0, 0, 1),
-            thrustPot: new THREE.Vector3(0, 0, 1800),
-            torqueDir: new THREE.Vector3(0, 0, 1),
-            torquePot: new THREE.Vector3(0, 0, 450),
-            worldThrustPos: new THREE.Vector3(),
-            worldThrustDir: new THREE.Vector3(0, 0, 1),
-            worldTorqueDir: new THREE.Vector3(0, 0, 1),
-            thrustImpulse: new THREE.Vector3(0, 0, 30),
-            torqueImpulse: new THREE.Vector3(0, 0, 7.5),
-            finalThrottle: 1.5,
-            throttle: 0.9,
-            setThrottle: (v: number) => {
-                throttleCalls[name].push(v);
-            },
-            lx: 0,
-            ly: 0,
-            lz: 1800,
-            ax: 0,
-            ay: 0,
-            az: 450,
-        });
-
-        const wfl = mkWheel("wheel_fl");
-        const wrl = mkWheel("wheel_rl");
-        const pl = mkProp("prop_l");
-        const pr = mkProp("prop_r");
-        const mockHandle = {
-            wheelsInfo: new Map([
-                ["wheel_fl", { current: wfl }],
-                ["wheel_rl", { current: wrl }],
-            ]),
-            propellersInfo: new Map([
-                ["prop_l", { current: pl }],
-                ["prop_r", { current: pr }],
-            ]),
-        } as unknown as EcctrlVehicleHandle;
-
-        // Selective front-wheel + prop_r disable clears only front wheels and prop_r
-        resetDisabledRotors(mockHandle, {
-            wheelsAllOff: false,
-            frontOff: true,
-            rearOff: false,
-            propsOff: false,
-            frontWheelNames: new Set(["wheel_fl", "wheel_fr"]),
-            disabledPropNames: new Set(["prop_r"]),
-        });
-        assert.equal(wfl.rayHit, null);
-        assert.equal(wfl.rayHitBody, null);
-        assert.equal(wfl.floatImp.lengthSq(), 0);
-        assert.equal(wfl.lngFricImp.lengthSq(), 0);
-        assert.equal(wfl.latFricImp.lengthSq(), 0);
-        assert.equal(wfl.lngSlipRatio, 0);
-        assert.equal(wfl.latSlipRatio, 0);
-        assert.equal(wfl.isOnPlatform, false);
-        assert.equal(wfl.effInertia, 0);
-        assert.ok(wrl.rayHit !== null, "rear wheel should remain untouched when only frontOff=true");
-
-        assert.equal(pr.lz, 0);
-        assert.equal(pr.az, 0);
-        assert.equal(pr.thrustImpulse.lengthSq(), 0);
-        assert.equal(pr.torqueImpulse.lengthSq(), 0);
-        assert.equal(pr.finalThrottle, 0);
-        assert.equal(pr.throttle, 0);
-        assert.deepEqual(throttleCalls.prop_r, [0]);
-        assert.equal(pl.lz, 1800, "prop_l should remain untouched when only prop_r is disabled");
-
-        // Full reset clears remaining wheels and propellers
-        resetWheelHits(mockHandle);
-        resetPropellerOutputs(mockHandle);
-        assert.equal(wrl.rayHit, null);
-        assert.equal(pl.lz, 0);
-        assert.equal(pl.finalThrottle, 0);
-        assert.deepEqual(throttleCalls.prop_l, [0]);
     } finally {
         world.free();
         disposeKhrBundle(bundle);
@@ -631,13 +476,14 @@ test("packed subpath imports (index, react, ecctrl) and zero useBeforePhysicsSte
 
     assert.equal(typeof indexMod.loadKhrGlb, "function");
     assert.equal(typeof indexMod.exportKhrGlb, "function");
+    assert.equal(typeof indexMod.solveWheelLoads, "function");
+    assert.equal(indexMod.STANDARD_GRAVITY, 9.81);
     assert.equal(typeof reactMod.PhysicsWorld, "function");
     assert.equal(typeof reactMod.KhrAssembly, "function");
 
-    assert.equal(typeof ecctrlMod.KhrVehicle, "function");
+    assert.equal("KhrVehicle" in ecctrlMod, false);
     assert.equal(typeof ecctrlMod.KhrVehicleJoints, "function");
     assert.equal(typeof ecctrlMod.solveWheelLoads, "function");
-    assert.equal(typeof ecctrlMod.createComChassisFrame, "function");
     assert.equal(typeof ecctrlMod.mergeVehiclePanelUserData, "function");
     assert.equal(typeof ecctrlMod.planVehicleJointParts, "function");
     assert.equal(ecctrlMod.STANDARD_GRAVITY, 9.81);

@@ -7,9 +7,7 @@ import type { EcctrlVehicleHandle } from "@pinkaphant/ecctrl/vehicle";
 import { captureSubtreeOrigins } from "../core/clone.js";
 import {
     bodyPoseMatrix,
-    computeLumpedMassProps,
     isLiveRapierBody,
-    type LumpedMassProps,
     type QuatTuple,
     type Vec3Tuple,
 } from "../core/inertia.js";
@@ -52,7 +50,6 @@ export interface PlannedVehiclePart {
     restRelChassisQuat: QuatTuple;
     axisParent: Vec3Tuple;
     axisChild: Vec3Tuple;
-    lumpedMass: LumpedMassProps | null;
     colliders: PlannedCollider[];
     userData: Record<string, unknown>;
 }
@@ -136,10 +133,6 @@ export function planVehicleJointParts(
             ]
             : [rpPos.x + chassisOffset[0], rpPos.y + chassisOffset[1], rpPos.z + chassisOffset[2]];
         const rcQuatTuple: QuatTuple = [rcQuat.x, rcQuat.y, rcQuat.z, rcQuat.w];
-        const invPartFrame = new THREE.Matrix4()
-            .compose(new THREE.Vector3().fromArray(b.localPosition), new THREE.Quaternion(), one)
-            .invert();
-        const lumpedMass = computeLumpedMassProps([b], invPartFrame);
         const frameMat = new THREE.Matrix4().makeRotationFromQuaternion(rcQuat);
         const cPos = new THREE.Vector3(), cQuat = new THREE.Quaternion();
         const colliders: PlannedCollider[] = b.colliders.map((spec) => {
@@ -168,7 +161,6 @@ export function planVehicleJointParts(
             restRelChassisQuat: rcQuatTuple,
             axisParent: [axParentVec.x, axParentVec.y, axParentVec.z],
             axisChild: [axChildVec.x, axChildVec.y, axChildVec.z],
-            lumpedMass,
             colliders,
             userData: panelUserData,
         };
