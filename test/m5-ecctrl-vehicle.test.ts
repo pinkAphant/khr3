@@ -225,7 +225,7 @@ test("4-wheel + twin-propeller + hinged-door GLB export/load, solveWheelLoads, a
             assert.ok(w.cornerMassKg > 0, `expected positive cornerMassKg on ${w.tag.nodeName}`);
             assert.ok(w.springK > 0, `expected positive springK on ${w.tag.nodeName}`);
             assert.ok(w.dampingC > 0, `expected positive dampingC on ${w.tag.nodeName}`);
-            assert.ok(Math.abs(w.mountPos[1] - (w.tag.position[1] + w.tag.radius)) < 1e-6);
+            assert.ok(Math.abs(w.mountPos[1] - (w.tag.position[1] + (w.tag.travel - w.tag.sag))) < 1e-6);
             loadSum += w.cornerMassKg * STANDARD_GRAVITY;
             springSagSum += w.springK * w.tag.sag;
         }
@@ -408,12 +408,12 @@ test("live Rapier WASM vehicle suspension + hinged door drive simulation & disab
 
             for (let i = 0; i < solvedWheels.length; i++) {
                 const sw = solvedWheels[i];
-                // Origin is tire crown shifted into COM frame by assetOffset
-                const crownLocalX = sw.mountPos[0] + chassisFrame.assetOffset[0];
-                const crownLocalY = sw.mountPos[1] + chassisFrame.assetOffset[1];
-                const crownLocalZ = sw.mountPos[2] + chassisFrame.assetOffset[2];
-                attachWorld.set(crownLocalX, crownLocalY, crownLocalZ).applyQuaternion(quatQ).add(posV);
-                const maxRayLen = sw.tag.travel + 2 * sw.tag.radius;
+                // Origin is top jounce mount (hub + (travel - sag)) shifted into COM frame by assetOffset
+                const mountLocalX = sw.mountPos[0] + chassisFrame.assetOffset[0];
+                const mountLocalY = sw.mountPos[1] + chassisFrame.assetOffset[1];
+                const mountLocalZ = sw.mountPos[2] + chassisFrame.assetOffset[2];
+                attachWorld.set(mountLocalX, mountLocalY, mountLocalZ).applyQuaternion(quatQ).add(posV);
+                const maxRayLen = sw.tag.travel + sw.tag.radius;
                 const hit = world.castRay(
                     new RAPIER.Ray(
                         { x: attachWorld.x, y: attachWorld.y, z: attachWorld.z },
@@ -434,8 +434,8 @@ test("live Rapier WASM vehicle suspension + hinged door drive simulation & disab
                     prevCompressions[i] = 0;
                     continue;
                 }
-                const distFromWheelBottom = hit.timeOfImpact - 2 * sw.tag.radius;
-                const compression = Math.max(0, sw.tag.travel - distFromWheelBottom);
+                const suspensionToi = Math.max(0, hit.timeOfImpact - sw.tag.radius);
+                const compression = Math.max(0, sw.tag.travel - suspensionToi);
                 const prevComp = prevCompressions[i];
                 const compVel = prevComp < 0 ? 0 : (compression - prevComp) / dt;
                 prevCompressions[i] = compression;

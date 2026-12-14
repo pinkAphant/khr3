@@ -90,9 +90,8 @@ function solveCornerMasses(
 /**
  * Distributes `totalMassKg` across N >= 1 wheels around `com`, resolves fallback
  * `springK` / `dampingC` using reference surface gravity `refGravity` (defaulting to `9.81 m/s^2`),
- * and places `mountPos` on the tire crown: the hub plus one radius along the wheel's up axis.
- * That crown is the `ShapeCastWheel` origin. ecctrl's example puts every wheel at `y = 0`
- * (`example/EcctrlWrapper.tsx`, `offset.y`, `rayShapeR`).
+ * and places `mountPos` at the top jounce mount (`hub + up * (travel - sag)`), so 1g static rest
+ * (`toi = travel - sag`) centers each wheel at its authored `tag.position` with upward bump stroke `travel - sag`.
  */
 export function solveWheelLoads(
     wheels: readonly EcctrlWheelTag[],
@@ -115,9 +114,10 @@ export function solveWheelLoads(
         const cornerMassKg = cornerMasses[i];
         const springK = tag.springK ?? (cornerMassKg * effG) / Math.max(tag.sag, 1e-4);
         const dampingC = tag.dampingC ?? 2 * dampingRatio * Math.sqrt(springK * cornerMassKg);
-        const crown = new THREE.Vector3(0, tag.radius, 0);
+        const bump = Math.max(0, tag.travel - tag.sag);
+        const upVec = new THREE.Vector3(0, bump, 0);
         if (tag.quaternion) {
-            crown.applyQuaternion(
+            upVec.applyQuaternion(
                 new THREE.Quaternion(tag.quaternion[0], tag.quaternion[1], tag.quaternion[2], tag.quaternion[3]).normalize(),
             );
         }
@@ -127,9 +127,9 @@ export function solveWheelLoads(
             springK,
             dampingC,
             mountPos: [
-                tag.position[0] + crown.x,
-                tag.position[1] + crown.y,
-                tag.position[2] + crown.z,
+                tag.position[0] + upVec.x,
+                tag.position[1] + upVec.y,
+                tag.position[2] + upVec.z,
             ],
         };
     });
