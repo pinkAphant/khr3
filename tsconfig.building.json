@@ -1,0 +1,11 @@
+{
+  "extends": "./tsconfig.json",
+  "compilerOptions": {
+    "rootDir": ".",
+    "outDir": "dist/building",
+    "emitDeclarationOnly": false,
+    "noEmit": false
+  },
+  "files": ["src/building.ts"],
+  "include": []
+}

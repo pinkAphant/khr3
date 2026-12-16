@@ -1,0 +1,37 @@
+name: Publish @khr3/c12 to npm
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: Exact version from c12/package.json
+        required: true
+        type: string
+
+permissions:
+  contents: read
+  id-token: write
+
+jobs:
+  publish-c12:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          registry-url: "https://registry.npmjs.org"
+          cache: npm
+      - name: Check package and requested version
+        env:
+          VERSION: ${{ inputs.version }}
+        run: |
+          node -e 'const pkg = require("./c12/package.json"); if (pkg.name !== "@khr3/c12" || pkg.version !== process.env.VERSION) throw Error("C12 package or version mismatch")'
+      - run: npm install -g npm@latest
+      - run: npm ci
+      - run: npm run typecheck
+      - run: npm run build
+      - run: KHR3_RELEASE_DIR="$RUNNER_TEMP/tested" npm test
+      - name: Publish the C12 tarball
+        run: npm publish "$RUNNER_TEMP/tested"/khr3-c12-*.tgz --access public --ignore-scripts
