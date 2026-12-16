@@ -25,7 +25,7 @@ import {
     assertUnitScale,
     isLiveRapierBody,
 } from "../core/inertia.js";
-import type { KhrAssetBundle, KhrBodySpec } from "../core/types.js";
+import type { KhrAssetBundle } from "../core/types.js";
 import { KhrCollider } from "./KhrCollider.js";
 import { BundleSceneHost, MountSubtreeSlot } from "./SceneSlots.js";
 
@@ -100,36 +100,6 @@ function BodyColliders({ colliders, body, density }: {
     ))}</>;
 }
 
-// Rapier adds collider mass to additional mass. Measure the collider defaults
-// first for omitted fields, then replace their contribution exactly once.
-function useAuthoredMass(body: RapierRigidBody | null, spec: KhrBodySpec, density?: number, basis?: Quat) {
-    React.useLayoutEffect(() => {
-        if (!body?.isValid() || density !== undefined || spec.isKinematic || spec.hasExplicitMotion === false) return;
-        const { mass, centerOfMass, inertiaDiagonal, inertiaOrientation } = spec;
-        if (mass === undefined && !centerOfMass && !inertiaDiagonal && !inertiaOrientation) return;
-        body.recomputeMassPropertiesFromColliders();
-        const original = body.mass();
-        const frame = new THREE.Quaternion(...(basis ?? [0, 0, 0, 1] as const));
-        const center = centerOfMass ? new THREE.Vector3(...centerOfMass).applyQuaternion(frame) : body.localCom();
-        const orientation = inertiaOrientation || inertiaDiagonal
-            ? frame.multiply(new THREE.Quaternion(...(inertiaOrientation ?? [0, 0, 0, 1] as const)))
-            : body.principalInertiaLocalFrame();
-        const inertia = inertiaDiagonal ? new THREE.Vector3(...inertiaDiagonal)
-            : new THREE.Vector3().copy(body.principalInertia()).multiplyScalar(original ? (mass ?? original) / original : 1);
-        const colliders = Array.from({ length: body.numColliders() }, (_, i) => body.collider(i));
-        const densities = colliders.map(c => c.density());
-        for (const c of colliders) c.setDensity(0);
-        body.setAdditionalMassProperties(mass ?? original, center, inertia, orientation, true);
-        body.recomputeMassPropertiesFromColliders();
-        return () => {
-            if (!body.isValid()) return;
-            body.setAdditionalMass(0, true);
-            colliders.forEach((c, i) => { if (c.isValid()) c.setDensity(densities[i]); });
-            body.recomputeMassPropertiesFromColliders();
-        };
-    }, [body, spec, density, basis]);
-}
-
 function ArticulatedPartBody({
     part,
     rootPos,
@@ -155,7 +125,6 @@ function ArticulatedPartBody({
 }): React.JSX.Element {
     const { rapier, world } = useRapier();
     const [childBody, setChildBody] = React.useState<RapierRigidBody | null>(null);
-    useAuthoredMass(childBody, part.spec, partRigidBodyProps?.density, part.nodeToBody);
 
     const worldPose = useMemo(() => {
         const rq = new THREE.Quaternion(rootQuat[0], rootQuat[1], rootQuat[2], rootQuat[3]).normalize();
@@ -242,7 +211,6 @@ function AssemblyRootBody({
     );
 
     const rootSpec = plan.spec;
-    useAuthoredMass(fixedRoot ? null : rootBody, rootSpec, rigidBodyProps?.density);
     const assignRootRef = useCallback((rb: RapierRigidBody | null) => {
         setRootBody(rb);
         onBody(rootSpec.nodeName, rb);

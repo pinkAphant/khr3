@@ -28,15 +28,15 @@ const bundles = await Promise.all(names.map(async name => {
   return bundle;
 }));
 let simulation;
-function Boxes({ lock }) {
+function Boxes({ lock, density }) {
   simulation = useRapier();
   return bundles.map((bundle, i) => h(KhrAssembly, {
     key: i, ref: refs[i], bundle, fixedRoot: i === 2 && lock,
     position: [i === 0 ? 0 : 0.8, 0, 0],
-    rigidBodyProps: i === 1 ? { density: 5 } : undefined,
+    rigidBodyProps: i === 1 ? { density } : undefined,
   }));
 }
-const tree = lock => h(Suspense, { fallback: null }, h(Physics, { paused: true }, h(Boxes, { lock })));
+const tree = (lock, density = 5) => h(Suspense, { fallback: null }, h(Physics, { paused: true }, h(Boxes, { lock, density })));
 const renderer = await create(tree(true));
 try {
   for (let i = 0; i < 100 && !refs[0].current; i++)
@@ -45,12 +45,13 @@ try {
   simulation.world.step();
   assert.ok(fixed.isFixed());
   assert.ok(dynamic.isDynamic());
-  assert.ok(Math.abs(dynamic.mass() - 2) < 1e-5);
-  assert.ok(Math.abs(dynamic.localCom().x - 0.25) < 1e-5);
+  assert.equal(bundles[0].bodies[0].mass, 2);
+  assert.equal(bundles[0].bodies[0].centerOfMass[0], 0.25);
+  assert.equal(dynamic.collider(0).density(), 1);
+  assert.ok(Math.abs(dynamic.mass() - 1) < 1e-5);
+  assert.ok(Math.abs(dynamic.localCom().x) < 1e-5);
   const inertia = dynamic.principalInertia();
-  assert.ok([inertia.x, inertia.y, inertia.z].every((v, i) => Math.abs(v - (2 + i)) < 1e-5));
-  const axis = dynamic.principalInertiaLocalFrame();
-  assert.ok(Math.abs(Math.abs(axis.z * Math.sin(0.25) + axis.w * Math.cos(0.25)) - 1) < 1e-5);
+  assert.ok([inertia.x, inertia.y, inertia.z].every(v => Math.abs(v - 1 / 6) < 1e-5));
   assert.ok(Math.abs(other.mass() - 5) < 1e-5);
   const contacts = [];
   simulation.world.contactPairsWith(dynamic.collider(0), c => {
@@ -63,7 +64,13 @@ try {
   simulation.world.step();
   const released = refs[2].current.getBody('Box');
   assert.ok(released.isDynamic());
-  assert.ok(Math.abs(released.mass() - 2) < 1e-5, 'Released root should recover authored mass');
+  assert.ok(Math.abs(released.mass() - 1) < 1e-5);
+  await renderer.update(tree(false, 7));
+  simulation.world.step();
+  const changed = refs[1].current.getBody('Box');
+  assert.equal(changed.collider(0).density(), 7);
+  assert.ok(Math.abs(changed.mass() - 7) < 1e-5);
+  assert.ok(Math.abs(changed.principalInertia().x - 7 / 6) < 1e-5);
   await renderer.update(tree(true));
   assert.ok(refs[2].current.getBody('Box').isFixed());
   console.log('Mounted Rapier assembly passed.');
