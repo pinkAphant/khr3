@@ -3,7 +3,7 @@ import { DRACOLoader } from "three/examples/jsm/loaders/DRACOLoader.js";
 import { GLTFLoader, type GLTF, type GLTFLoaderPlugin, type GLTFParser } from "three/examples/jsm/loaders/GLTFLoader.js";
 import { KTX2Loader } from "three/examples/jsm/loaders/KTX2Loader.js";
 import { MeshoptDecoder } from "three/examples/jsm/libs/meshopt_decoder.module.js";
-import { decodeJointConstraints, decodeMotion, decodePhysicsMaterial, decodeShape, readCollisionFilters } from "./glb.js";
+import { assertSupportedAssetVersion, decodeJointConstraints, decodeMotion, decodePhysicsMaterial, decodeShape, readCollisionFilters } from "./glb.js";
 import { disposeSceneGpuResources } from "./clone.js";
 import { type KhrTriggerDefRef, type RawGltfJson, validateColliderGeometryRef, validateGlbHeader, scanGlbChunks, validateDocument, validateTriggerDef } from "./glb.js";
 import {
@@ -415,6 +415,7 @@ export function extractKhrBundleFromGltf(
     const json = gltf.parser?.json as RawGltfJson | undefined;
     if (!json)
         throw new KhrValidationError("GLTFParser is missing parsed JSON");
+    assertSupportedAssetVersion(json);
     if (json.extensions !== undefined && !isObj(json.extensions))
         throw new KhrValidationError("glTF extensions must be an object");
 

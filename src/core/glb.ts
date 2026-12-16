@@ -23,6 +23,7 @@ export const GLB_BIN_CHUNK = 0x004e4942;
 export interface RawGltfJson {
     asset?: {
         version?: string;
+        minVersion?: string;
         [k: string]: unknown;
     };
     scene?: number;
@@ -611,6 +612,14 @@ export function validateKhrGlb(source: ArrayBuffer | Uint8Array): KhrGlbValidati
     return validateDocument(gltf, binChunkLength, issues);
 }
 
+/** All loading paths share the same supported document version boundary. */
+export function assertSupportedAssetVersion(gltf: RawGltfJson): void {
+    if (gltf.asset?.version !== "2.0")
+        throw new KhrValidationError("Expected glTF asset.version 2.0; glTF 2.1 draft features are not supported");
+    if (gltf.asset.minVersion !== undefined && gltf.asset.minVersion !== "2.0")
+        throw new KhrValidationError("Unsupported glTF asset.minVersion; expected 2.0 or omitted");
+}
+
 export function validateDocument(gltf: RawGltfJson, binChunkLength: number | undefined, issues: string[] = []): KhrGlbValidationResult {
     if (!isObj(gltf as unknown)) throw new KhrValidationError("GLB JSON root must be an object");
     const capture = (fn: () => void): void => {
@@ -622,7 +631,7 @@ export function validateDocument(gltf: RawGltfJson, binChunkLength: number | und
         }
     };
 
-    if (gltf.asset?.version !== "2.0") issues.push("Expected glTF asset.version 2.0");
+    capture(() => assertSupportedAssetVersion(gltf));
     const buffers = Array.isArray(gltf.buffers) ? gltf.buffers : [];
     if (gltf.buffers !== undefined && !Array.isArray(gltf.buffers)) {
         issues.push("gltf.buffers must be an array");

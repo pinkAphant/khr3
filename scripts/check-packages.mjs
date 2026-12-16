@@ -59,6 +59,10 @@ try {
   execFileSync(process.execPath, ['consumer.mjs'], options);
   copyFileSync('scripts/assembly.mjs', join(cwd, 'assembly.mjs'));
   execFileSync(process.execPath, ['assembly.mjs'], options);
+  copyFileSync('scripts/vehicle.mjs', join(cwd, 'vehicle.mjs'));
+  execFileSync(process.execPath, ['vehicle.mjs'], options);
+  copyFileSync('scripts/formats.mjs', join(cwd, 'formats.mjs'));
+  execFileSync(process.execPath, ['formats.mjs'], options);
 
   // Only hand off the exact archives that passed the consumer check.
   const output = process.argv[2];
