@@ -15,11 +15,11 @@ export const KHR_TRIMESH_FLAGS = 144;
 export const PINNED_KHR_SPECS = {
     KHR_implicit_shapes: {
         status: "Legacy glTF 2.0 extension",
-        schemaUrl: "https://github.com/KhronosGroup/glTF/tree/main/extensions/2.0/Khronos/KHR_implicit_shapes",
+        schemaUrl: "https://github.com/eoineoineoin/glTF_Physics/tree/9dc61cb3474ff9a51f58d3592f79d5c9e572056a/extensions/2.0/Khronos/KHR_implicit_shapes",
     },
     KHR_physics_rigid_bodies: {
         status: "Review Draft",
-        schemaUrl: "https://github.com/KhronosGroup/glTF/pull/2424",
+        schemaUrl: "https://github.com/eoineoineoin/glTF_Physics/tree/9dc61cb3474ff9a51f58d3592f79d5c9e572056a/extensions/2.0/Khronos/KHR_physics_rigid_bodies",
     },
 } as const;
 

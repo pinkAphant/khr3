@@ -127,7 +127,9 @@ export function Doorway({ url }: { url: string }) {
 
 Rapier calculates mass, center of mass and inertia from collider geometry and density. Set `rigidBodyProps.density` for roots or `partRigidBodyProps.density` for articulated parts in kg/m³. Otherwise the collider density or Rapier default applies. Authored GLB mass properties remain available as metadata and do not override simulation. Collision system names share 16 bits per Rapier world, including the default system. Rapier uses one friction coefficient, so the adapter prefers dynamic friction and falls back to static friction. The GLB retains both.
 
-KHR3 validates and writes glTF 2.0 with the legacy shapes extension. The [physics specification](https://github.com/KhronosGroup/glTF/pull/2424) is a review draft. [Khronos announced top-level shapes in glTF 2.1](https://www.khronos.org/blog/introducing-gltf-2.1-with-complex-scenes). Keep existing assets in 2.0 format until a 2.1 importer and exporter can round-trip both shapes and physics references.
+KHR3 validates and writes glTF 2.0 with the legacy shapes extension. The [physics specification](https://github.com/KhronosGroup/glTF/pull/2424) is a review draft. The validator, byte loader, production plugin and React hook reject unsupported document versions and minimum versions. `PINNED_KHR_SPECS` links the exact legacy definitions used for compatibility. The [glTF 2.1 draft](https://github.com/KhronosGroup/glTF/tree/draft-2.1/specification/2.1) introduces core shapes, unified file references, external assets and GLB version 3. These are not implemented. Keep existing assets in 2.0 format; changing a version string is not a migration.
+
+See [release verification and limitations](./release-readiness.md) for tested behavior and adapter approximations, including material combine precedence.
 
 ## Edit metadata without rebuilding meshes
 

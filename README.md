@@ -66,6 +66,12 @@ The [core guide](https://github.com/pinkAphant/khr3/blob/main/docs/api-reference
 - Use integral C12 steps and socket indices. Fractional inputs now throw.
 - Import terrain functions from `@khr3/world`. Height queries follow Rapier's triangle split, which can change the result inside a nonplanar cell.
 
+## Moving from 0.9
+
+The 0.10 React adapter lets Rapier calculate mass, center of mass and inertia from geometry and density. Authored `motion.mass`, `centerOfMass` and inertia remain asset metadata. Set `rigidBodyProps.density` and `partRigidBodyProps.density` when the simulation needs a different density. Existing 2.0 GLBs remain readable. Unsupported glTF versions are now rejected consistently through the production plugin and hook.
+
+Read [release verification and limitations](https://github.com/pinkAphant/khr3/blob/main/docs/release-readiness.md) before adopting the adapter for a new simulation.
+
 ## Build from source
 
 Use Node.js 24 or 26 at the repository root. `.nvmrc` selects 24, the version used for publishing.
@@ -75,6 +81,7 @@ npm ci
 npm run typecheck
 npm run build
 npm test
+npm run test:browser
 ```
 
 The release check first installs Core with Three.js alone. It then installs all four archives and the React peers, compiles and loads the guide examples, mounts a Rapier assembly, and checks collision filtering, structural support, road crossings and terrain raycasts. Strict TypeScript consumers need no path mappings or skipped library checks. The React entry supplies the missing React Three Rapier 2.2 math aliases through Rapier's public types.
@@ -82,3 +89,5 @@ The release check first installs Core with Three.js alone. It then installs all 
 After building, run `npx playwright install chromium` and `npm run test:browser`. Chromium checks ETC1S and UASTC compressed KTX2 fixtures through the production GLB loader, GPU upload/readback, preload and mounted hook. Both CI and publishing require this check. To inspect it interactively, run `npm run serve:test` and open [the local WebGL test](http://127.0.0.1:5197/scripts/preload.html).
 
 A matching `vX.Y.Z` tag starts [publish.yml](https://github.com/pinkAphant/khr3/blob/main/.github/workflows/publish.yml). Each npm package must authorize that workflow in `pinkAphant/khr3` for direct publishing. Reruns skip versions already on npm.
+
+`npm run test:published` downloads the exact manifest version of all four packages from npm and repeats the installed-consumer checks against those registry archives.

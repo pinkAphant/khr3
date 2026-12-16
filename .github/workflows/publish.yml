@@ -75,3 +75,5 @@ jobs:
             fi
           done
           exit "$failed"
+      - name: Verify all four published packages
+        run: npm run test:published

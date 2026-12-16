@@ -7,10 +7,14 @@ import { fileURLToPath } from 'node:url';
 
 const cwd = mkdtempSync(join(tmpdir(), 'khr3-check-'));
 try {
+  const published = process.argv[2] === '--published';
+  const version = JSON.parse(readFileSync('package.json', 'utf8')).version;
   const report = execFileSync('npm', ['pack', '--json', '--ignore-scripts',
-    '--workspaces', '--include-workspace-root', '--pack-destination', cwd]);
+    ...(published ? ['core', 'c12', 'roads', 'world'].map(name => `@khr3/${name}@${version}`)
+      : ['--workspaces', '--include-workspace-root']), '--pack-destination', cwd]);
   const packages = Object.values(JSON.parse(report));
   assert.deepEqual(packages.map(p => p.name).sort(), ['@khr3/c12', '@khr3/core', '@khr3/roads', '@khr3/world']);
+  assert.ok(packages.every(p => p.version === version));
   const archives = packages.map(p => join(cwd, p.filename));
   const lock = JSON.parse(readFileSync('package-lock.json', 'utf8')).packages;
   const peers = [...Object.keys(lock[''].peerDependencies), '@types/node', '@types/react', '@types/three', '@react-three/test-renderer'];
@@ -63,13 +67,16 @@ try {
   execFileSync(process.execPath, ['vehicle.mjs'], options);
   copyFileSync('scripts/formats.mjs', join(cwd, 'formats.mjs'));
   execFileSync(process.execPath, ['formats.mjs'], options);
+  copyFileSync('scripts/filtering.mjs', join(cwd, 'filtering.mjs'));
+  execFileSync(process.execPath, ['filtering.mjs'], options);
 
   // Only hand off the exact archives that passed the consumer check.
-  const output = process.argv[2];
+  const output = published ? undefined : process.argv[2];
   if (output) {
     mkdirSync(output);
     for (const { filename } of packages) copyFileSync(join(cwd, filename), join(output, filename));
   }
+  console.log(`${published ? 'Published' : 'Local'} ${version} package verification passed for all four archives.`);
 } finally {
   rmSync(cwd, { recursive: true, force: true });
 }

@@ -1,6 +1,6 @@
 {
   "name": "@khr3/core",
-  "version": "0.9.2",
+  "version": "0.10.0",
   "description": "Load and export KHR_physics_rigid_bodies and KHR_implicit_shapes with Three.js",
   "license": "MIT",
   "type": "module",
@@ -44,7 +44,8 @@
     "pack:dry": "npm pack --dry-run",
     "test": "node scripts/check-packages.mjs",
     "test:browser": "playwright test",
-    "serve:test": "vite --host 127.0.0.1 --strictPort --port 5197"
+    "serve:test": "vite --host 127.0.0.1 --strictPort --port 5197",
+    "test:published": "node scripts/check-packages.mjs --published"
   },
   "peerDependencies": {
     "@dimforge/rapier3d-compat": "^0.19.2",
