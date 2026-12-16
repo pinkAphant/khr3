@@ -1,0 +1,60 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>KHR3 KTX2 preload test</title>
+<pre>Testing KTX2 preload…</pre>
+<script type="module">
+import { DataTexture, WebGLRenderer } from 'three';
+import { KTX2Exporter } from 'three/addons/exporters/KTX2Exporter.js';
+import { useKhrGlb } from '../dist/react.js';
+
+const output = document.querySelector('pre');
+async function test() {
+  const renderer = new WebGLRenderer();
+  const pixel = new DataTexture(new Uint8Array([83, 181, 47, 255]), 1, 1);
+  const bytes = await new KTX2Exporter().parse(pixel);
+  const texture = URL.createObjectURL(new Blob([bytes], { type: 'image/ktx2' }));
+  const document = {
+    asset: { version: '2.0' }, scene: 0, scenes: [{ nodes: [0] }], nodes: [{ name: 'root' }],
+    extensionsUsed: ['KHR_texture_basisu'], extensionsRequired: ['KHR_texture_basisu'],
+    images: [{ uri: texture, mimeType: 'image/ktx2' }],
+    textures: [{ extensions: { KHR_texture_basisu: { source: 0 } } }],
+  };
+  const url = URL.createObjectURL(new Blob([JSON.stringify(document)], {type: 'model/gltf+json'}));
+  const { promise, resolve, reject } = Promise.withResolvers();
+  let starts = 0;
+  const options = {
+    ktx2TranscoderPath: '/node_modules/three/examples/jsm/libs/basis/',
+    extendLoader(loader) {
+      starts++;
+      loader.register(parser => ({
+        name: 'test-pixel',
+        async afterRoot() {
+          try {
+            const map = await parser.getDependency('texture', 0);
+            if (String(map.image.data) !== String(pixel.image.data)) throw Error('KTX2 pixel mismatch');
+            map.dispose();
+            resolve();
+          } catch (error) { reject(error); }
+        }
+      }));
+    }
+  };
+  const timeout = setTimeout(() => reject(Error('Preload timed out')), 10000);
+  try {
+    useKhrGlb.preload(url, options);
+    if (starts) throw Error('Decoder started without a renderer');
+    useKhrGlb.preload(url, { ...options, renderer });
+    await promise;
+    if (starts !== 1) throw Error('Unexpected loader count');
+    output.textContent = 'PASS — WebGL renderer detected and KTX2 pixel decoded';
+  } finally {
+    clearTimeout(timeout);
+    useKhrGlb.clear(url, options);
+    URL.revokeObjectURL(url);
+    URL.revokeObjectURL(texture);
+    pixel.dispose();
+    renderer.dispose();
+  }
+}
+test().catch(error => { output.textContent = 'FAIL — ' + error.stack; });
+</script>
