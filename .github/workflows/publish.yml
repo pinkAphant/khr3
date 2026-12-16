@@ -52,6 +52,8 @@ jobs:
       - run: npm run build
       - name: Check all four installed archives
         run: npm test -- "$RUNNER_TEMP/tested"
+      - run: npx playwright install --with-deps chromium
+      - run: npm run test:browser
       - name: Publish missing versions from the tested archives
         shell: bash
         run: |

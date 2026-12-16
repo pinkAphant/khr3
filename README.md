@@ -79,6 +79,6 @@ npm test
 
 The release check first installs Core with Three.js alone. It then installs all four archives and the React peers, compiles and loads the guide examples, mounts a Rapier assembly, and checks collision filtering, structural support, road crossings and terrain raycasts. Strict TypeScript consumers need no path mappings or skipped library checks. The React entry supplies the missing React Three Rapier 2.2 math aliases through Rapier's public types.
 
-After building, run `npm run test:browser` and open [the local WebGL test](http://127.0.0.1:5197/scripts/preload.html). It checks renderer detection and reads back a generated KTX2 pixel through the preload path. This browser check runs separately from the package tests.
+After building, run `npx playwright install chromium` and `npm run test:browser`. Chromium checks ETC1S and UASTC compressed KTX2 fixtures through the production GLB loader, GPU upload/readback, preload and mounted hook. Both CI and publishing require this check. To inspect it interactively, run `npm run serve:test` and open [the local WebGL test](http://127.0.0.1:5197/scripts/preload.html).
 
 A matching `vX.Y.Z` tag starts [publish.yml](https://github.com/pinkAphant/khr3/blob/main/.github/workflows/publish.yml). Each npm package must authorize that workflow in `pinkAphant/khr3` for direct publishing. Reruns skip versions already on npm.

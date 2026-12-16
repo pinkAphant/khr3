@@ -43,7 +43,8 @@
     "prepack": "npm run build >&2",
     "pack:dry": "npm pack --dry-run",
     "test": "node scripts/check-packages.mjs",
-    "test:browser": "vite --host 127.0.0.1 --strictPort --port 5197"
+    "test:browser": "playwright test",
+    "serve:test": "vite --host 127.0.0.1 --strictPort --port 5197"
   },
   "peerDependencies": {
     "@dimforge/rapier3d-compat": "^0.19.2",

@@ -21,4 +21,6 @@ jobs:
       - run: npm run typecheck
       - run: npm run build
       - run: npm test
+      - run: npx playwright install --with-deps chromium
+      - run: npm run test:browser
       - run: npm pack --dry-run --ignore-scripts --workspaces --include-workspace-root
