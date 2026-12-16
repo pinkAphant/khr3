@@ -1,0 +1,94 @@
+name: Publish to npm
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: Exact version shared by all four packages
+        required: true
+        type: string
+  push:
+    tags: ["v*"]
+
+permissions:
+  id-token: write
+  contents: read
+
+concurrency:
+  group: khr3-npm-publish
+  cancel-in-progress: false
+
+jobs:
+  publish:
+    if: github.event_name == 'push' || github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          registry-url: "https://registry.npmjs.org"
+          cache: npm
+      - name: Check all package names and versions
+        env:
+          VERSION: ${{ inputs.version }}
+        run: |
+          node <<'NODE'
+          const { version } = require('./package.json')
+          const matches = process.env.GITHUB_EVENT_NAME === 'push'
+            ? process.env.GITHUB_REF_NAME === 'v' + version
+            : process.env.VERSION === version
+          if (!matches) throw Error('Release version mismatch')
+          for (const name of ['core', 'c12', 'roads', 'world']) {
+            const pkg = require(name === 'core' ? './package.json' : './' + name + '/package.json')
+            if (pkg.name !== '@khr3/' + name || pkg.version !== version)
+              throw Error('Manifest mismatch for ' + name)
+          }
+          NODE
+      - run: npm install -g npm@latest
+      - run: npm ci
+      - run: npm run typecheck
+      - run: npm run build
+      - name: Prepare original elevator assets for Chromium
+        if: vars.KHR3_ASSETS_URL != ''
+        env:
+          ASSETS_URL: ${{ vars.KHR3_ASSETS_URL }}
+        working-directory: ${{ runner.temp }}
+        run: |
+          curl --fail --proto '=https' --output c12_elevator_3x3.glb "${ASSETS_URL%/}/c12_elevator_3x3.glb"
+          curl --fail --proto '=https' --output c12_elevator_6x6.glb "${ASSETS_URL%/}/c12_elevator_6x6.glb"
+          sha256sum --check <<'HASHES'
+          2b8cde973475b9ef7a07a95282e92ab349cac0300bb01e3c2d3c82bb7885a495  c12_elevator_3x3.glb
+          4015c9f22a327fd41ded8d00ea4f0ad37783dd6af182ffecfcdb0e04b9b704c5  c12_elevator_6x6.glb
+          HASHES
+      - if: vars.KHR3_ASSETS_URL != ''
+        run: npm exec -- playwright install --with-deps chromium
+      - if: vars.KHR3_ASSETS_URL == ''
+        run: echo "::warning::KHR3_ASSETS_URL is unset. Original GLB and Chromium tests skipped."
+      - name: Test installed archives
+        env:
+          KHR3_ASSETS: ${{ runner.temp }}
+          KHR3_BROWSER_TEST: ${{ vars.KHR3_ASSETS_URL != '' && '1' || '0' }}
+          KHR3_RELEASE_DIR: ${{ runner.temp }}/tested
+        run: npm test
+      - name: Publish missing versions from the tested archives
+        shell: bash
+        run: |
+          version=$(node -p "require('./package.json').version")
+          failed=0
+          for name in core c12 roads world; do
+            pkg="@khr3/$name"
+            archive="$RUNNER_TEMP/tested/khr3-$name-$version.tgz"
+            test -s "$archive"
+            versions=$(npm view "$pkg" versions --json --prefer-online)
+            exists=$(node -p 'const v = JSON.parse(process.argv[1]); [v].flat().includes(process.argv[2])' "$versions" "$version")
+            if [[ "$exists" == true ]]; then
+              echo "$pkg@$version is already published. Skipping."
+              continue
+            fi
+            if ! npm publish "$archive" --access public --ignore-scripts; then
+              echo "::error::Failed to publish $pkg@$version. Check npm trusted publishing for publish.yml."
+              failed=1
+            fi
+          done
+          exit "$failed"
