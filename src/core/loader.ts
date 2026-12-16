@@ -41,37 +41,6 @@ export function getSharedDracoLoader(decoderPath = DEFAULT_DRACO_DECODER_PATH): 
     return draco;
 }
 
-function autoProbeWebGlKtx2Support(ktx2: KTX2Loader): void {
-    const internal = ktx2 as unknown as { workerConfig: Record<string, boolean> | null };
-    if (internal.workerConfig !== null || typeof document === "undefined")
-        return;
-    try {
-        const canvas = document.createElement("canvas");
-        canvas.width = 1;
-        canvas.height = 1;
-        const gl = canvas.getContext("webgl2") || canvas.getContext("webgl");
-        if (!gl)
-            return;
-        const astc = gl.getExtension("WEBGL_compressed_texture_astc") as { getSupportedProfiles?: () => string[] } | null;
-        internal.workerConfig = {
-            astcSupported: Boolean(astc),
-            astcHDRSupported: Boolean(astc?.getSupportedProfiles?.().includes("hdr")),
-            etc1Supported: Boolean(gl.getExtension("WEBGL_compressed_texture_etc1")),
-            etc2Supported: Boolean(gl.getExtension("WEBGL_compressed_texture_etc")),
-            dxtSupported: Boolean(gl.getExtension("WEBGL_compressed_texture_s3tc")),
-            bptcSupported: Boolean(gl.getExtension("EXT_texture_compression_bptc")),
-            pvrtcSupported: Boolean(
-                gl.getExtension("WEBGL_compressed_texture_pvrtc") ||
-                gl.getExtension("WEBKIT_WEBGL_compressed_texture_pvrtc"),
-            ),
-        };
-        gl.getExtension("WEBGL_lose_context")?.loseContext();
-    }
-    catch {
-        // Defer support detection until `configureSharedKtx2Renderer(renderer)` is called.
-    }
-}
-
 export function getSharedKtx2Loader(transcoderPath = DEFAULT_KTX2_TRANSCODER_PATH, renderer?: THREE.WebGLRenderer): KTX2Loader {
     const normalized = transcoderPath.endsWith("/") ? transcoderPath : `${transcoderPath}/`;
     let ktx2 = ktx2LoadersByPath.get(normalized);
@@ -82,9 +51,6 @@ export function getSharedKtx2Loader(transcoderPath = DEFAULT_KTX2_TRANSCODER_PAT
     }
     if (renderer) {
         ktx2.detectSupport(renderer);
-    }
-    else {
-        autoProbeWebGlKtx2Support(ktx2);
     }
     return ktx2;
 }

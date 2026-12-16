@@ -43,6 +43,13 @@ function Model() {
 
 Applications compose the four packages. A snapped `Street` tile exposes four exact edge sockets. Pass `edgeSpan(start)` and `edgeSpan(end, true)` from `@khr3/c12` to `connectRoad` from `@khr3/roads`. See the [terminal example](https://github.com/pinkAphant/khr3/blob/main/c12/README.md).
 
+## Upgrading from 0.7
+
+- Move construction imports from `@khr3/core/building` to `@khr3/c12`. Settlement and frontage generation now belong to the host application.
+- Replace `@khr3/core/rapier` and internal mounting helpers with `KhrAssembly` from `@khr3/core/react`. Use its ref to access live bodies and joints.
+- Pass whole lattice steps and socket indices to C12. Fractional steps now throw instead of rounding toward zero.
+- Terrain heights follow Rapier's triangle split. Samples inside nonplanar cells can differ from the previous bilinear interpolation.
+
 ## Local build
 
 Use Node.js 22.12 or later and npm from the repository root.
@@ -55,9 +62,9 @@ npm test
 npm pack --dry-run --ignore-scripts --workspaces --include-workspace-root
 ```
 
-## Check the elevators and roads
+## Run the examples
 
-After building, run `npm run demo`. Open the printed URL for the 3×3 elevator, `?size=6x6` for its larger counterpart, or `/roads.html` for the six pavement cases. The default fixture directory is `../Kolmo/site/public/house`. Set `KHR3_ASSETS` to override it. The two input files are `c12_elevator_3x3.glb` and `c12_elevator_6x6.glb`.
+After building, run `npm run demo`. Open the printed URL to switch between the elevator, construction, road and terrain examples. Choose **Source** to see the code for the current example. Use `?size=6x6` for the larger elevator or `/roads.html` for the six pavement cases. The default fixture directory is `../Kolmo/site/public/house`. Set `KHR3_ASSETS` to override it. The two input files are `c12_elevator_3x3.glb` and `c12_elevator_6x6.glb`.
 
 `npm run test:browser` exercises the local build. `KHR3_BROWSER_TEST=1 npm test` also runs Chromium against the installed tarballs. Set `KHR3_CHROME` to a Chromium executable if needed. The default CI test command skips Chromium.
 

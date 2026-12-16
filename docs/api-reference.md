@@ -16,6 +16,8 @@ disposeKhrBundle(asset);
 
 `loadKhrGlb` accepts an ArrayBuffer or Uint8Array. The result contains the Three.js scene, bodies and triggers. Unrelated extensions and extras remain available through Three.js. To use an existing GLTFLoader, register `createKhrGltfPlugin()` and read the bundle from `gltf.userData[KHR_BUNDLE_USERDATA_KEY]`.
 
+For KTX2 textures, call `configureSharedKtx2Renderer(renderer)` before `loadKhrGlb` or `useKhrGlb.preload`. If you specify a custom transcoder path, pass it as the second argument and use the same path when loading. The React hook detects support with the canvas renderer when it mounts.
+
 Use metres and +Y up. Keep the assembly mount at unit scale. The loader scales collision geometry using the glTF node’s world scale. It uses native primitives for boxes, spheres, cylinders and capsules when possible. Tapers and nonuniformly scaled round shapes use a sampled convex hull. Bake sheared transforms before loading. Use `cloneKhrBundle` for independently mounted instances of a headless bundle.
 
 ## Mount in React Three Fiber

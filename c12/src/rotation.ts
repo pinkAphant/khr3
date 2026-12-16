@@ -88,7 +88,7 @@ export const SIN12: readonly Exact[] = Object.freeze([
 
 /** Wrap any integer onto 0..11. */
 export function wrapYaw(i: number): Yaw {
-    if (!Number.isInteger(i))
+    if (!Number.isSafeInteger(i))
         throw new RangeError(`yaw index must be an integer, got ${i}`);
     return ((i % YAW_STEPS) + YAW_STEPS) % YAW_STEPS;
 }

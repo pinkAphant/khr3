@@ -239,8 +239,7 @@ export function KhrCollider({
 }: KhrColliderProps): React.JSX.Element {
     const effPos = position ?? c.localPosition;
     const effQuat = quaternion ?? c.localQuaternion;
-    const effCollisionGroups = c.collisionGroups ?? collisionGroups;
-    const effSolverGroups = solverGroups ?? effCollisionGroups;
+    const effCollisionGroups = collisionGroups ?? c.collisionGroups;
     const { shape } = c;
     const infinite = shape.type === "plane" && shape.sizeX === 0 && shape.sizeZ === 0;
     const local = useRef<RapierCollider | null>(null);
@@ -258,8 +257,11 @@ export function KhrCollider({
         if (infinite || !collider || !collider.isValid()) return;
         if (requestedDensity === undefined && previous === undefined) return;
         const next = requestedDensity ?? 1;
-        if (collider.density() !== Math.fround(next)) collider.setDensity(next);
-        collider.parent()?.recomputeMassPropertiesFromColliders();
+        if (collider.density() !== Math.fround(next)) {
+            collider.setDensity(next);
+            // Rapier 0.19.2 leaves the parent mass stale after a density-only edit.
+            collider.parent()?.recomputeMassPropertiesFromColliders();
+        }
     }, [requestedDensity, infinite]);
 
     if (requestedDensity !== undefined && !(Number.isFinite(Math.fround(requestedDensity)) && requestedDensity >= 0))
@@ -275,7 +277,7 @@ export function KhrCollider({
         ...(c.frictionCombine === undefined ? {} : { frictionCombineRule: COMBINE_RULES[c.frictionCombine] }),
         ...(c.restitutionCombine === undefined ? {} : { restitutionCombineRule: COMBINE_RULES[c.restitutionCombine] }),
         ...(effCollisionGroups === undefined ? {} : { collisionGroups: effCollisionGroups }),
-        ...(effSolverGroups === undefined ? {} : { solverGroups: effSolverGroups }),
+        ...(solverGroups === undefined ? {} : { solverGroups }),
         ...(sensor
             ? {
                 sensor: true,
@@ -315,7 +317,7 @@ export function KhrCollider({
                     quaternion={effQuat}
                     density={requestedDensity}
                     collisionGroups={effCollisionGroups}
-                    solverGroups={effSolverGroups}
+                    solverGroups={solverGroups}
                     sensor={sensor}
                     onIntersectionEnter={onIntersectionEnter}
                     onIntersectionExit={onIntersectionExit}

@@ -102,6 +102,12 @@ test('joint links can connect sibling nodes in the GLB scene', async t => {
   const sim = await mount(t,h(KhrAssembly,{bundle,ref,fixedRoot:true}));
   sim.step(180);
   const car = ref.current.getBody('car');
+  const exported = await exportKhrGlb(bundle.scene, [
+    {nodeName:"frame", motion:{isKinematic:true}},
+    {nodeName:"car", motion:{}, joint:{kind:"fixed", connectedNodeName:"frame"}},
+  ]);
+  assert.deepEqual(validateKhrGlb(exported).issues, []);
+  assert.equal(ref.current.getBody("car"), car);
   const door = ref.current.getBody('door');
   assert.equal(ref.current.getJoint('door').body1().handle,car.handle);
   assert.ok(Math.abs(car.translation().y - 1) < 1e-3);
@@ -224,4 +230,13 @@ test('assembly forwards named sensor enter and exit events from the host world',
   await sim.update(null);
   assert.equal(sim.world.colliders.len(),0);
   disposeKhrBundle(bundle);
+});
+
+test('collision membership leaves the native solver mask independent', async t => {
+  const ref = createRef();
+  const sim = await mount(t, h(RigidBody, {colliders:false},
+    collider(box,{ref,collisionGroups:0x00010001})));
+  sim.step();
+  assert.equal(ref.current.collisionGroups(),0x00010001);
+  assert.equal(ref.current.solverGroups() >>> 0,0xffffffff);
 });

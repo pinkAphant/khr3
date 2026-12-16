@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { mkdirSync, copyFileSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, cpSync, copyFileSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -66,7 +66,7 @@ test('isolated npm consumers load every packaged entry and run integration tests
   `]);
   runSuite('glb.test.mjs');
   install(cwd, ...packed.filter(p => p.name !== '@khr3/core').map(p => './' + p.filename),
-    ...['@types/react','@types/three','@types/node','react','react-dom','@react-three/fiber','@react-three/rapier',
+    ...['@types/react','@types/react-dom','@types/three','@types/node','react','react-dom','@react-three/fiber','@react-three/rapier',
       '@dimforge/rapier3d-compat','@react-three/test-renderer'].map(version));
   run(process.execPath, ['--input-type=module','-e', `
     import assert from 'node:assert/strict';
@@ -94,6 +94,9 @@ test('isolated npm consumers load every packaged entry and run integration tests
     }
   }
   assert.ok(examples.length >= 9);
+  cpSync('examples',join(cwd,'examples'),{recursive:true, filter: path => !path.endsWith('tsconfig.json')});
+  for (const name of ['Construction','Elevator','Roads','Terrain','Playground'])
+    examples.push('examples/'+name+'.tsx');
   copyFileSync('test/consumer/public.mts', join(cwd, 'public.mts'));
   run(process.execPath, [fileURLToPath(import.meta.resolve('typescript/bin/tsc')),
     '--strict', '--module', 'NodeNext', '--target', 'ES2022', 'public.mts']);
@@ -103,7 +106,7 @@ test('isolated npm consumers load every packaged entry and run integration tests
   copyFileSync('test/consumer/react.mts', join(cwd,'react.mts'));
   run(process.execPath, [fileURLToPath(import.meta.resolve('typescript/bin/tsc')),
     '--strict', '--module', 'ESNext', '--moduleResolution', 'Bundler',
-    '--target', 'ES2022', '--skipLibCheck', '--jsx', 'react-jsx', 'react.mts', ...examples]);
+    '--target', 'ES2022', '--skipLibCheck', '--jsx', 'react-jsx', resolve('node_modules/vite/client.d.ts'), 'react.mts', ...examples]);
   for (const file of examples.filter(f=>f.endsWith('.ts'))) {
     const js=file.replace(/\.ts$/,'.js');
     if (!readFileSync(join(cwd,js),'utf8').includes('fetch(')) run(process.execPath,[js]);

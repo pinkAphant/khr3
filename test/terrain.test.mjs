@@ -66,3 +66,17 @@ test('nonplanar cells use Rapier diagonal, exact clipping and column order',asyn
     }
   } finally { w.free(); }
 });
+
+test('Rapier samples require whole grid dimensions even when the buffer length matches', () => {
+  for (const [columns, rows] of [[1.5, 4], [4, 1.5], [1, 6], [6, 1], [2, 0]]) {
+    const map = {...grid, columns, rows, heights:new Float32Array(columns * rows)};
+    assert.throws(() => sampleRapierHeightfield(map), RangeError);
+  }
+});
+
+test('nonfinite edits cannot reach Rapier', () => {
+  const m = flat();
+  m.heights[3] = NaN;
+  assert.throws(() => sampleRapierHeightfield(m), RangeError);
+  assert.throws(() => terrainMesh(m), RangeError);
+});

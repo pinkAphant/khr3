@@ -1,3 +1,4 @@
+import { advance } from '/examples/Elevator.tsx';
 import React, { StrictMode, Suspense, createRef, useEffect, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
@@ -27,18 +28,8 @@ function Elevator({ index }) {
     const m = motion.current;
     const distance = m.target - m.position;
     if (!distance && !m.velocity) return;
-    const dt = world.timestep;
-    const acceleration = 2;
-    const desired = Math.sign(distance) * Math.min(2, Math.sqrt(2 * acceleration * Math.abs(distance)));
-    const dv = acceleration * dt;
-    m.velocity += Math.max(-dv, Math.min(dv, desired - m.velocity));
-    if (Math.abs(distance) <= dv * dt && Math.abs(m.velocity) <= 2 * dv) {
-      m.position = m.target;
-      m.velocity = 0;
-    } else {
-      m.position += m.velocity * dt;
-    }
-    motor('elevator_lift', m.position, index);
+    advance(m, m.target, world.timestep);
+    motor("elevator_lift", m.position, index);
   });
   useEffect(() => { bundles[index] = bundle; return () => { delete bundles[index]; }; }, [bundle, index]);
   return <KhrAssembly ref={handles[index]} bundle={bundle}

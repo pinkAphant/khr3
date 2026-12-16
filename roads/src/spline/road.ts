@@ -155,15 +155,16 @@ export function growRoad(seed: number, o: GrowRoadOptions): Road {
   const pts: V3[] = [o.start ?? [0, 0, 0]];
   let heading = o.heading ?? 0;
   let turnRate = 0;
-  const count = Math.max(2, Math.ceil(o.length / o.controlSpacing));
+  const count = Math.ceil(o.length / o.controlSpacing);
+  const spacing = o.length / count;
   for (let i = 1; i <= count; i++) {
     turnRate = 0.6 * turnRate + 0.4 * (rng() * 2 - 1) * o.maxTurn; // smooth, sweeping bends
     heading += clamp(turnRate, -o.maxTurn, o.maxTurn);
     const [px, py, pz] = pts[i - 1];
-    const x = px + Math.sin(heading) * o.controlSpacing;
-    const z = pz + Math.cos(heading) * o.controlSpacing;
+    const x = px + Math.sin(heading) * spacing;
+    const z = pz + Math.cos(heading) * spacing;
     const want = o.hilliness * fbm2(landSeed, x, z, { wavelength: 400, octaves: 3, gain: 0.5, lacunarity: 2 });
-    const maxDy = o.maxGrade * o.controlSpacing;
+    const maxDy = o.maxGrade * spacing;
     pts.push([x, py + clamp(want - py, -maxDy, maxDy), z]);
   }
   const road = roadFromPoints(pts, o.halfWidth);

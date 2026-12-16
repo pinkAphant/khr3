@@ -547,7 +547,8 @@ export async function exportKhrGlb(
     specs: readonly KhrExportNodeSpec[],
     sceneExtras?: Record<string, unknown>,
 ): Promise<ArrayBuffer> {
-    const rawBuf = await exportSceneToRawGlb(root);
+    const exportRoot = snapshotSceneWithMountedSubtrees(root);
+    const rawBuf = await exportSceneToRawGlb(exportRoot);
 
     return patchGlbJsonChunk(rawBuf, (gltf) => {
         const nodes = gltf.nodes ?? [];
@@ -670,7 +671,7 @@ export async function exportKhrGlb(
                 hasPhysics = true;
                 const connIdx = requireNodeIdx(spec.joint.connectedNodeName);
                 const jIdx = internJson(joints, jointMap, encodeJoint(spec.joint, spec.nodeName));
-                const [a, b] = attachmentFrames(root, spec.nodeName, spec.joint);
+                const [a, b] = attachmentFrames(exportRoot, spec.nodeName, spec.joint);
                 const connectedNode = nodes.push(b) - 1;
                 const joint = { joint: jIdx, connectedNode, enableCollision: spec.joint.enableCollision ?? false };
                 const first = nodes.push({ ...a, extensions: { KHR_physics_rigid_bodies: { joint } } }) - 1;

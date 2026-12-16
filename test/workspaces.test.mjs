@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { latticePose, poseEq, poseFromJSON, poseToJSON,
   createPlacementIndex, placePiece, previewPlacement, worldSockets, edgeSpan,
   vEq, vToFloat, yawForward, vAdd, vScale, fromInt, removePiece } from '@khr3/c12';
-import { connectRoad } from '@khr3/roads';
+import { connectRoad, growRoad } from '@khr3/roads';
 import { makeTerrain, height, sampleRapierHeightfield } from '@khr3/world';
 
 test('C12 exact poses survive JSON serialization', () => {
@@ -55,5 +55,12 @@ test('Street pads snap exactly and meet spline terminals at all twelve yaws', ()
       road.at(s).tangent.forEach((v,i)=>assert.ok(Math.abs(v-forward[i])<1e-10));
     assert.deepEqual(removePiece(index,'a').unsupported,[]);
     assert.equal(index.pieces[0].id,'b');
+  }
+});
+
+test('straight growth respects short and fractional final control spans', () => {
+  for (const length of [5, 41.25, 80]) {
+    const road = growRoad(1,{ length, controlSpacing:40, halfWidth:2, maxTurn:0, maxGrade:0, hilliness:0 });
+    assert.ok(Math.abs(road.length-length)<1e-8);
   }
 });

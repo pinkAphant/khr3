@@ -624,6 +624,14 @@ export function validateKhrGlb(source: ArrayBuffer | Uint8Array): KhrGlbValidati
         }
     }
 
+    buffers.forEach((buffer, i) => {
+        if (!isObj(buffer) || !isPosNum(buffer.byteLength) || !Number.isSafeInteger(buffer.byteLength))
+            issues.push(`gltf.buffers[${i}] needs a positive integer byteLength`);
+        if (isObj(buffer) && (i > 0 || buffer.uri !== undefined) &&
+            (typeof buffer.uri !== "string" || !buffer.uri.trim()))
+            issues.push(`gltf.buffers[${i}] needs a URI`);
+    });
+
     const bufferViews = Array.isArray(gltf.bufferViews) ? gltf.bufferViews : [];
     if (gltf.bufferViews !== undefined && !Array.isArray(gltf.bufferViews)) {
         issues.push("gltf.bufferViews must be an array");
@@ -638,7 +646,7 @@ export function validateKhrGlb(source: ArrayBuffer | Uint8Array): KhrGlbValidati
                 issues.push(`gltf.bufferViews[${idx}] references out-of-bounds buffer ${String(bv.buffer)}`);
                 return;
             }
-            const bOffset = bv.byteOffset ?? 0;
+            const bOffset = bv.byteOffset === undefined ? 0 : bv.byteOffset;
             const bLen = bv.byteLength;
             if (!isNonNegNum(bOffset) || !Number.isSafeInteger(bOffset) || !isPosNum(bLen) || !Number.isSafeInteger(bLen)) {
                 issues.push(`gltf.bufferViews[${idx}] has invalid byteOffset/byteLength`);
@@ -647,7 +655,7 @@ export function validateKhrGlb(source: ArrayBuffer | Uint8Array): KhrGlbValidati
             const length = buffers[bv.buffer]?.byteLength;
             if (typeof length === "number" && bOffset + bLen > length)
                 issues.push(`gltf.bufferViews[${idx}] exceeds declared buffer length`);
-            if (bv.buffer === 0 && binChunkLength !== undefined && bOffset + bLen > binChunkLength) {
+            if (bv.buffer === 0 && buffers[0]?.uri === undefined && binChunkLength !== undefined && bOffset + bLen > binChunkLength) {
                 issues.push(`gltf.bufferViews[${idx}] exceeds BIN chunk length`);
             }
         });

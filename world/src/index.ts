@@ -15,9 +15,13 @@ export interface Heightfield extends Grid {
     heights: Float32Array;
 }
 
+function validDimensions(columns: number, rows: number): boolean {
+    return [columns, rows].every(n => Number.isSafeInteger(n) && n >= 2);
+}
+
 export function makeTerrain(seed: number, options: Grid & { amplitude?: number; wavelength?: number }): Heightfield {
     const { columns, rows, originX, originZ, spacing, amplitude = 10, wavelength = 64 } = options;
-    if (![columns, rows].every(n => Number.isSafeInteger(n) && n >= 2)
+    if (!validDimensions(columns, rows)
         || ![seed, originX, originZ, spacing, amplitude, wavelength].every(Number.isFinite)
         || spacing <= 0 || wavelength <= 0) throw new RangeError("Invalid terrain parameters");
     const generator = perlin2d.create(seed);
@@ -29,6 +33,7 @@ export function makeTerrain(seed: number, options: Grid & { amplitude?: number; 
             heights[j * columns + i] = amplitude * fbm(f => perlin2d.sample(generator, x * f, z * f), 4, 2, 0.5);
         }
     }
+    if (!heights.every(Number.isFinite)) throw new RangeError("Terrain exceeds Float32 range");
     return { columns, rows, originX, originZ, spacing, heights };
 }
 
@@ -38,6 +43,8 @@ export function height(map: Heightfield, x: number, z: number): number {
 }
 
 export function sampleRapierHeightfield({ heights, columns, rows }: Heightfield): Float32Array {
+    if (!validDimensions(columns, rows) || heights.length !== columns * rows || !heights.every(Number.isFinite))
+        throw new RangeError("Invalid terrain elevations");
     const result = new Float32Array(columns * rows);
     for (let j = 0; j < rows; j++)
         for (let i = 0; i < columns; i++) result[i * rows + j] = heights[j * columns + i];

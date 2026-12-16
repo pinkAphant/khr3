@@ -133,6 +133,7 @@ export function socketFor(kind: PieceKind): SocketKind {
 
 /** The pose that puts a piece on a socket. */
 export function snapPose(kind: PieceKind, target: Socket, own = 0): PiecePose {
+    if (!Number.isSafeInteger(own)) throw new RangeError("Expected an integer socket index");
     if (kind === "FoundationSquare" || kind === "FoundationTriangle" || kind === "Street") {
         const edges = localSockets(kind).filter((s) => s.kind === "edge");
         const mine = edges[((own % edges.length) + edges.length) % edges.length];
@@ -163,5 +164,5 @@ export const poseToFloat = (p: PiecePose): {
 
 /** A pose on the ground lattice: x and z in 0.25 m steps, yaw in twelfths of a turn. */
 export function latticePose(xSteps: number, zSteps: number, yaw: Yaw = 0, ySteps = 0): PiecePose {
-    return { pos: vec(steps(Math.trunc(xSteps)), steps(Math.trunc(ySteps)), steps(Math.trunc(zSteps))), yaw: wrapYaw(yaw) };
+    return { pos: vec(steps(xSteps), steps(ySteps), steps(zSteps)), yaw: wrapYaw(yaw) };
 }

@@ -7,13 +7,19 @@ import assert from 'node:assert/strict';
 const assets = resolve(process.env.KHR3_ASSETS ?? '../Kolmo/site/public/house');
 const root = resolve(process.argv[2] || fileURLToPath(new URL('.', import.meta.url)));
 const server = await createServer({
-  root, configFile:false, publicDir:false, server:{host:'127.0.0.1',port:5184},
-  resolve:process.argv[2] ? {} : { alias: { './road-cases.mjs':resolve('test/road-cases.mjs'), '@khr3/core/react':resolve('dist/react.js') } },
+  root, configFile:false, publicDir:false, server:{host:'127.0.0.1',port:process.env.KHR3_SERVE ? 5184 : 0},
+  resolve:process.argv[2] ? {} : { alias: { '/examples':resolve('examples'), './road-cases.mjs':resolve('test/road-cases.mjs'), '@khr3/core/react':resolve('dist/react.js') } },
   plugins:[{ name:'fixtures', configureServer(s) {
     s.middlewares.use((req, res, next) => {
       if (!/^\/c12_elevator_(3x3|6x6)\.glb$/.test(req.url)) return next();
+      const file = resolve(assets, req.url.slice(1));
+      if (!existsSync(file)) {
+        console.error('Missing GLB fixture:', file);
+        res.statusCode = 404;
+        return res.end('Missing GLB fixture. Check KHR3_ASSETS.');
+      }
       res.setHeader('Content-Type','model/gltf-binary');
-      res.end(readFileSync(resolve(assets, req.url.slice(1))));
+      res.end(readFileSync(file));
     });
   }}],
 });
@@ -41,6 +47,36 @@ try {
   }
   assert.deepEqual(roadErrors,[]);
   await roads.close();
+  const playground = await browser.newPage({viewport:{width:1080,height:740}});
+  const issues = [];
+  playground.on('pageerror', error => { console.error(error); issues.push(error.message); });
+  playground.on('console', msg => {
+    if (msg.type() === 'error') { console.error(msg.text()); issues.push(msg.text()); }
+    if (msg.type() === 'warning') console.warn(msg.text());
+  });
+  await playground.goto(url);
+  const click = name => playground.getByRole('button',{name,exact:true}).click();
+  for (const [name, component] of Object.entries({core:'Elevator',c12:'Construction',roads:'Roads',world:'Terrain'})) {
+    await click(name);
+    await click('Source');
+    assert.match(await playground.locator('code').innerText(),new RegExp('function '+component));
+    await click('Source');
+    if (name === 'core') {
+      await click('3 m');
+      await playground.waitForFunction(()=>parseFloat(document.querySelector('output').value)>2.5);
+      await click('Doors');
+      await playground.getByRole('combobox').selectOption('6x6');
+      await playground.waitForFunction(()=>parseFloat(document.querySelector('output').value)>2.5);
+    }
+    if (name === 'roads') await click('Crossing');
+    if (name === 'world' || name === 'roads') await click('Wireframe');
+    if (name !== 'core') await playground.getByRole('slider').first().press('ArrowLeft');
+    await click('Reset view');
+    if (process.env.KHR3_SHOTS)
+      await playground.screenshot({path:resolve(process.env.KHR3_SHOTS,name+'.png')});
+  }
+  assert.deepEqual(issues,[]);
+  await playground.close();
   for (const size of ['3x3','6x6']) {
     const page = await browser.newPage({ viewport:{width:1000,height:720} });
     page.on('pageerror', e=>console.error(e));

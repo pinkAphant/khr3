@@ -1,5 +1,5 @@
 import type RAPIER from "@dimforge/rapier3d-compat";
-import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef } from "react";
+import React, { useCallback, useEffect, useImperativeHandle, useMemo, useRef } from "react";
 import * as THREE from "three";
 import { type ThreeElements } from "@react-three/fiber";
 import {
@@ -26,7 +26,6 @@ import {
     isLiveRapierBody,
 } from "../core/inertia.js";
 import type { KhrAssetBundle } from "../core/types.js";
-import { assignRef } from "./context.js";
 import { KhrCollider } from "./KhrCollider.js";
 import { BundleSceneHost, MountSubtreeSlot } from "./SceneSlots.js";
 
@@ -106,7 +105,6 @@ function ArticulatedPartBody({
     rootPos,
     rootQuat,
     parentBody,
-    resolveParentBody,
     userData,
     partRigidBodyProps,
     origin,
@@ -118,7 +116,6 @@ function ArticulatedPartBody({
     rootPos: readonly [number, number, number];
     rootQuat: readonly [number, number, number, number];
     parentBody: RapierRigidBody | null;
-    resolveParentBody?: () => RapierRigidBody | null;
     userData?: RigidBodyProps["userData"];
     partRigidBodyProps?: PartRigidBodyInheritedProps;
     origin?: SubtreeOrigin;
@@ -146,13 +143,12 @@ function ArticulatedPartBody({
     useEffect(() => () => onBody(part.spec.nodeName, null), [part.spec.nodeName, onBody]);
 
     useEffect(() => {
-        const effParent = parentBody ?? resolveParentBody?.() ?? null;
-        if (!effParent || !childBody || !isLiveRapierBody(world, effParent) || !isLiveRapierBody(world, childBody))
+        if (!parentBody || !childBody || !isLiveRapierBody(world, parentBody) || !isLiveRapierBody(world, childBody))
             return;
         const imp = createRapierImpulseJoint(
             rapier,
             world,
-            effParent,
+            parentBody,
             childBody,
             part,
         );
@@ -161,7 +157,7 @@ function ArticulatedPartBody({
             onJointReady(part.spec.nodeName, null);
             if (world.getImpulseJoint(imp.handle) === imp) world.removeImpulseJoint(imp, true);
         };
-    }, [rapier, world, part, parentBody, resolveParentBody, childBody, onJointReady]);
+    }, [rapier, world, part, parentBody, childBody, onJointReady]);
 
     const rotation = new THREE.Quaternion(...worldPose.quat).multiply(new THREE.Quaternion(...part.nodeToBody));
     return (
@@ -375,17 +371,7 @@ export function KhrAssembly({
         getJoint: (nodeName: string) => jointsRef.current.get(nodeName) ?? null,
     }), []);
 
-    useLayoutEffect(() => {
-        if (!ref)
-            return;
-        const cleanup = assignRef(ref, handle);
-        return () => {
-            if (cleanup)
-                cleanup();
-            else
-                assignRef(ref, null);
-        };
-    }, [ref, handle]);
+    useImperativeHandle(ref, () => handle, [handle]);
 
     if (plans.length === 1) {
         const plan = plans[0];

@@ -55,3 +55,9 @@ test('individual footprints place and batch each piece once', () => {
   assert.equal(batches.reduce((n,b)=>n+b.count,0),pieces.length);
   for (const batch of batches) assert.equal(batch.matrices.length,16*batch.count);
 });
+
+test('exact coordinates and socket choices cannot silently round', () => {
+  assert.throws(() => latticePose(1.5,0), RangeError);
+  assert.throws(() => latticePose(0,0,2**53), RangeError);
+  assert.throws(() => snapPose('Street',localSockets('Street')[0],0.5), RangeError);
+});

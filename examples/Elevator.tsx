@@ -1,10 +1,12 @@
-// Command the native prismatic motors from a fixed physics step.
-import { useRef } from 'react'
-import { useBeforePhysicsStep } from '@react-three/rapier'
+// One command per frame with Physics timeStep="vary".
+import { useRef, type RefObject } from 'react'
+import { useFrame } from '@react-three/fiber'
 import { KhrAssembly, useKhrGlb, type KhrAssemblyHandle } from '@khr3/core/react'
 import type { PrismaticImpulseJoint } from '@dimforge/rapier3d-compat'
 
-export function Elevator({ url, target, open }: { url: string; target: number; open: boolean }) {
+export function Elevator({ url, target, open, height }: {
+  url: string; target: number; open: boolean; height: RefObject<HTMLOutputElement | null>
+}) {
   const bundle = useKhrGlb(url)
   const assembly = useRef<KhrAssemblyHandle>(null)
   const motion = useRef({ position: 0, velocity: 0, open: false })
@@ -17,8 +19,13 @@ export function Elevator({ url, target, open }: { url: string; target: number; o
     joint.configureMotorPosition(goal, drive.stiffness ?? 0, drive.damping ?? 0)
   }
 
-  useBeforePhysicsStep(world => {
+  useFrame((_, delta) => {
     const car = motion.current
+    const body = assembly.current?.getBody('elevator_lift')
+    if (body && height.current) {
+      const reading = body.translation().y.toFixed(2) + ' m'
+      if (height.current.value !== reading) height.current.value = reading
+    }
     if (!assembly.current?.getJoint('elevator_lift')) return
     if (open !== car.open) {
       for (const { nodeName, joint } of bundle.bodies) {
@@ -30,7 +37,7 @@ export function Elevator({ url, target, open }: { url: string; target: number; o
     }
     // Ramp only the motor target. Rapier moves the car and its passenger.
     if (target === car.position && !car.velocity) return
-    advance(car, target, world.timestep)
+    advance(car, target, delta)
     move('elevator_lift', car.position)
   })
 

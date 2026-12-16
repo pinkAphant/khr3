@@ -23,7 +23,7 @@ test('implicit geometry accepts a redundant boolean hull flag but rejects mixed 
 });
 
 test('buffer views respect declared lengths and integer byte ranges',()=>{
-  for(const [byteOffset,byteLength] of [[1,4],[0,0],[0.5,1],[0,1.5]]) {
+  for(const [byteOffset,byteLength] of [[1,4],[0,0],[0.5,1],[0,1.5],[null,1]]) {
     const bytes=packJsonToGlb({asset:{version:'2.0'},buffers:[{uri:'mesh.bin',byteLength:4}],
       bufferViews:[{buffer:0,byteOffset,byteLength}]});
     assert.equal(validateKhrGlb(bytes).valid,false);
@@ -106,4 +106,12 @@ test('schema and loader preserve systems, coupled limits and all drives independ
   assert.deepEqual(other.joints[0].axis,[1,0,0]);
   assert.equal(other.joints[0].drives[0].maxForce,4);
   disposeKhrBundle(other);
+});
+
+test('buffer declarations must provide a usable length and external URI', () => {
+  for (const buffer of [null, {}, {byteLength:0,uri:'b.bin'}, {byteLength:1.5,uri:'b.bin'},
+    {byteLength:2}, {byteLength:2,uri:7}, {byteLength:2,uri:''}, {byteLength:2,uri:'   '}]) {
+    const glb = packJsonToGlb({asset:{version:'2.0'},buffers:[{uri:'first.bin',byteLength:4},buffer]});
+    assert.equal(validateKhrGlb(glb).valid,false);
+  }
 });
