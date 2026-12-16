@@ -77,7 +77,7 @@ npm run build
 npm test
 ```
 
-The release check first installs Core with Three.js alone. It then installs all four archives and the React peers, compiles and loads the guide examples, mounts a Rapier assembly, and checks collision filtering, structural support, road crossings and terrain raycasts. The strict TypeScript check maps one private math declaration imported by React Three Rapier 2.2 to its file in Rapier 0.19.
+The release check first installs Core with Three.js alone. It then installs all four archives and the React peers, compiles and loads the guide examples, mounts a Rapier assembly, and checks collision filtering, structural support, road crossings and terrain raycasts. Strict TypeScript consumers need no path mappings or skipped library checks. The React entry supplies the missing React Three Rapier 2.2 math aliases through Rapier's public types.
 
 After building, run `npm run test:browser` and open [the local WebGL test](http://127.0.0.1:5197/scripts/preload.html). It checks renderer detection and reads back a generated KTX2 pixel through the preload path. This browser check runs separately from the package tests.
 

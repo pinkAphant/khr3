@@ -44,12 +44,9 @@ try {
     }
   }
   copyFileSync('scripts/consumer.mts', join(cwd, 'consumer.mts'));
-  // react-three/rapier 2.2 imports this declaration via a non-exported
-  // subpath. Resolve just that file and check all declarations strictly.
   writeFileSync(join(cwd, 'tsconfig.json'), JSON.stringify({
     compilerOptions: {
       strict: true, module: 'ESNext', moduleResolution: 'Bundler', target: 'ES2022', jsx: 'react-jsx',
-      paths: { '@dimforge/rapier3d-compat/math': ['./node_modules/@dimforge/rapier3d-compat/math.d.ts'] },
     },
     files: ['consumer.mts', ...examples],
   }));

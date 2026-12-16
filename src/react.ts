@@ -1,3 +1,4 @@
+import "./react/rapier-compat.js";
 export { KhrCollider, type KhrColliderProps } from "./react/KhrCollider.js";
 export {
     KhrAssembly,

@@ -29,7 +29,7 @@
     "dist/*.d.ts",
     "dist/chunks",
     "dist/core/{types,glb,exporter,loader,clone,inertia}.d.ts",
-    "dist/react/{KhrAssembly,KhrCollider,useKhrGlb}.d.ts",
+    "dist/react/{KhrAssembly,KhrCollider,useKhrGlb,rapier-compat}.d.ts",
     "docs",
     "LICENSE",
     "README.md"
@@ -72,6 +72,7 @@
   },
   "devDependencies": {
     "@dimforge/rapier3d-compat": "0.19.2",
+    "@playwright/test": "^1.66.0",
     "@react-three/fiber": "9.6.1",
     "@react-three/rapier": "2.2.0",
     "@react-three/test-renderer": "9.1.1",
