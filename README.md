@@ -36,7 +36,7 @@ function Model() {
 
 | Package | Use |
 | --- | --- |
-| [@khr3/core](docs/api-reference.md) | KHR physics extensions, GLB I/O, React and Rapier adapters |
+| `@khr3/core` | KHR physics extensions, GLB I/O, React and Rapier adapters |
 | [@khr3/roads](https://github.com/pinkAphant/khr3/blob/main/roads/README.md) | Road splines, T and four-way junctions, banking and clearance |
 | [@khr3/world](https://github.com/pinkAphant/khr3/blob/main/world/README.md) | Editable terrain meshes, normals, footprint tests and Rapier heightfields |
 | [@khr3/c12](https://github.com/pinkAphant/khr3/blob/main/c12/docs/api-reference.md) | Exact lattice transforms, Street pads, sockets and construction |
@@ -62,29 +62,16 @@ npm test
 npm pack --dry-run --ignore-scripts --workspaces --include-workspace-root
 ```
 
-## Run the examples
-
-After building, run `npm run demo`. Open the printed URL to switch between the elevator, construction, road and terrain examples. Choose **Source** to see the code for the current example. Use `?size=6x6` for the larger elevator or `/roads.html` for the six pavement cases. The default fixture directory is `../Kolmo/site/public/house`. Set `KHR3_ASSETS` to override it. The two input files are `c12_elevator_3x3.glb` and `c12_elevator_6x6.glb`.
-
-`npm run test:browser` exercises the local build. `KHR3_BROWSER_TEST=1 npm test` also runs Chromium against the installed tarballs. Set `KHR3_CHROME` to a Chromium executable if needed. The default CI test command skips Chromium.
-
-Both GLBs declare 0–6 m limits, a force drive targeting zero, and eight doors with 0.6 m or 1.2 m travel. The original-file physics tests displace each car in zero gravity and check that its authored drive returns it to zero without any demo commands.
-
-The playground supplies destinations. It ramps the target at 2 m/s² up to 2 m/s and requests 44 additional Rapier solver iterations on connected lift parts. The world keeps its default settings. The browser bench checks contact with a 0.0128 kg cube at every 60 Hz step and requires stops within 2 cm. This tolerance is specific to the fixed-step bench. The playground uses variable steps.
-
-### Tested runtime
-
-The playground uses React and React DOM 19.2.7, Fiber 9.6.1, Drei 10.7.7, Three 0.184.0, React Three Rapier 2.2.0 and Rapier compat 0.19.2. The demo uses the host physics world. The cube contact test does not exercise an ecctrl character.
-
-Two diagnostics remain visible with these versions. Fiber constructs the deprecated Three Clock. Rapier compat's zero-argument initializer passes a positional buffer to its generated WASM initializer. Changing the application's call to `init({})` cannot change that internal call.
+`npm test` packs all four builds, installs the archives in a temporary project,
+and compiles and runs a TypeScript consumer against the public entry points.
+It checks package contents and basic API behavior. It does not run a browser,
+simulate physics, or load external fixtures.
 
 ## Publishing
 
 All four packages use [publish.yml](.github/workflows/publish.yml). Configure
 npm Trusted Publishing separately for each package to allow direct publishing
 from this workflow in `pinkAphant/khr3`.
-
-Set the repository variable `KHR3_ASSETS_URL` to an HTTPS directory containing both original GLBs to enable release browser checks. The workflow verifies both SHA-256 digests before testing. An unset variable produces an explicit skip warning. The default push and PR jobs remain fixture-independent.
 
 Push a matching version tag or run the workflow on main with the exact
 manifest version. It checks all four manifests, builds once, and publishes

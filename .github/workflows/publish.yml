@@ -49,28 +49,8 @@ jobs:
       - run: npm ci
       - run: npm run typecheck
       - run: npm run build
-      - name: Prepare original elevator assets for Chromium
-        if: vars.KHR3_ASSETS_URL != ''
-        env:
-          ASSETS_URL: ${{ vars.KHR3_ASSETS_URL }}
-        working-directory: ${{ runner.temp }}
-        run: |
-          curl --fail --proto '=https' --output c12_elevator_3x3.glb "${ASSETS_URL%/}/c12_elevator_3x3.glb"
-          curl --fail --proto '=https' --output c12_elevator_6x6.glb "${ASSETS_URL%/}/c12_elevator_6x6.glb"
-          sha256sum --check <<'HASHES'
-          2b8cde973475b9ef7a07a95282e92ab349cac0300bb01e3c2d3c82bb7885a495  c12_elevator_3x3.glb
-          4015c9f22a327fd41ded8d00ea4f0ad37783dd6af182ffecfcdb0e04b9b704c5  c12_elevator_6x6.glb
-          HASHES
-      - if: vars.KHR3_ASSETS_URL != ''
-        run: npm exec -- playwright install --with-deps chromium
-      - if: vars.KHR3_ASSETS_URL == ''
-        run: echo "::warning::KHR3_ASSETS_URL is unset. Original GLB and Chromium tests skipped."
-      - name: Test installed archives
-        env:
-          KHR3_ASSETS: ${{ runner.temp }}
-          KHR3_BROWSER_TEST: ${{ vars.KHR3_ASSETS_URL != '' && '1' || '0' }}
-          KHR3_RELEASE_DIR: ${{ runner.temp }}/tested
-        run: npm test
+      - name: Check all four installed archives
+        run: npm test -- "$RUNNER_TEMP/tested"
       - name: Publish missing versions from the tested archives
         shell: bash
         run: |
