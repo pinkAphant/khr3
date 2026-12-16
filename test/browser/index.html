@@ -1,0 +1,19 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width,initial-scale=1">
+    <title>KHR3 examples</title>
+    <style>
+      body { margin: 0; background: #141414 }
+      #root { height: 100dvh }
+    </style>
+  </head>
+  <body>
+    <div id="root"></div>
+    <script type="module">
+      if (new URLSearchParams(location.search).has('test')) import('/scene.jsx')
+      else import('/examples/Playground.tsx')
+    </script>
+  </body>
+</html>

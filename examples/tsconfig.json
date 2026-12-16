@@ -1,0 +1,13 @@
+{
+  "extends": "../tsconfig.json",
+  "compilerOptions": {
+    "types": ["node", "vite/client"],
+    "paths": {
+      "@khr3/core/react": ["../src/react.ts"],
+      "@khr3/c12": ["../c12/src/index.ts"],
+      "@khr3/roads": ["../roads/src/index.ts"],
+      "@khr3/world": ["../world/src/index.ts"]
+    }
+  },
+  "include": ["*.tsx"]
+}
