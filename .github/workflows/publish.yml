@@ -23,10 +23,10 @@ jobs:
     if: github.event_name == 'push' || github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@v7.0.1
+      - uses: actions/setup-node@v7.2.0
         with:
-          node-version: "22"
+          node-version: "24"
           registry-url: "https://registry.npmjs.org"
           cache: npm
       - name: Check all package names and versions
@@ -46,6 +46,7 @@ jobs:
           }
           NODE
       - run: npm install -g npm@latest
+      - run: npm --version
       - run: npm ci
       - run: npm run typecheck
       - run: npm run build
@@ -67,7 +68,7 @@ jobs:
               continue
             fi
             if ! npm publish "$archive" --access public --ignore-scripts; then
-              echo "::error::Failed to publish $pkg@$version. Check npm trusted publishing for publish.yml."
+              echo "::error::Failed to publish $pkg@$version. See the npm registry response above."
               failed=1
             fi
           done

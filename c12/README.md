@@ -1,24 +1,39 @@
 # @khr3/c12
 
-Exact cyclotomic transforms, twelve-way rotation, sockets, occupancy, structural support and modular assembly. Install with `npm install @khr3/c12`. The package has no runtime dependencies.
+Snap pieces to a 3 m building grid, check structural support, and turn the result into instance matrices. C12 keeps placement exact through twelve 30° rotations. Convert to floating point when you send a pose to the renderer or physics engine.
 
-## Place a building
+```sh
+npm install @khr3/c12
+```
+
+## Place a two-storey hall
+
+The hall is two modules wide and three deep, so its footprint measures 6 × 9 m. The index records accepted pieces. If any placement fails, the whole proposal stays out of the index.
 
 ```ts
-import { applyBlueprint, buildFootprint, createPlacementIndex, instanceBatches, latticePose } from "@khr3/c12";
+import {
+  applyBlueprint, buildFootprint, createPlacementIndex,
+  instanceBatches, latticePose
+} from "@khr3/c12";
 
 const index = createPlacementIndex();
 const hall = buildFootprint("hall", latticePose(0, 0), 2, 3, 2);
 const result = applyBlueprint(index, hall.pieces);
-if (!result.ok) throw new Error(result.reason);
-const batches = instanceBatches(hall.pieces);
+if (!result.ok) throw new Error(result.id + " failed: " + result.reason);
+
+const batches = instanceBatches(index.pieces);
+console.table(batches.map(({ kind, count }) => ({ kind, count })));
 ```
 
-The width and depth count 3 m modules. The last argument counts storeys. A failed blueprint leaves the index unchanged.
+Every batch contains `count` column-major 4 × 4 transforms for one kind of piece. Use the kind to pick your geometry and material.
 
-## Connect a street edge to a spline
+## Read a pose
 
-The application can pass the endpoints of a snapped 3 m edge directly to `@khr3/roads`. Install that package separately for this example. The starting span faces out of the first tile. Reverse the receiving span to face into the second tile.
+`latticePose(xSteps, zSteps, yaw, ySteps)` takes integer steps of 0.25 m. The third argument counts turns of 30°. For example, `latticePose(12, 0, 3, 4)` puts a piece at (3, 1, 0) metres facing +X.
+
+## Join two street pads
+
+Install `@khr3/roads` for this example. The pad centres are 33 m apart. Each pad occupies 1.5 m of the gap, leaving 30 m between their facing edges.
 
 ```ts
 import { edgeSpan, latticePose, worldSockets } from "@khr3/c12";
@@ -27,7 +42,9 @@ import { connectRoad } from "@khr3/roads";
 const start = worldSockets("Street", latticePose(0, 0))[0];
 const end = worldSockets("Street", latticePose(0, 132))[2];
 const road = connectRoad(edgeSpan(start), edgeSpan(end, true));
-console.log(road.length); // 30 metres between the edges
+console.log(road.length);
 ```
 
-Coordinates use quarter-metre steps. Keep poses exact while snapping and editing. See the [API reference](docs/api-reference.md) for placement, blueprints, removal and instance batches.
+The second span is reversed so the road heads into the receiving pad. Keep the exact poses for later edits.
+
+[API reference · sockets, support, persistence and instancing](https://github.com/pinkAphant/khr3/blob/main/c12/docs/api-reference.md)

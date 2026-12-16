@@ -1,6 +1,6 @@
 {
   "name": "@khr3/core",
-  "version": "0.9.1",
+  "version": "0.9.2",
   "description": "Load and export KHR_physics_rigid_bodies and KHR_implicit_shapes with Three.js",
   "license": "MIT",
   "type": "module",
@@ -28,8 +28,9 @@
     "dist/*.js.map",
     "dist/*.d.ts",
     "dist/chunks",
-    "dist/core/*.d.ts",
-    "dist/react/*.d.ts",
+    "dist/core/{types,glb,exporter,loader,clone,inertia}.d.ts",
+    "dist/react/{KhrAssembly,KhrCollider,useKhrGlb}.d.ts",
+    "docs",
     "LICENSE",
     "README.md"
   ],

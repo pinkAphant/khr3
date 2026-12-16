@@ -1,79 +1,82 @@
 # KHR3
 
-Load and export glTF physics data with Three.js. The optional React Three Fiber adapter mounts the resulting bodies, joints, and sensors in a Rapier world.
+Read and write glTF physics with Three.js. A GLB can carry a mesh, its collision shapes, and the joints that let its parts move. Use `@khr3/core` to inspect or export the file. Add `@khr3/core/react` when you want to simulate it in a React Three Fiber scene.
 
-## Load a GLB
+## Choose a package
+
+| Package | Start here | Reference |
+| --- | --- | --- |
+| [@khr3/core](https://www.npmjs.com/package/@khr3/core) | Load a GLB, inspect bodies, export colliders or mount a Rapier assembly | [GLB and React APIs](https://github.com/pinkAphant/khr3/blob/main/docs/api-reference.md) |
+| [@khr3/c12](https://www.npmjs.com/package/@khr3/c12) | Snap modular pieces together at 30° intervals | [Placement and support](https://github.com/pinkAphant/khr3/blob/main/c12/docs/api-reference.md) |
+| [@khr3/roads](https://www.npmjs.com/package/@khr3/roads) | Join road sections and generate pavement for rendering and collision | [Roads and junctions](https://github.com/pinkAphant/khr3/blob/main/roads/docs/api-reference.md) |
+| [@khr3/world](https://www.npmjs.com/package/@khr3/world) | Generate terrain, edit heights and check a building footprint | [Terrain and heightfields](https://github.com/pinkAphant/khr3/blob/main/world/docs/api-reference.md) |
+
+Each package installs independently and includes TypeScript declarations. Open `node_modules/@khr3/<package>/docs/api-reference.md` to read the guide for your installed version.
+
+## Inspect a GLB
 
 ```sh
 npm install @khr3/core three
 ```
 
-```ts
-import { loadKhrGlb } from "@khr3/core";
+Pass the bytes from a fetch response or a local file. This function returns a list you can use in a scene inspector.
 
-const bytes = await (await fetch("/scene.glb")).arrayBuffer();
-const bundle = await loadKhrGlb(bytes);
-console.log(bundle.scene, bundle.bodies, bundle.triggers);
+```ts
+import { disposeKhrBundle, loadKhrGlb } from "@khr3/core";
+
+export async function inspect(bytes: Uint8Array) {
+  const bundle = await loadKhrGlb(bytes);
+  try {
+    return bundle.bodies.map(body => ({
+      node: body.nodeName,
+      shapes: body.colliders.map(c => c.shape.type),
+      joint: body.joint?.kind
+    }));
+  } finally {
+    disposeKhrBundle(bundle);
+  }
+}
 ```
 
-`loadKhrGlb` checks binary framing, then validates Three's parsed JSON before scene construction. Use `validateKhrGlb` separately when you need the issues without loading the scene. Mesh references include the specified mesh's primitives. A child node with its own mesh needs its own collider to participate.
+For a visual preview, add `bundle.scene` to your Three.js scene and keep the bundle alive until you remove it. To validate bytes without creating a scene, use `validateKhrGlb(bytes)`.
 
-## Run with Rapier
+## Mount a model in React Three Fiber
 
-Inside an existing React Three Fiber canvas and React Three Rapier physics provider, set density on the root and part colliders. Rapier calculates the mass properties of each body.
+```sh
+npm install @khr3/core three react@19 react-dom@19 @react-three/fiber@9 @react-three/rapier@2 @dimforge/rapier3d-compat@0.19
+```
+
+Place this component inside your existing `Canvas` and `Physics` providers. Wrap the loading boundary in `Suspense`. The host owns physics stepping and the camera.
 
 ```tsx
 import { KhrAssembly, useKhrGlb } from "@khr3/core/react";
 
-function Model() {
-  const bundle = useKhrGlb("/scene.glb");
-  return <KhrAssembly bundle={bundle} rigidBodyProps={{ density: 3 }}
-    partRigidBodyProps={{ density: 2 }} />;
+export function Assembly({ url }: { url: string }) {
+  const bundle = useKhrGlb(url);
+  return <KhrAssembly bundle={bundle} />;
 }
 ```
 
-## Packages
+The [core guide](https://github.com/pinkAphant/khr3/blob/main/docs/api-reference.md) covers exporting a dynamic body, looking up a joint by name, trigger callbacks and cache lifetime.
 
-| Package | Use |
-| --- | --- |
-| `@khr3/core` | KHR physics extensions, GLB I/O, React and Rapier adapters |
-| [@khr3/roads](https://github.com/pinkAphant/khr3/blob/main/roads/README.md) | Road splines, T and four-way junctions, banking and clearance |
-| [@khr3/world](https://github.com/pinkAphant/khr3/blob/main/world/README.md) | Editable terrain meshes, normals, footprint tests and Rapier heightfields |
-| [@khr3/c12](https://github.com/pinkAphant/khr3/blob/main/c12/docs/api-reference.md) | Exact lattice transforms, Street pads, sockets and construction |
+## Moving from 0.7
 
-Applications compose the four packages. A snapped `Street` tile exposes four exact edge sockets. Pass `edgeSpan(start)` and `edgeSpan(end, true)` from `@khr3/c12` to `connectRoad` from `@khr3/roads`. See the [terminal example](https://github.com/pinkAphant/khr3/blob/main/c12/README.md).
+- Import construction and placement from `@khr3/c12`. The host application owns settlements and frontage.
+- Import `KhrAssembly` from `@khr3/core/react` and use its ref for bodies and joints.
+- Use integral C12 steps and socket indices. Fractional inputs now throw.
+- Import terrain functions from `@khr3/world`. Height queries follow Rapier's triangle split, which can change the result inside a nonplanar cell.
 
-## Upgrading from 0.7
+## Build from source
 
-- Move construction imports from `@khr3/core/building` to `@khr3/c12`. Settlement and frontage generation now belong to the host application.
-- Replace `@khr3/core/rapier` and internal mounting helpers with `KhrAssembly` from `@khr3/core/react`. Use its ref to access live bodies and joints.
-- Pass whole lattice steps and socket indices to C12. Fractional steps now throw instead of rounding toward zero.
-- Terrain heights follow Rapier's triangle split. Samples inside nonplanar cells can differ from the previous bilinear interpolation.
-
-## Local build
-
-Use Node.js 22.12 or later and npm from the repository root.
+Use Node.js 24 or 26 at the repository root. `.nvmrc` selects 24, the version used for publishing.
 
 ```sh
 npm ci
 npm run typecheck
 npm run build
 npm test
-npm pack --dry-run --ignore-scripts --workspaces --include-workspace-root
 ```
 
-`npm test` packs all four builds, installs the archives in a temporary project,
-and compiles and runs a TypeScript consumer against the public entry points.
-It checks package contents and basic API behavior. It does not run a browser,
-simulate physics, or load external fixtures.
+The release check installs all four archives in an isolated project, compiles the TypeScript examples in each README and API guide, and runs a consumer against the public APIs. It does not launch a browser or simulate a character.
 
-## Publishing
-
-All four packages use [publish.yml](.github/workflows/publish.yml). Configure
-npm Trusted Publishing separately for each package to allow direct publishing
-from this workflow in `pinkAphant/khr3`.
-
-Push a matching version tag or run the workflow on main with the exact
-manifest version. It checks all four manifests, builds once, and publishes
-only missing versions from the archives installed by the consumer tests.
-A failed upload fails the run. Rerunning skips versions already on npm.
+A matching `vX.Y.Z` tag starts [publish.yml](https://github.com/pinkAphant/khr3/blob/main/.github/workflows/publish.yml). Each npm package must authorize that workflow in `pinkAphant/khr3` for direct publishing. Reruns skip versions already on npm.

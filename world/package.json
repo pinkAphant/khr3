@@ -1,6 +1,6 @@
 {
   "name": "@khr3/world",
-  "version": "0.9.1",
+  "version": "0.9.2",
   "description": "Deterministic, editable terrain heightfields for Three.js and Rapier",
   "license": "MIT",
   "type": "module",
@@ -16,6 +16,7 @@
   },
   "files": [
     "dist",
+    "docs",
     "LICENSE",
     "README.md"
   ],

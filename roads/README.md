@@ -1,30 +1,38 @@
 # @khr3/roads
 
-A deterministic TypeScript road solver in metres, with +Y up and +Z forward. Uses PMNDRS math.
+Connect a pair of road edges, cut a junction and query the resulting pavement. The output is indexed triangle geometry in metres. You can use the same positions and indices for a visible surface and a static collision mesh.
 
-```ts
-import { connectRoad, connectBranch, buildRoadNetwork } from "@khr3/roads";
-
-const road = connectRoad([[-3, 2, 0], [3, 2, 0]], [[-3, 2, 100], [3, 2, 100]]);
-const clearance = road.distanceToEdge(9, 50); // 6 metres
-const link = connectBranch(road, "left", 47, 53, [[80, 2, 53], [80, 2, 47]]);
-const pavement = buildRoadNetwork([road, link.branch], [link]);
-const elevations = pavement.heightsAt(0, 50);
+```sh
+npm install @khr3/roads
 ```
 
-Order each span consistently. A span from −X to +X faces +Z. For that heading, the side called `left` is +X. Width is horizontal. The supplied endpoints determine the terminal bank. Optional width and extra bank callbacks receive normalized arc length and must be finite, smooth, deterministic and match both seams.
+## Build a T-junction
 
-`connectRoad` fits a cubic baseline and tries a bounded set of seeded deviations within `wander`. It takes the first feasible route. A failed search reports the constraints it encountered. It cannot prove that no other path exists.
+Start with a 6 m wide road running along +Z. Open its left edge from metre 47 to 53 and run a side road towards +X. The two roads share a surface where they meet.
 
-`at(s)` and `closestPoint(x,z)` evaluate the spline. Clearance, containment, and polygon intersection share one triangulated strip. The diagonal connects the first edge point of each section to the second edge point of the next. Decrease `step` for tight curves or rapidly changing profiles. Curvature is bounded by adaptive subdivision. Width and bank callbacks are checked at sampled stations and regular fractions of the length. An arbitrary callback cannot be certified between evaluations.
+```ts
+import { buildRoadNetwork, connectBranch, connectRoad } from "@khr3/roads";
 
+const main = connectRoad(
+  [[-3, 2, 0], [3, 2, 0]],
+  [[-3, 2, 100], [3, 2, 100]]
+);
+const turn = connectBranch(main, "left", 47, 53, [[80, 2, 53], [80, 2, 47]]);
+const network = buildRoadNetwork([main, turn.branch], [turn]);
 
-Pass the final section’s `edges` to the next road for an exact seam. `branchSpan` gives a chord for a side opening. `connectBranch` builds the branch and returns an explicit `RoadLink` at the opening midpoint. For a four-way junction use `connectCrossing(host, other)`. Pass `nearS` in the options to choose among multiple centerline intersections.
+console.log(network.heightsAt(0, 50));             // [2]
+console.log(network.reachable(main).has(turn.branch)); // true
+```
 
-## Shared pavement
+## Pick the right query
 
-`buildRoadNetwork([road, link.branch], [link], { cornerRadius: 2 })` trims the approaches to a T and joins the sections with rounded corners. Supply both roads and the result of `connectCrossing` for a four-way intersection. The default corner radius is 2 metres. Crossings require centerline elevations within 5 cm. Leave bridges disconnected and declare every intended at-grade junction. Rebuild from the current roads and links after edits.
+| Question | Call |
+| --- | --- |
+| Where should I put a sign 20 m from the start? | `main.at(20).edges` gives both shoulders. |
+| Which way is traffic heading near a point? | `main.closestPoint(x, z).tangent` gives the forward direction. |
+| Is the lot clear of the pavement? | `network.intersects(lot, setback)` tests the lot and margin in XZ. |
+| Is there a bridge above the ground road? | `network.heightsAt(x, z)` returns the pavement levels at the point. |
 
-Use `positions` (XYZ Float32Array) and `indices` (Uint32Array, +Y winding) for both rendering and triangle collision. `neighbors` and `reachable(road)` expose the graph. `heightsAt(x,z)` reports distinct pavement levels. `contains`, `distanceToEdge`, `clearance(polygon)` and `intersects(polygon, setback)` project onto XZ across all layers. Point distance is negative inside. Footprint clearance is zero on overlap. Queries scan the compiled mesh. Sharp turns, short approaches, incompatible radii and closely spaced junctions can fail compilation. The compiler does not resolve undeclared overlaps.
+A road crossing another in plan view only becomes a junction when you supply a link. Omit the link for an overpass.
 
-`connectRoad` accepts `sampleHeight(x,z)` for preferred elevations between fixed endpoints. For modular terminals, pass the two XYZ endpoints of the starting edge in outward order and the receiving edge in inward order. The application can use `edgeSpan` from `@khr3/c12` to obtain those tuples without either package depending on the other.
+[API reference · spans, grade, banking, junctions and mesh queries](https://github.com/pinkAphant/khr3/blob/main/roads/docs/api-reference.md)

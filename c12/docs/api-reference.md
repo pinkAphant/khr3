@@ -2,6 +2,35 @@
 
 Import the public functions and types from `@khr3/c12`. The exact arithmetic, placement and batching functions have no runtime dependencies.
 
+## Place a wall and save its pose
+
+```ts
+import {
+  createPlacementIndex, latticePose, placePiece, poseEq, poseFromJSON,
+  poseToJSON, previewPlacement, removePiece, worldSockets
+} from "@khr3/c12";
+
+const index = createPlacementIndex();
+const base = latticePose(0, 0);
+const pad = placePiece(index, { id: "base", kind: "FoundationSquare", pose: base });
+if (!pad.ok) throw new Error(pad.reason);
+
+const edge = worldSockets("FoundationSquare", base)[0];
+const preview = previewPlacement(index, "Wall", edge);
+if (!preview.ok) throw new Error(preview.reason);
+const wall = placePiece(index, { id: "wall", kind: "Wall", pose: preview.pose });
+if (!wall.ok) throw new Error(wall.reason);
+
+const saved = JSON.stringify(poseToJSON(preview.pose));
+const restored = poseFromJSON(JSON.parse(saved));
+console.log(poseEq(restored, preview.pose)); // true
+
+const removal = removePiece(index, "base");
+if (removal.ok) console.log(removal.unsupported.map(p => p.id)); // ["wall"]
+```
+
+Use `poseToJSON` before stringifying a pose. It converts the bigint coefficients to decimal strings and keeps the yaw index. Save the ID and piece kind alongside it. To restore a build, reconstruct the poses and apply the pieces in support order with `applyBlueprint`.
+
 ## Coordinate Conventions
 
 - Right-handed SI metres (`+Y` up).
@@ -44,6 +73,8 @@ Additional helpers exported on `Ex`: `add`, `neg`, `sub`, `mul`, `scale`, `half`
 ## Vectors, Yaws, and Rotations (`rotation`)
 
 ```ts
+import type { Exact, ExactJSON } from "@khr3/c12";
+
 export interface ExactVec3 {
   readonly x: Exact;
   readonly y: Exact;
@@ -80,6 +111,8 @@ Vector helpers: `V_ZERO`, `vec`, `vAdd`, `vSub`, `vNeg`, `vScale`, `vDot`, `vCro
 ## Rigid Transforms & Lattice (`transform`)
 
 ```ts
+import type { ExactMat3, ExactMat3JSON, ExactVec3, ExactVec3JSON } from "@khr3/c12";
+
 export interface ExactTransform {
   readonly rot: ExactMat3;
   readonly pos: ExactVec3;
@@ -108,6 +141,8 @@ export interface ExactTransformJSON {
 ## Pieces & Socket Snapping (`pieces` & `piecePlacement`)
 
 ```ts
+import type { ExactVec3, ExactVec3JSON, Yaw } from "@khr3/c12";
+
 export const PIECE_KINDS = [
   "FoundationSquare", "FoundationTriangle", "Street", "Wall",
   "Doorway", "DoorLeaf", "Floor", "FloorTriangle", "Roof", "RoofTriangle", "Stairs",
@@ -186,6 +221,8 @@ Blueprints return `{ ok: true }` or `{ ok: false, step, id, reason }`. Step indi
 ## Instancing (`instancing`)
 
 ```ts
+import type { PieceKind } from "@khr3/c12";
+
 export interface InstanceBatch {
   kind: PieceKind;
   count: number;
