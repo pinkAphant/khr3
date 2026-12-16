@@ -1,0 +1,21 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<title>KHR3 • Pavement inspection</title>
+<style>
+  body{margin:0;background:#101921;color:#e5edef;font:15px system-ui}
+  header{height:70px;display:flex;align-items:center;padding:0 3vw;gap:10px}
+  strong{margin-right:auto;letter-spacing:.03em}
+  button{font:inherit;border:1px solid #506575;background:transparent;color:inherit;padding:7px 12px;border-radius:6px;cursor:pointer}
+  button[aria-pressed=true]{background:#acedd9;color:#101921;border-color:transparent}
+  main{position:relative;height:calc(100vh - 70px);display:grid;grid-template-columns:repeat(3,1fr);grid-template-rows:repeat(2,1fr)}
+  canvas{position:absolute;inset:0}
+  section{position:relative;padding:16px;border:1px solid #101921}
+  small{display:block;color:#98b1be;margin-top:4px;font-variant-numeric:tabular-nums}
+</style>
+<header><strong>KHR3 / Pavement</strong>
+<button>Overhead</button><button>Wireframe</button><button>Grazing</button>
+</header>
+<main></main>
+<script type="module" src="/roads.js"></script>
+</html>

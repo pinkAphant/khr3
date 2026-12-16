@@ -1,0 +1,46 @@
+name: Publish roads or world to npm
+
+on:
+  workflow_dispatch:
+    inputs:
+      package:
+        description: Workspace to publish
+        required: true
+        type: choice
+        options: [roads, world]
+      version:
+        description: Exact version in the workspace manifest
+        required: true
+        type: string
+
+permissions:
+  contents: read
+  id-token: write
+
+jobs:
+  publish:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          registry-url: "https://registry.npmjs.org"
+          cache: npm
+      - name: Verify package and version
+        env:
+          WORKSPACE: ${{ inputs.package }}
+          VERSION: ${{ inputs.version }}
+        run: |
+          node -e 'const p=process.env.WORKSPACE; if (!["roads","world"].includes(p)) throw Error("Invalid workspace"); const m=require("./"+p+"/package.json"); if(m.name!=="@khr3/"+p || m.version!==process.env.VERSION) throw Error("Package or version mismatch")'
+      - run: npm install -g npm@latest
+      - run: npm ci
+      - run: npm run typecheck
+      - run: npm run build
+      - run: KHR3_RELEASE_DIR="$RUNNER_TEMP/tested" npm test
+      - name: Publish the tested workspace tarball
+        env:
+          WORKSPACE: ${{ inputs.package }}
+        run: |
+          npm publish "$RUNNER_TEMP/tested"/khr3-"$WORKSPACE"-*.tgz --access public --ignore-scripts
