@@ -1,6 +1,7 @@
-import { vec2, vec3, type Vec2, type Vec3 } from "math";
-import { segment2, polygon2 } from "math/shapes";
-import { add, sub, norm, unit, mul, cross, dot, mix, left, ConstraintError, requireFinite } from "./math.js";
+import {
+    add, sub, norm, unit, mul, cross, dot, mix, left, ConstraintError, requireFinite,
+    dist2, dist3, angle2, rotate2, intersectSegments2, polygonContainsPoint2, type Vec2,
+} from "./math.js";
 import { triangle, project, touch, bounds, union, index, some } from "./strip.js";
 import type { Point, XZ, Road, RoadLink, Section } from "./types.js";
 
@@ -22,9 +23,9 @@ export function connectCrossing(host: Road, branch: Road, options: {cornerRadius
         const a=xz(host.samples[i-1].pos), b=xz(host.samples[i].pos);
         some(intervals, bounds(host.samples[i-1].pos,host.samples[i].pos), eps, ({k}) => {
             const c=xz(branch.samples[k-1].pos), d=xz(branch.samples[k].pos);
-            const hit=segment2.intersection([0,0],a,b,c,d);
+            const hit=intersectSegments2(a,b,c,d);
             if (!hit) return false;
-            let s=host.samples[i-1].s+vec2.distance(a,hit), t=branch.samples[k-1].s+vec2.distance(c,hit);
+            let s=host.samples[i-1].s+dist2(a,hit), t=branch.samples[k-1].s+dist2(c,hit);
             for (let j=0; j<8; j++) {
                 const p=host.at(s), q=branch.at(t), delta=sub(xz(q.pos),xz(p.pos));
                 const f=xz(p.tangent), g=xz(q.tangent), det=cross(f,g);
@@ -71,7 +72,7 @@ function junction(link: Intersection, radius: number) {
     arm(host,hostS,1);
     arm(branch,branchS,1);
     if (branchS>0) {
-        if (vec3.distance(center as Vec3,origin as Vec3)>0.05)
+        if (dist3(center,origin)>0.05)
             throw new ConstraintError("Declare only coincident at-grade crossings");
         arm(branch,branchS,-1);
     } else {
@@ -128,7 +129,7 @@ function junction(link: Intersection, radius: number) {
         }
         const delta=sub(xz(p),xz(q)), det=cross(u,v);
         if (det<=eps) throw new ConstraintError("Inverted junction");
-        const turn=Math.PI-vec2.angle(u,v), run=radius*Math.tan(turn/2);
+        const turn=Math.PI-angle2(u,v), run=radius*Math.tan(turn/2);
         const da=cross(delta,v)/det-run, db=cross(delta,u)/det-run;
         if (Math.min(da,db)<-eps) throw new ConstraintError("Corner does not fit approach geometry");
         const start=add(xz(p),u,-da), pivot=add(start,left(u),-radius);
@@ -136,7 +137,7 @@ function junction(link: Intersection, radius: number) {
         for (let j=0; j<=steps; j++) {
             const phi=turn*j/steps, d=da+radius*phi;
             if (d<eps || length-d<eps) continue;
-            const [x,z]=vec2.rotate([0,0],start,pivot,-phi);
+            const [x,z]=rotate2(start,pivot,-phi);
             boundary.push([x,mix(p[1],q[1],d/length),z]);
         }
     }
@@ -233,7 +234,7 @@ export function buildRoadNetwork(roads: readonly Road[], connections: readonly I
         const points=polygon.map(([x,z]):Point=>[x,0,z]);
         let d=Infinity;
         for (const [a,b] of edges) {
-            if (polygon2.containsPoint(flat,polygon.length,xz(a))) return 0;
+            if (polygonContainsPoint2(flat,polygon.length,xz(a))) return 0;
             let p=points.at(-1)!;
             for (const q of points) {
                 if (touch(a,b,p,q,eps)) return 0;

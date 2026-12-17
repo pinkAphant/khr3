@@ -1,5 +1,5 @@
 import { terrainSurface, validDimensions } from "./surface.js";
-import { fbm, perlin2d } from "math/noise";
+import { createPerlin2d, fbm } from "./math.js";
 export { terrainSurface, terrainNormal, terrainMesh, canPlaceOnTerrain, type TerrainConstraints } from "./surface.js";
 
 export interface Grid {
@@ -20,13 +20,13 @@ export function makeTerrain(seed: number, options: Grid & { amplitude?: number; 
     if (!validDimensions(columns, rows)
         || ![seed, originX, originZ, spacing, amplitude, wavelength].every(Number.isFinite)
         || spacing <= 0 || wavelength <= 0) throw new RangeError("Invalid terrain parameters");
-    const generator = perlin2d.create(seed);
+    const sampleNoise = createPerlin2d(seed);
     const heights = new Float32Array(columns * rows);
     for (let j = 0; j < rows; j++) {
         const z = (originZ + j * spacing) / wavelength;
         for (let i = 0; i < columns; i++) {
             const x = (originX + i * spacing) / wavelength;
-            heights[j * columns + i] = amplitude * fbm(f => perlin2d.sample(generator, x * f, z * f), 4, 2, 0.5);
+            heights[j * columns + i] = amplitude * fbm(f => sampleNoise(x * f, z * f), 4, 2, 0.5);
         }
     }
     if (!heights.every(Number.isFinite)) throw new RangeError("Terrain exceeds Float32 range");

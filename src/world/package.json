@@ -25,9 +25,6 @@
     "url": "git+https://github.com/pinkAphant/khr3.git",
     "directory": "src/world"
   },
-  "dependencies": {
-    "math": "0.1.0"
-  },
   "scripts": {
     "typecheck": "tsc --noEmit",
     "build": "node -e \"fs.rmSync('dist',{recursive:true,force:true})\" && tsc",

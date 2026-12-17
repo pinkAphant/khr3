@@ -1,6 +1,4 @@
-import { type Vec2, type Vec3 } from "math";
-import { segment2, triangle3 } from "math/shapes";
-import { triangulatePolygon2 } from "math/geometry";
+import { segmentsIntersect2, triangleNormal3, triangulatePolygon2, type Vec2, type Vec3 } from "./math.js";
 import type { Heightfield } from "./index.js";
 
 export interface TerrainConstraints {
@@ -52,7 +50,7 @@ export function terrainSurface(m: Heightfield, x: number, z: number) {
     const v = locate(z, m.originZ, m.spacing, m.rows);
     const indices = cell(m, u.index, v.index)[u.fraction + v.fraction <= 1 ? 0 : 1];
     const [a, b, c] = indices.map(i => vertex(m, i));
-    const normal = triangle3.normal([0, 0, 0], a, b, c);
+    const normal = triangleNormal3(a, b, c);
     const y = a[1] - ((x - a[0]) * normal[0] + (z - a[2]) * normal[2]) / normal[1];
     return { height: y, normal };
 }
@@ -91,7 +89,7 @@ export function terrainMesh(m: Heightfield) {
         for (const face of cell(m, col, row)) {
             indices.set(face, offset);
             const [a, b, c] = face.map(k => vertex(m, k));
-            const n = triangle3.normal([0, 0, 0], a, b, c);
+            const n = triangleNormal3(a, b, c);
             faceNormals.set(n, offset);
             offset += 3;
         }
@@ -133,7 +131,7 @@ export function canPlaceOnTerrain(m: Heightfield, footprint: readonly (readonly 
         if (a[0] === b[0] && a[1] === b[1]) throw new RangeError("Duplicate footprint vertex");
         for (let j = i+2; j < n; j++) {
             if (i === 0 && j === n-1) continue;
-            if (segment2.intersects(a,b,points[j],points[(j+1)%n])) throw new RangeError("Self-crossing footprint");
+            if (segmentsIntersect2(a, b, points[j], points[(j+1)%n])) throw new RangeError("Self-crossing footprint");
         }
     }
     const ids: number[] = [];
@@ -155,7 +153,7 @@ export function canPlaceOnTerrain(m: Heightfield, footprint: readonly (readonly 
                     for (let i = 0; i < 3; i++) poly = clip(poly, corners[i], corners[(i+1)%3]);
                     if (poly.length < 3 || !poly.some((p,i) => i > 1 && side(poly[0],poly[i-1],p) !== 0)) continue;
                     const [a,b,c] = vertices;
-                    const normal = triangle3.normal([0,0,0],a,b,c);
+                    const normal = triangleNormal3(a, b, c);
                     if (Math.atan2(Math.hypot(normal[0],normal[2]),normal[1]) > maxSlope + 1e-12) return false;
                     // Affine height reaches its extrema at the clipped polygon's vertices.
                     for (const [u,v] of poly) {

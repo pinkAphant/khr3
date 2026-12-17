@@ -20,9 +20,6 @@
     "LICENSE",
     "README.md"
   ],
-  "dependencies": {
-    "math": "0.1.0"
-  },
   "repository": {
     "type": "git",
     "url": "git+https://github.com/pinkAphant/khr3.git",

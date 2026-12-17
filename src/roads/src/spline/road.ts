@@ -1,4 +1,4 @@
-import { clamp, vec3 } from "math";
+import { clamp, lerp3 } from "../math.js";
 /**
  * Spline-first roads.
  * Frame: SI metres, +Y up, +Z forward. Heading 0 faces +Z; positive heading turns +Z toward +X.
@@ -36,7 +36,7 @@ function catmull(p0: V3, p1: V3, p2: V3, p3: V3, t: number): V3 {
   const u = t1 + (t2 - t1) * t;
   const lerp = (a: V3, b: V3, ta: number, tb: number): V3 => {
     const w = (u - ta) / (tb - ta);
-    return vec3.lerp([0, 0, 0], a, b, w);
+    return lerp3(a, b, w);
   };
   const a1 = lerp(p0, p1, t0, t1), a2 = lerp(p1, p2, t1, t2), a3 = lerp(p2, p3, t2, t3);
   const b1 = lerp(a1, a2, t0, t2), b2 = lerp(a2, a3, t1, t3);
@@ -92,7 +92,7 @@ export function roadFromPoints(points: readonly V3[], halfWidth: number, step = 
     }
     const w = (s - cum[lo]) / Math.max(1e-9, cum[hi] - cum[lo]);
     const a = dense[lo], b = dense[hi];
-    const pos = vec3.lerp([0, 0, 0], a, b, w);
+    const pos = lerp3(a, b, w);
     const tx = b[0] - a[0], tz = b[2] - a[2], tl = Math.hypot(tx, tz);
     if (!tl) throw new RangeError("road: undefined tangent at a cusp");
     return { s, pos, tangent: [tx / tl, 0, tz / tl], left: [tz / tl, 0, -tx / tl] };
@@ -126,7 +126,7 @@ export function roadFromPoints(points: readonly V3[], halfWidth: number, step = 
     const tz = a.tangent[2] + (b.tangent[2] - a.tangent[2]) * w;
     const tl = Math.hypot(tx, tz);
     if (!tl) throw new RangeError("road: undefined tangent at a cusp");
-    const pos = vec3.lerp([0, 0, 0], a.pos, b.pos, w);
+    const pos = lerp3(a.pos, b.pos, w);
     return { s: c, pos, tangent: [tx / tl, 0, tz / tl], left: [tz / tl, 0, -tx / tl] };
   };
   return { halfWidth, length, closed, samples, step, at };

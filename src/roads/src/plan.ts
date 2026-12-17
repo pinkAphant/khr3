@@ -1,6 +1,5 @@
-import { mulberry32 } from "math/random";
 import type { XZ } from "./types.js";
-import { add, clamp, ConstraintError, cross, dot, left, locate, mul, norm, sub, unit } from "./math.js";
+import { add, clamp, ConstraintError, createMulberry32, cross, dot, left, locate, mul, norm, sub, unit } from "./math.js";
 
 // Cubic in the power basis, with t in [0,1].
 export class Cubic {
@@ -137,8 +136,8 @@ export function* candidates(base: Cubic, seed: number, wander: number, spacing: 
         const controls = Array.from({ length: n + 1 }, (_, i) => plan.at(plan.length * (i / n)));
         const bits = new DataView(new ArrayBuffer(8));
         bits.setFloat64(0, seed);
-        const state = mulberry32.create(bits.getUint32(0) ^ bits.getUint32(4));
-        const random = () => 2 * mulberry32.sample(state) - 1;
+        const rng = createMulberry32(bits.getUint32(0) ^ bits.getUint32(4));
+        const random = () => 2 * rng() - 1;
         // Long waves can use the corridor without taking a sharp turn at each
         // control. Also try both sides of the corridor and progressively smaller deviations.
         for (const scale of [1, 0.9, -0.9, 0.5, -0.5, 0.25, 0.125, 0.0625, 0.03125, 0.015625, 0.0078125]) {

@@ -1,5 +1,4 @@
-import { fade } from "math";
-import { mulberry32 as generator } from "math/random";
+import { createMulberry32, smooth as fade } from "../math.js";
 /**
  * Deterministic randomness. Same seed, same world, on every machine (pure 32-bit integer math).
  */
@@ -8,8 +7,7 @@ export type Rng = () => number;
 
 /** mulberry32: a fast 32-bit PRNG returning floats in [0, 1). */
 export function mulberry32(seed: number): Rng {
-  const state = generator.create(seed);
-  return () => generator.sample(state);
+  return createMulberry32(seed);
 }
 
 /** Hash a string seed ("rust-island-7") into a 32-bit integer seed. */
