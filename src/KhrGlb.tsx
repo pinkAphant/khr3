@@ -1,4 +1,4 @@
-import { createRef, use, useEffect, useMemo, type RefObject } from "react";
+import { createRef, useEffect, useMemo, type RefObject } from "react";
 import { useLoader } from "@react-three/fiber";
 import {
   BallCollider, CapsuleCollider, CoefficientCombineRule as Rule, ConeCollider, ConvexHullCollider,
@@ -18,7 +18,7 @@ const rules = { average: Rule.Average, minimum: Rule.Min, maximum: Rule.Max, mul
 const systems = new WeakMap<World, Map<string, number>>();
 const allGroups = Array.from({ length: 16 }, (_, i) => i);
 
-function groups(world: World, filter: KhrCollisionFilter) {
+export function resolveCollisionGroups(world: World, filter: KhrCollisionFilter) {
   const ids = systems.get(world) ?? new Map<string, number>();
   const names = new Set([...ids.keys(), ...(filter.collisionSystems ?? []),
     ...(filter.collideWithSystems ?? []), ...(filter.notCollideWithSystems ?? [])]);
@@ -36,7 +36,7 @@ function groups(world: World, filter: KhrCollisionFilter) {
   return interactionGroups(members, filter.collideWithSystems?.map(bit));
 }
 
-type ParsedCollider = {
+export type ParsedCollider = {
   data: KhrColliderDesc;
   sensor: boolean;
   index: number;
@@ -46,7 +46,7 @@ type ParsedCollider = {
   scale: Vector3;
 };
 
-type ParsedBody = {
+export type ParsedBody = {
   object: Object3D;
   ref: RefObject<RapierRigidBody>;
   motion?: KhrMotion;
@@ -64,7 +64,7 @@ function local(body: ParsedBody, node: Object3D) {
   };
 }
 
-function readScene({ parser, scene: sourceScene }: GLTF, src: string) {
+export function readScene({ parser, scene: sourceScene }: GLTF, src: string) {
   const warned = new Set<string>();
   const label = src.startsWith("data:") ? "embedded glTF" : src.split(/[?#]/, 1)[0];
   function warn(message: string) {
@@ -74,13 +74,25 @@ function readScene({ parser, scene: sourceScene }: GLTF, src: string) {
     }
     return null;
   }
+  sourceScene.updateMatrixWorld(true);
   const scene = clone(sourceScene);
   scene.updateMatrixWorld(true);
   const physics: KhrRootPhysicsExt = parser.json.extensions?.KHR_physics_rigid_bodies ?? {};
   const implicit: KhrRootShapesExt = parser.json.extensions?.KHR_implicit_shapes ?? {};
-  const nodes = new Map<number, { node: Object3D; owner: ParsedBody }>();
+  const nodes = new Map<number, { source: Object3D; node: Object3D; owner: ParsedBody }>();
   const bodies: ParsedBody[] = [];
   const links: { index: number; data: KhrNodeJoint }[] = [];
+  const compoundTriggers: { index: number; owner: ParsedBody; name: string; childIndices: number[]; collisionFilter?: number }[] = [];
+  const claimedByCompound = new Set<number>();
+
+  // Pre-scan compound trigger node lists so referenced leaf trigger geometries attach only once to the compound owner.
+  const rawNodes: { extensions?: { KHR_physics_rigid_bodies?: KhrNodePhysicsExt } }[] = parser.json.nodes ?? [];
+  for (let idx = 0; idx < rawNodes.length; idx++) {
+    const trig = rawNodes[idx]?.extensions?.KHR_physics_rigid_bodies?.trigger;
+    if (trig && "nodes" in trig) {
+      for (const childIdx of trig.nodes) claimedByCompound.add(childIdx);
+    }
+  }
 
   function body(object: Object3D, motion?: KhrMotion): ParsedBody {
     const b: ParsedBody = {
@@ -97,18 +109,20 @@ function readScene({ parser, scene: sourceScene }: GLTF, src: string) {
   function walk(source: Object3D, node: Object3D, owner: ParsedBody) {
     const index = parser.associations.get(source)?.nodes;
     if (index !== undefined) {
-      const ext: KhrNodePhysicsExt = parser.json.nodes[index].extensions?.KHR_physics_rigid_bodies ?? {};
+      const ext: KhrNodePhysicsExt = rawNodes[index]?.extensions?.KHR_physics_rigid_bodies ?? {};
       if (ext.motion) owner = body(node, ext.motion);
-      nodes.set(index, { node, owner });
+      nodes.set(index, { source, node, owner });
       const { collider, trigger, joint } = ext;
-      if (trigger && "nodes" in trigger)
-        warn(`Node ${index}: compound trigger aggregation unsupported. Individual sensors remain active.`);
-      if (collider || (trigger && "geometry" in trigger)) {
+      if (trigger && "nodes" in trigger) {
+        compoundTriggers.push({ index, owner, name: node.name, childIndices: trigger.nodes, collisionFilter: trigger.collisionFilter });
+      }
+      const standaloneTrigger = trigger && "geometry" in trigger && !claimedByCompound.has(index) ? trigger : undefined;
+      if (collider || standaloneTrigger) {
         const scale = node.getWorldScale(new Vector3());
         if (scale.lengthSq() > 0) {
           const pose = { ...local(owner, node), scale, name: node.name, index };
           if (collider) owner.colliders.push({ ...pose, data: collider, sensor: false });
-          if (trigger && "geometry" in trigger) owner.colliders.push({ ...pose, data: trigger, sensor: true });
+          if (standaloneTrigger) owner.colliders.push({ ...pose, data: standaloneTrigger, sensor: true });
         }
       }
       if (joint) links.push({ index, data: joint });
@@ -116,6 +130,31 @@ function readScene({ parser, scene: sourceScene }: GLTF, src: string) {
     source.children.forEach((child, i) => walk(child, node.children[i], owner));
   }
   walk(sourceScene, scene, fixed);
+
+  for (const compound of compoundTriggers) {
+    for (const childIdx of compound.childIndices) {
+      const entry = nodes.get(childIdx);
+      const childTrig = rawNodes[childIdx]?.extensions?.KHR_physics_rigid_bodies?.trigger;
+      if (!entry || !childTrig || !("geometry" in childTrig)) {
+        warn(`Node ${compound.index}: compound trigger child ${childIdx} has no geometry trigger`);
+        continue;
+      }
+      const scale = entry.node.getWorldScale(new Vector3());
+      if (scale.lengthSq() > 0) {
+        compound.owner.colliders.push({
+          ...local(compound.owner, entry.node),
+          scale,
+          name: compound.name || entry.node.name,
+          index: childIdx,
+          data: {
+            geometry: childTrig.geometry,
+            collisionFilter: compound.collisionFilter ?? childTrig.collisionFilter,
+          },
+          sensor: true,
+        });
+      }
+    }
+  }
 
   const joints = links.flatMap(({ index, data }) => {
     function skip(reason: string): never[] {
@@ -144,9 +183,17 @@ function readScene({ parser, scene: sourceScene }: GLTF, src: string) {
     const axis = [...free][0];
     const frameA = local(a.owner, a.node), frameB = local(b.owner, b.node);
     if (bounds && (free.size !== 1 || boundedAxis !== axis)) return skip("limits do not match the free axis");
-    const spherical = free.size === 3 && axis === 3;
-    if (free.size !== 0 && !spherical && (free.size !== 1 || frameA.quaternion.angleTo(frameB.quaternion) > 1e-4))
-      return skip("unsupported axes or mismatched frames");
+    const spherical = free.size === 3 && axis === 3 && free.has(4) && free.has(5);
+    if (free.size !== 0 && !spherical) {
+      if (free.size !== 1) return skip("unsupported axes");
+      const dirA = new Vector3().setComponent(axis % 3, 1).applyQuaternion(frameA.quaternion);
+      const dirB = new Vector3().setComponent(axis % 3, 1).applyQuaternion(frameB.quaternion);
+      // Rapier's Revolute/Prismatic JointData takes one shared local axis vector across both body frames;
+      // prismatic axes and angular-limit zero references also require aligned body-local frames.
+      const needsFullFrameMatch = axis < 3 || bounds !== undefined || (definition.drives ?? []).some(d => d.positionTarget !== undefined);
+      if (needsFullFrameMatch ? frameA.quaternion.angleTo(frameB.quaternion) > 1e-4 : dirA.angleTo(dirB) > 1e-4)
+        return skip("unsupported axes or mismatched frames");
+    }
     let drives = definition.drives ?? [];
     if (drives.length > 1 || drives.some(d => free.size !== 1 || d.axis + (d.type === "angular" ? 3 : 0) !== axis || d.maxForce !== undefined)) {
       warn(`Node ${index}: skipped motor on joint ${data.joint} — unsupported axis, drive count or force cap`);
@@ -166,7 +213,7 @@ function readScene({ parser, scene: sourceScene }: GLTF, src: string) {
     object.updateMatrix();
   }
   if (!fixed.colliders.length && !joints.some(j => j.first === fixed || j.second === fixed)) bodies.shift();
-  return { scene, bodies, joints, physics, shapes: implicit.shapes, parser, warn };
+  return { scene, nodes, bodies, joints, physics, shapes: implicit.shapes, parser, warn };
 }
 
 type Asset = ReturnType<typeof readScene>;
@@ -183,7 +230,8 @@ function Joint({ link }: { link: Asset["joints"][number] }) {
   }
   const ref = useImpulseJoint(first.ref, second.ref, descriptor());
   useEffect(() => {
-    const joint = ref.current!;
+    const joint = ref.current;
+    if (!joint) return;
     joint.setContactsEnabled(contacts);
     if (!(joint instanceof rapier.RevoluteImpulseJoint || joint instanceof rapier.PrismaticImpulseJoint)) return;
     if (bounds) joint.setLimits(...bounds);
@@ -202,8 +250,7 @@ function ShapeCollider({ item, asset, onIntersectionEnter, onIntersectionExit }:
   const { data, scale, sensor, position, quaternion } = item;
   const geo = data.geometry;
   const shape = geo?.shape === undefined ? undefined : asset.shapes?.[geo.shape];
-  const target = geo?.node !== undefined && geo.shape === undefined && asset.parser.json.nodes?.[geo.node]
-    ? use<Object3D>(asset.parser.getDependency("node", geo.node)) : undefined;
+  const target = geo?.node !== undefined && geo.shape === undefined ? asset.nodes.get(geo.node)?.source : undefined;
   function skip(reason: string) {
     const kind = sensor ? "sensor" : "collider";
     return asset.warn(`Node ${item.index} (${item.name}): skipped ${kind} — ${reason}`);
@@ -217,12 +264,12 @@ function ShapeCollider({ item, asset, onIntersectionEnter, onIntersectionExit }:
       const w = sizeX*x/2, d = sizeZ*z/2;
       return { points: new Float32Array([-w,0,-d,w,0,-d,w,0,d,-w,0,d]), indices: new Uint32Array([0,2,1,0,3,2]) };
     }
-    if (!target) return;
+    if (!target || !geo) return;
     const vertices: number[] = [], indices: number[] = [];
     const v = new Vector3();
     // Geometry is local to the referenced node. Only descendants add transforms.
     function collect(part: Object3D, transform: Matrix4): string | undefined {
-      if (part instanceof Mesh || (geo.convexHull && (part instanceof Line || part instanceof Points))) {
+      if (part instanceof Mesh || (geo!.convexHull && (part instanceof Line || part instanceof Points))) {
         const error = append(part, transform);
         if (error) return error;
       }
@@ -242,7 +289,7 @@ function ShapeCollider({ item, asset, onIntersectionEnter, onIntersectionExit }:
         v.applyMatrix4(transform);
         vertices.push(v.x, v.y, v.z);
       }
-      if (geo.convexHull) return;
+      if (geo!.convexHull) return;
       for (let i = 0; i < (index?.count ?? attributes.position.count); i++)
         indices.push(offset + (index ? index.getX(i) : i));
     }
@@ -259,7 +306,7 @@ function ShapeCollider({ item, asset, onIntersectionEnter, onIntersectionExit }:
   const filter = data.collisionFilter === undefined ? undefined : asset.physics.collisionFilters?.[data.collisionFilter];
   if (data.physicsMaterial !== undefined && !mat || data.collisionFilter !== undefined && !filter)
     return skip("missing physics material or filter");
-  const collisionGroups = filter ? groups(world, filter) : undefined;
+  const collisionGroups = filter ? resolveCollisionGroups(world, filter) : undefined;
   if (collisionGroups === null) return skip("Rapier collision groups exhausted");
   const props = {
     position: position.toArray(), quaternion: quaternion.toArray(), sensor, name: item.name,
@@ -318,6 +365,7 @@ export function KhrGlb({ src, ref, onIntersectionEnter, onIntersectionExit, ...p
     for (const {ref, motion, scale} of asset.bodies) {
       if (!motion) continue;
       const body = ref.current;
+      if (!body) continue;
       if (motion.linearVelocity) body.setLinvel(new Vector3(...motion.linearVelocity).applyQuaternion(body.rotation()), true);
       if (motion.angularVelocity) body.setAngvel(new Vector3(...motion.angularVelocity).applyQuaternion(body.rotation()), true);
       if (motion.mass === undefined && !motion.centerOfMass && !motion.inertiaDiagonal && !motion.inertiaOrientation) continue;
@@ -333,6 +381,7 @@ export function KhrGlb({ src, ref, onIntersectionEnter, onIntersectionExit, ...p
         if (!motion.centerOfMass && !motion.inertiaDiagonal && !motion.inertiaOrientation) continue;
       }
       const mass = motion.mass ?? original;
+      if (!(mass > 0)) continue;
       const center = motion.centerOfMass ? new Vector3(...motion.centerOfMass).multiply(scale) : body.localCom();
       const inertia = motion.inertiaDiagonal ? new Vector3(...motion.inertiaDiagonal) : body.principalInertia();
       const frame = motion.inertiaOrientation ? new Quaternion(...motion.inertiaOrientation) : body.principalInertiaLocalFrame();
