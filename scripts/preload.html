@@ -1,0 +1,86 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>KHR3 compressed KTX2 runtime test</title>
+<pre>Testing compressed KTX2…</pre>
+<script type="module">
+import { BoxGeometry, Mesh, MeshBasicMaterial, MeshStandardMaterial, OrthographicCamera,
+  PlaneGeometry, Scene, WebGLRenderer, WebGLRenderTarget } from 'three';
+import { createElement as h, Suspense } from 'react';
+import { createRoot } from 'react-dom/client';
+import { Canvas } from '@react-three/fiber';
+import { configureSharedKtx2Renderer, disposeKhrBundle, exportKhrGlb, loadKhrGlb, patchGlbJsonChunk } from '../dist/index.js';
+import { useKhrGlb } from '../dist/react.js';
+
+const output = document.querySelector('pre');
+const path = '/node_modules/three/examples/jsm/libs/basis/';
+async function test() {
+  const renderer = new WebGLRenderer();
+  const errors = [];
+  renderer.debug.onShaderError = () => errors.push('Shader error');
+  configureSharedKtx2Renderer(renderer, path);
+  const source = new Scene();
+  const box = new Mesh(new BoxGeometry(), new MeshStandardMaterial());
+  box.name = 'TexturedBox';
+  source.add(box);
+  const raw = await exportKhrGlb(source, [{ nodeName: box.name,
+    motion: { mass: 1 }, collider: { shape: { type: 'box', size: [1, 1, 1] } } }]);
+  box.geometry.dispose();
+  box.material.dispose();
+  const results = [];
+  for (const fixture of ['2d_etc1s.ktx2', '2d_uastc.ktx2']) {
+    const image = new URL('./fixtures/' + fixture, location.href).href;
+    const bytes = patchGlbJsonChunk(raw, doc => {
+      doc.extensionsUsed.push('KHR_texture_basisu');
+      doc.extensionsRequired = ['KHR_texture_basisu'];
+      doc.images = [{ uri: image, mimeType: 'image/ktx2' }];
+      doc.textures = [{ extensions: { KHR_texture_basisu: { source: 0 } } }];
+      doc.materials[0].pbrMetallicRoughness.baseColorTexture = { index: 0 };
+    });
+    const bundle = await loadKhrGlb(bytes, { ktx2TranscoderPath: path });
+    let texture;
+    bundle.scene.traverse(o => { if (o.isMesh) texture = o.material.map; });
+    if (!texture?.isCompressedTexture || texture.mipmaps.length < 1) throw Error('No compressed mipmaps: ' + fixture);
+    if (bundle.bodies.length !== 1) throw Error('Physics metadata missing');
+    const target = new WebGLRenderTarget(32, 32);
+    const scene = new Scene();
+    const quad = new Mesh(new PlaneGeometry(2, 2), new MeshBasicMaterial({ map: texture, toneMapped: false }));
+    scene.add(quad);
+    const camera = new OrthographicCamera(-1, 1, 1, -1, 0.1, 10);
+    camera.position.z = 1;
+    renderer.setRenderTarget(target);
+    renderer.render(scene, camera);
+    const pixels = new Uint8Array(32 * 32 * 4);
+    renderer.readRenderTargetPixels(target, 0, 0, 32, 32, pixels);
+    if (renderer.getContext().getError() !== 0 || errors.length) throw Error('GPU upload failed');
+    const colors = new Set(Array.from({ length: 1024 }, (_, i) => String(pixels.slice(i * 4, i * 4 + 3))));
+    if (colors.size < 4 || pixels.filter((_, i) => i % 4 === 3).some(a => a !== 255)) throw Error('Invalid readback');
+    renderer.setRenderTarget(null);
+    target.dispose(); quad.geometry.dispose(); quad.material.dispose();
+
+    const url = URL.createObjectURL(new Blob([bytes], { type: 'model/gltf-binary' }));
+    const options = { ktx2TranscoderPath: path, cacheKey: fixture };
+    const host = document.createElement('div');
+    document.body.append(host);
+    const root = createRoot(host);
+    let finish;
+    const loaded = new Promise(resolve => { finish = resolve; });
+    function Loaded() {
+      const cloned = useKhrGlb(url, options);
+      let map;
+      cloned.scene.traverse(o => { if (o.isMesh) map = o.material.map; });
+      if (!map?.isCompressedTexture) throw Error('Hook lost compressed texture');
+      finish();
+      return null;
+    }
+    useKhrGlb.preload(url, { ...options, renderer });
+    root.render(h(Canvas, null, h(Suspense, { fallback: null }, h(Loaded))));
+    await loaded;
+    root.unmount(); host.remove(); useKhrGlb.clear(url, options); URL.revokeObjectURL(url);
+    disposeKhrBundle(bundle);
+    results.push(fixture + ': compressed mipmaps, GPU readback, preload and mounted hook');
+  }
+  renderer.dispose();
+  output.textContent = 'PASS — ' + results.join('; ');
+}
+test().catch(error => { output.textContent = 'FAIL — ' + error.stack; });
+</script>
