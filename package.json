@@ -1,6 +1,6 @@
 {
   "name": "@khr3/r3f",
-  "version": "0.12.2",
+  "version": "0.13.0",
   "description": "glTF physics for React Three Fiber and React Three Rapier",
   "license": "MIT",
   "type": "module",
