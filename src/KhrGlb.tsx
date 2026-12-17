@@ -36,7 +36,7 @@ export function resolveCollisionGroups(world: World, filter: KhrCollisionFilter)
   return interactionGroups(members, filter.collideWithSystems?.map(bit));
 }
 
-export type ParsedCollider = {
+type ParsedCollider = {
   data: KhrColliderDesc;
   sensor: boolean;
   index: number;
@@ -46,7 +46,7 @@ export type ParsedCollider = {
   scale: Vector3;
 };
 
-export type ParsedBody = {
+type ParsedBody = {
   object: Object3D;
   ref: RefObject<RapierRigidBody>;
   motion?: KhrMotion;
@@ -264,12 +264,12 @@ function ShapeCollider({ item, asset, onIntersectionEnter, onIntersectionExit }:
       const w = sizeX*x/2, d = sizeZ*z/2;
       return { points: new Float32Array([-w,0,-d,w,0,-d,w,0,d,-w,0,d]), indices: new Uint32Array([0,2,1,0,3,2]) };
     }
-    if (!target || !geo) return;
+    if (!target) return;
     const vertices: number[] = [], indices: number[] = [];
     const v = new Vector3();
     // Geometry is local to the referenced node. Only descendants add transforms.
     function collect(part: Object3D, transform: Matrix4): string | undefined {
-      if (part instanceof Mesh || (geo!.convexHull && (part instanceof Line || part instanceof Points))) {
+      if (part instanceof Mesh || (geo.convexHull && (part instanceof Line || part instanceof Points))) {
         const error = append(part, transform);
         if (error) return error;
       }
@@ -289,7 +289,7 @@ function ShapeCollider({ item, asset, onIntersectionEnter, onIntersectionExit }:
         v.applyMatrix4(transform);
         vertices.push(v.x, v.y, v.z);
       }
-      if (geo!.convexHull) return;
+      if (geo.convexHull) return;
       for (let i = 0; i < (index?.count ?? attributes.position.count); i++)
         indices.push(offset + (index ? index.getX(i) : i));
     }

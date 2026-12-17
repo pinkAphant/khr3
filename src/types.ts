@@ -59,7 +59,7 @@ export interface KhrColliderDesc {
 
 export type KhrTriggerDesc =
   | { geometry: KhrGeometryDesc; collisionFilter?: number }
-  | { nodes: number[] };
+  | { nodes: number[]; collisionFilter?: number };
 
 export interface KhrJointLimit {
   linearAxes?: number[];
