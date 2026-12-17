@@ -208,7 +208,7 @@ export function readScene({ parser, scene: sourceScene }: GLTF, src: string): Kh
     return [{
       index,
       name: a.node.name || b.node.name,
-      ref: createRef<ImpulseJoint | undefined>() as RefObject<ImpulseJoint | undefined>,
+      ref: createRef<ImpulseJoint | null>() as RefObject<ImpulseJoint | null>,
       first: a.owner,
       second: b.owner,
       contacts: data.enableCollision ?? false,
@@ -258,8 +258,8 @@ export function KhrJoint({
     descriptor(),
   );
   useEffect(() => {
-    const joint = ref.current;
-    (link.ref as { current: ImpulseJoint | undefined }).current = joint;
+    const joint = ref.current ?? null;
+    (link.ref as { current: ImpulseJoint | null }).current = joint;
     if (!joint) return;
     joint.setContactsEnabled(contacts);
     if (joint instanceof rapier.RevoluteImpulseJoint || joint instanceof rapier.PrismaticImpulseJoint) {
@@ -271,7 +271,7 @@ export function KhrJoint({
     }
     return () => {
       if (link.ref.current === joint) {
-        (link.ref as { current: ImpulseJoint | undefined }).current = undefined;
+        (link.ref as { current: ImpulseJoint | null }).current = null;
       }
     };
   }, [link, rapier, ref, bounds, contacts, drives]);

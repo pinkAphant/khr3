@@ -152,7 +152,7 @@ export interface KhrLocalFrame {
 export interface KhrParsedJoint {
   index: number;
   name: string;
-  ref: RefObject<ImpulseJoint | undefined>;
+  ref: RefObject<ImpulseJoint | null>;
   first: KhrParsedBody;
   second: KhrParsedBody;
   contacts: boolean;

@@ -202,7 +202,7 @@ test("5. index.js exports composable vehicle/assembly primitives and initializes
   assert.equal(asset.bodies.length, 2);
   assert.equal(asset.joints.length, 1);
   assert.equal(asset.joints[0].name, "Hinge_Door_FL");
-  assert.equal(asset.joints[0].ref.current, undefined);
+  assert.equal(asset.joints[0].ref.current, null);
   assert.deepEqual(asset.joints[0].bounds, [0, 1.22]);
   assert.equal(asset.joints[0].drives.length, 1);
 });
