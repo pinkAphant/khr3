@@ -5,13 +5,14 @@ import {
   CuboidCollider, CylinderCollider, RigidBody, TrimeshCollider, interactionGroups,
   useImpulseJoint, useRapier, type RapierRigidBody,
 } from "@react-three/rapier";
-import type { World } from "@dimforge/rapier3d-compat";
+import type { ImpulseJoint, World } from "@dimforge/rapier3d-compat";
 import { Line, Matrix4, Mesh, Points, Quaternion, Vector3, type Object3D } from "three";
 import { GLTFLoader, type GLTF } from "three/examples/jsm/loaders/GLTFLoader.js";
 import { clone } from "three/examples/jsm/utils/SkeletonUtils.js";
 import type {
-  KhrColliderDesc, KhrCollisionFilter, KhrGlbProps, KhrMotion, KhrNodeJoint,
-  KhrNodePhysicsExt, KhrRootPhysicsExt, KhrRootShapesExt,
+  KhrCollisionFilter, KhrGlbHandlers, KhrGlbProps, KhrLocalFrame, KhrMotion, KhrNodeJoint,
+  KhrNodePhysicsExt, KhrParsedAsset, KhrParsedBody, KhrParsedCollider, KhrParsedJoint,
+  KhrRootPhysicsExt, KhrRootShapesExt,
 } from "./types.js";
 
 const rules = { average: Rule.Average, minimum: Rule.Min, maximum: Rule.Max, multiply: Rule.Multiply };
@@ -36,27 +37,7 @@ export function resolveCollisionGroups(world: World, filter: KhrCollisionFilter)
   return interactionGroups(members, filter.collideWithSystems?.map(bit));
 }
 
-type ParsedCollider = {
-  data: KhrColliderDesc;
-  sensor: boolean;
-  index: number;
-  name: string;
-  position: Vector3;
-  quaternion: Quaternion;
-  scale: Vector3;
-};
-
-type ParsedBody = {
-  object: Object3D;
-  ref: RefObject<RapierRigidBody>;
-  motion?: KhrMotion;
-  position: Vector3;
-  rotation: Quaternion;
-  scale: Vector3;
-  colliders: ParsedCollider[];
-};
-
-function local(body: ParsedBody, node: Object3D) {
+function local(body: KhrParsedBody, node: Object3D): KhrLocalFrame {
   const inverse = body.rotation.clone().invert();
   return {
     position: node.getWorldPosition(new Vector3()).sub(body.position).applyQuaternion(inverse),
@@ -64,7 +45,32 @@ function local(body: ParsedBody, node: Object3D) {
   };
 }
 
-export function readScene({ parser, scene: sourceScene }: GLTF, src: string) {
+export function applyBodyMotion(body: RapierRigidBody, motion: KhrMotion, scale: Vector3) {
+  if (motion.linearVelocity) body.setLinvel(new Vector3(...motion.linearVelocity).applyQuaternion(body.rotation()), true);
+  if (motion.angularVelocity) body.setAngvel(new Vector3(...motion.angularVelocity).applyQuaternion(body.rotation()), true);
+  if (motion.mass === undefined && !motion.centerOfMass && !motion.inertiaDiagonal && !motion.inertiaOrientation) return;
+  body.recomputeMassPropertiesFromColliders();
+  const original = body.mass();
+  if (motion.mass !== undefined && motion.mass > 0 && original > 0) {
+    // Preserve Rapier's mass distribution and let it compute the new inertia.
+    for (let i = 0; i < body.numColliders(); i++) {
+      const collider = body.collider(i);
+      if (!collider.isSensor()) collider.setMass(motion.mass * collider.mass() / original);
+    }
+    body.recomputeMassPropertiesFromColliders();
+    if (!motion.centerOfMass && !motion.inertiaDiagonal && !motion.inertiaOrientation) return;
+  }
+  const mass = motion.mass ?? original;
+  if (!(mass > 0)) return;
+  const center = motion.centerOfMass ? new Vector3(...motion.centerOfMass).multiply(scale) : body.localCom();
+  const inertia = motion.inertiaDiagonal ? new Vector3(...motion.inertiaDiagonal) : body.principalInertia();
+  const frame = motion.inertiaOrientation ? new Quaternion(...motion.inertiaOrientation) : body.principalInertiaLocalFrame();
+  for (let i = 0; i < body.numColliders(); i++) body.collider(i).setDensity(0);
+  body.setAdditionalMassProperties(mass, center, inertia, frame, true);
+  body.recomputeMassPropertiesFromColliders();
+}
+
+export function readScene({ parser, scene: sourceScene }: GLTF, src: string): KhrParsedAsset {
   const warned = new Set<string>();
   const label = src.startsWith("data:") ? "embedded glTF" : src.split(/[?#]/, 1)[0];
   function warn(message: string) {
@@ -79,10 +85,10 @@ export function readScene({ parser, scene: sourceScene }: GLTF, src: string) {
   scene.updateMatrixWorld(true);
   const physics: KhrRootPhysicsExt = parser.json.extensions?.KHR_physics_rigid_bodies ?? {};
   const implicit: KhrRootShapesExt = parser.json.extensions?.KHR_implicit_shapes ?? {};
-  const nodes = new Map<number, { source: Object3D; node: Object3D; owner: ParsedBody }>();
-  const bodies: ParsedBody[] = [];
+  const nodes = new Map<number, { source: Object3D; node: Object3D; owner: KhrParsedBody }>();
+  const bodies: KhrParsedBody[] = [];
   const links: { index: number; data: KhrNodeJoint }[] = [];
-  const compoundTriggers: { index: number; owner: ParsedBody; name: string; childIndices: number[]; collisionFilter?: number }[] = [];
+  const compoundTriggers: { index: number; owner: KhrParsedBody; name: string; childIndices: number[]; collisionFilter?: number }[] = [];
   const claimedByCompound = new Set<number>();
 
   // Pre-scan compound trigger node lists so referenced leaf trigger geometries attach only once to the compound owner.
@@ -94,9 +100,9 @@ export function readScene({ parser, scene: sourceScene }: GLTF, src: string) {
     }
   }
 
-  function body(object: Object3D, motion?: KhrMotion): ParsedBody {
-    const b: ParsedBody = {
-      object, motion, colliders: [], ref: createRef<RapierRigidBody>() as RefObject<RapierRigidBody>,
+  function body(object: Object3D, motion?: KhrMotion): KhrParsedBody {
+    const b: KhrParsedBody = {
+      object, motion, colliders: [], ref: createRef<RapierRigidBody>(),
       position: object.getWorldPosition(new Vector3()),
       rotation: object.getWorldQuaternion(new Quaternion()),
       scale: object.getWorldScale(new Vector3()),
@@ -106,7 +112,7 @@ export function readScene({ parser, scene: sourceScene }: GLTF, src: string) {
   }
 
   const fixed = body(scene);
-  function walk(source: Object3D, node: Object3D, owner: ParsedBody) {
+  function walk(source: Object3D, node: Object3D, owner: KhrParsedBody) {
     const index = parser.associations.get(source)?.nodes;
     if (index !== undefined) {
       const ext: KhrNodePhysicsExt = rawNodes[index]?.extensions?.KHR_physics_rigid_bodies ?? {};
@@ -156,7 +162,7 @@ export function readScene({ parser, scene: sourceScene }: GLTF, src: string) {
     }
   }
 
-  const joints = links.flatMap(({ index, data }) => {
+  const joints: KhrParsedJoint[] = links.flatMap(({ index, data }) => {
     function skip(reason: string): never[] {
       warn(`Node ${index}: skipped joint ${data.joint} — ${reason}`);
       return [];
@@ -199,8 +205,20 @@ export function readScene({ parser, scene: sourceScene }: GLTF, src: string) {
       warn(`Node ${index}: skipped motor on joint ${data.joint} — unsupported axis, drive count or force cap`);
       drives = [];
     }
-    return [{ index, first: a.owner, second: b.owner, contacts: data.enableCollision ?? false,
-      a: frameA, b: frameB, spherical, axis, bounds, drives }];
+    return [{
+      index,
+      name: a.node.name || b.node.name,
+      ref: createRef<ImpulseJoint | undefined>() as RefObject<ImpulseJoint | undefined>,
+      first: a.owner,
+      second: b.owner,
+      contacts: data.enableCollision ?? false,
+      a: frameA,
+      b: frameB,
+      spherical,
+      axis,
+      bounds,
+      drives,
+    }];
   });
 
   // Resolve every body-local pose before detaching nested visuals from the clone.
@@ -216,9 +234,15 @@ export function readScene({ parser, scene: sourceScene }: GLTF, src: string) {
   return { scene, nodes, bodies, joints, physics, shapes: implicit.shapes, parser, warn };
 }
 
-type Asset = ReturnType<typeof readScene>;
-
-function Joint({ link }: { link: Asset["joints"][number] }) {
+export function KhrJoint({
+  link,
+  firstRef,
+  secondRef,
+}: {
+  link: KhrParsedJoint;
+  firstRef?: RefObject<RapierRigidBody | null>;
+  secondRef?: RefObject<RapierRigidBody | null>;
+}) {
   const { rapier } = useRapier();
   const { first, second, a, b, contacts, axis, spherical, bounds, drives } = link;
   const J = rapier.JointData;
@@ -228,24 +252,44 @@ function Joint({ link }: { link: Asset["joints"][number] }) {
     const direction = new Vector3().setComponent(axis % 3, 1).applyQuaternion(a.quaternion);
     return axis < 3 ? J.prismatic(a.position, b.position, direction) : J.revolute(a.position, b.position, direction);
   }
-  const ref = useImpulseJoint(first.ref, second.ref, descriptor());
+  const ref = useImpulseJoint(
+    (firstRef ?? first.ref) as RefObject<RapierRigidBody>,
+    (secondRef ?? second.ref) as RefObject<RapierRigidBody>,
+    descriptor(),
+  );
   useEffect(() => {
     const joint = ref.current;
+    (link.ref as { current: ImpulseJoint | undefined }).current = joint;
     if (!joint) return;
     joint.setContactsEnabled(contacts);
-    if (!(joint instanceof rapier.RevoluteImpulseJoint || joint instanceof rapier.PrismaticImpulseJoint)) return;
-    if (bounds) joint.setLimits(...bounds);
-    for (const drive of drives) {
-      joint.configureMotorModel(drive.mode === "force" ? rapier.MotorModel.ForceBased : rapier.MotorModel.AccelerationBased);
-      joint.configureMotor(drive.positionTarget ?? 0, drive.velocityTarget ?? 0, drive.stiffness ?? 0, drive.damping ?? 0);
+    if (joint instanceof rapier.RevoluteImpulseJoint || joint instanceof rapier.PrismaticImpulseJoint) {
+      if (bounds) joint.setLimits(...bounds);
+      for (const drive of drives) {
+        joint.configureMotorModel(drive.mode === "force" ? rapier.MotorModel.ForceBased : rapier.MotorModel.AccelerationBased);
+        joint.configureMotor(drive.positionTarget ?? 0, drive.velocityTarget ?? 0, drive.stiffness ?? 0, drive.damping ?? 0);
+      }
     }
-  }, [link, rapier, ref]);
+    return () => {
+      if (link.ref.current === joint) {
+        (link.ref as { current: ImpulseJoint | undefined }).current = undefined;
+      }
+    };
+  }, [link, rapier, ref, bounds, contacts, drives]);
   return null;
 }
 
-function ShapeCollider({ item, asset, onIntersectionEnter, onIntersectionExit }: {
-  item: ParsedCollider; asset: Asset;
-} & Pick<KhrGlbProps, "onIntersectionEnter" | "onIntersectionExit">) {
+export function KhrCollider({
+  item,
+  asset,
+  onIntersectionEnter,
+  onIntersectionExit,
+  onCollisionEnter,
+  onCollisionExit,
+  onContactForce,
+}: {
+  item: KhrParsedCollider;
+  asset: KhrParsedAsset;
+} & KhrGlbHandlers) {
   const { world } = useRapier();
   const { data, scale, sensor, position, quaternion } = item;
   const geo = data.geometry;
@@ -255,14 +299,14 @@ function ShapeCollider({ item, asset, onIntersectionEnter, onIntersectionExit }:
     const kind = sensor ? "sensor" : "collider";
     return asset.warn(`Node ${item.index} (${item.name}): skipped ${kind} — ${reason}`);
   }
-  const [x,y,z] = scale.toArray().map(Math.abs);
+  const [x, y, z] = scale.toArray().map(Math.abs);
   // PMNDRS uses the buffer identities to decide when to recreate a collider.
   const buffers = useMemo(() => {
     if (shape?.type === "plane") {
-      const {sizeX, sizeZ} = shape.plane ?? {};
+      const { sizeX, sizeZ } = shape.plane ?? {};
       if (!sizeX || !sizeZ) return "infinite plane";
-      const w = sizeX*x/2, d = sizeZ*z/2;
-      return { points: new Float32Array([-w,0,-d,w,0,-d,w,0,d,-w,0,d]), indices: new Uint32Array([0,2,1,0,3,2]) };
+      const w = sizeX * x / 2, d = sizeZ * z / 2;
+      return { points: new Float32Array([-w, 0, -d, w, 0, -d, w, 0, d, -w, 0, d]), indices: new Uint32Array([0, 2, 1, 0, 3, 2]) };
     }
     if (!target) return;
     const vertices: number[] = [], indices: number[] = [];
@@ -309,8 +353,13 @@ function ShapeCollider({ item, asset, onIntersectionEnter, onIntersectionExit }:
   const collisionGroups = filter ? resolveCollisionGroups(world, filter) : undefined;
   if (collisionGroups === null) return skip("Rapier collision groups exhausted");
   const props = {
-    position: position.toArray(), quaternion: quaternion.toArray(), sensor, name: item.name,
-    ...(sensor && { density: 0, onIntersectionEnter, onIntersectionExit }),
+    position: position.toArray(),
+    quaternion: quaternion.toArray(),
+    sensor,
+    name: item.name,
+    ...(sensor
+      ? { density: 0, onIntersectionEnter, onIntersectionExit }
+      : { onCollisionEnter, onCollisionExit, onContactForce }),
     ...(collisionGroups !== undefined && { collisionGroups }),
     ...(mat && { friction: mat.dynamicFriction ?? 0.6, restitution: mat.restitution ?? 0 }),
     ...(mat?.frictionCombine && { frictionCombineRule: rules[mat.frictionCombine] }),
@@ -321,9 +370,9 @@ function ShapeCollider({ item, asset, onIntersectionEnter, onIntersectionExit }:
   if (!shape) return skip("missing shape " + geo.shape);
   switch (shape.type) {
     case "box": {
-      const [w,h,d] = shape.box?.size ?? [1,1,1];
+      const [w, h, d] = shape.box?.size ?? [1, 1, 1];
       if (!(w > 0 && h > 0 && d > 0)) return skip("invalid box dimensions");
-      return <CuboidCollider {...props} args={[w*x/2,h*y/2,d*z/2]} />;
+      return <CuboidCollider {...props} args={[w * x / 2, h * y / 2, d * z / 2]} />;
     }
     case "sphere": {
       const radius = shape.sphere?.radius ?? 0.5;
@@ -358,48 +407,38 @@ function ShapeCollider({ item, asset, onIntersectionEnter, onIntersectionExit }:
   }
 }
 
-export function KhrGlb({ src, ref, onIntersectionEnter, onIntersectionExit, ...props }: KhrGlbProps) {
+export function KhrGlb({
+  src,
+  ref,
+  onAsset,
+  onIntersectionEnter,
+  onIntersectionExit,
+  onCollisionEnter,
+  onCollisionExit,
+  onContactForce,
+  ...props
+}: KhrGlbProps) {
   const gltf = useLoader(GLTFLoader, src);
   const asset = useMemo(() => readScene(gltf, src), [gltf, src]);
   useEffect(() => {
-    for (const {ref, motion, scale} of asset.bodies) {
-      if (!motion) continue;
-      const body = ref.current;
-      if (!body) continue;
-      if (motion.linearVelocity) body.setLinvel(new Vector3(...motion.linearVelocity).applyQuaternion(body.rotation()), true);
-      if (motion.angularVelocity) body.setAngvel(new Vector3(...motion.angularVelocity).applyQuaternion(body.rotation()), true);
-      if (motion.mass === undefined && !motion.centerOfMass && !motion.inertiaDiagonal && !motion.inertiaOrientation) continue;
-      body.recomputeMassPropertiesFromColliders();
-      const original = body.mass();
-      if (motion.mass !== undefined && motion.mass > 0 && original > 0) {
-        // Preserve Rapier's mass distribution and let it compute the new inertia.
-        for (let i = 0; i < body.numColliders(); i++) {
-          const collider = body.collider(i);
-          if (!collider.isSensor()) collider.setMass(motion.mass * collider.mass() / original);
-        }
-        body.recomputeMassPropertiesFromColliders();
-        if (!motion.centerOfMass && !motion.inertiaDiagonal && !motion.inertiaOrientation) continue;
-      }
-      const mass = motion.mass ?? original;
-      if (!(mass > 0)) continue;
-      const center = motion.centerOfMass ? new Vector3(...motion.centerOfMass).multiply(scale) : body.localCom();
-      const inertia = motion.inertiaDiagonal ? new Vector3(...motion.inertiaDiagonal) : body.principalInertia();
-      const frame = motion.inertiaOrientation ? new Quaternion(...motion.inertiaOrientation) : body.principalInertiaLocalFrame();
-      for (let i = 0; i < body.numColliders(); i++) body.collider(i).setDensity(0);
-      body.setAdditionalMassProperties(mass, center, inertia, frame, true);
-      body.recomputeMassPropertiesFromColliders();
+    for (const { ref: bodyRef, motion, scale } of asset.bodies) {
+      if (!motion || !bodyRef.current) continue;
+      applyBodyMotion(bodyRef.current, motion, scale);
     }
-  }, [asset]);
+    onAsset?.(asset);
+  }, [asset, onAsset]);
   return <group {...props} ref={ref} dispose={null}>
     <primitive object={asset.scene} />
-    {asset.bodies.map(({ object, motion, position, rotation, colliders, ref }) =>
-      <RigidBody key={object.uuid} ref={ref} name={object.name} colliders={false}
+    {asset.bodies.map(({ object, motion, position, rotation, colliders, ref: bodyRef }) =>
+      <RigidBody key={object.uuid} ref={bodyRef as RefObject<RapierRigidBody>} name={object.name} colliders={false}
         type={!motion ? "fixed" : motion.isKinematic ? "kinematicVelocity" : "dynamic"}
         position={position.toArray()} quaternion={rotation.toArray()} gravityScale={motion?.gravityFactor ?? 1}>
         {motion && <primitive object={object} />}
-        {colliders.map((item,i) => <ShapeCollider key={i} item={item} asset={asset}
-          onIntersectionEnter={onIntersectionEnter} onIntersectionExit={onIntersectionExit} />)}
+        {colliders.map((item, i) => <KhrCollider key={i} item={item} asset={asset}
+          onIntersectionEnter={onIntersectionEnter} onIntersectionExit={onIntersectionExit}
+          onCollisionEnter={onCollisionEnter} onCollisionExit={onCollisionExit}
+          onContactForce={onContactForce} />)}
       </RigidBody>)}
-    {asset.joints.map(link => <Joint key={asset.scene.uuid + link.index} link={link} />)}
+    {asset.joints.map(link => <KhrJoint key={asset.scene.uuid + link.index} link={link} />)}
   </group>;
 }

@@ -1,13 +1,28 @@
-import type { Ref } from "react";
-import type { Group } from "three";
+import type { Ref, RefObject } from "react";
+import type { Group, Object3D, Quaternion, Vector3 } from "three";
 import type { ThreeElements } from "@react-three/fiber";
-import type { IntersectionEnterHandler, IntersectionExitHandler } from "@react-three/rapier";
+import type {
+  ContactForceHandler,
+  CollisionEnterHandler,
+  CollisionExitHandler,
+  IntersectionEnterHandler,
+  IntersectionExitHandler,
+  RapierRigidBody,
+} from "@react-three/rapier";
+import type { ImpulseJoint } from "@dimforge/rapier3d-compat";
 
-export type KhrGlbProps = Omit<ThreeElements["group"], "children" | "ref"> & {
-  ref?: Ref<Group>;
-  src: string;
+export type KhrGlbHandlers = {
   onIntersectionEnter?: IntersectionEnterHandler;
   onIntersectionExit?: IntersectionExitHandler;
+  onCollisionEnter?: CollisionEnterHandler;
+  onCollisionExit?: CollisionExitHandler;
+  onContactForce?: ContactForceHandler;
+};
+
+export type KhrGlbProps = Omit<ThreeElements["group"], "children" | "ref"> & KhrGlbHandlers & {
+  ref?: Ref<Group>;
+  src: string;
+  onAsset?: (asset: KhrParsedAsset) => void;
 };
 
 type XYZ = [number, number, number];
@@ -70,18 +85,20 @@ export interface KhrJointLimit {
   damping?: number;
 }
 
+export interface KhrJointDrive {
+  type: "linear" | "angular";
+  axis: number;
+  mode: "force" | "acceleration";
+  positionTarget?: number;
+  velocityTarget?: number;
+  stiffness?: number;
+  damping?: number;
+  maxForce?: number;
+}
+
 export interface KhrJointDesc {
   limits?: KhrJointLimit[];
-  drives?: {
-    type: "linear" | "angular";
-    axis: number;
-    mode: "force" | "acceleration";
-    positionTarget?: number;
-    velocityTarget?: number;
-    stiffness?: number;
-    damping?: number;
-    maxForce?: number;
-  }[];
+  drives?: KhrJointDrive[];
 }
 
 export interface KhrNodeJoint {
@@ -105,4 +122,55 @@ export interface KhrRootPhysicsExt {
 
 export interface KhrRootShapesExt {
   shapes?: KhrImplicitShape[];
+}
+
+export interface KhrParsedCollider {
+  data: KhrColliderDesc;
+  sensor: boolean;
+  index: number;
+  name: string;
+  position: Vector3;
+  quaternion: Quaternion;
+  scale: Vector3;
+}
+
+export interface KhrParsedBody {
+  object: Object3D;
+  ref: RefObject<RapierRigidBody | null>;
+  motion?: KhrMotion;
+  position: Vector3;
+  rotation: Quaternion;
+  scale: Vector3;
+  colliders: KhrParsedCollider[];
+}
+
+export interface KhrLocalFrame {
+  position: Vector3;
+  quaternion: Quaternion;
+}
+
+export interface KhrParsedJoint {
+  index: number;
+  name: string;
+  ref: RefObject<ImpulseJoint | undefined>;
+  first: KhrParsedBody;
+  second: KhrParsedBody;
+  contacts: boolean;
+  a: KhrLocalFrame;
+  b: KhrLocalFrame;
+  spherical: boolean;
+  axis: number | undefined;
+  bounds: [number, number] | undefined;
+  drives: KhrJointDrive[];
+}
+
+export interface KhrParsedAsset {
+  scene: Object3D;
+  nodes: Map<number, { source: Object3D; node: Object3D; owner: KhrParsedBody }>;
+  bodies: KhrParsedBody[];
+  joints: KhrParsedJoint[];
+  physics: KhrRootPhysicsExt;
+  shapes: KhrImplicitShape[] | undefined;
+  parser: { json: unknown; associations: Map<unknown, { nodes?: number } | undefined> };
+  warn: (message: string) => null;
 }

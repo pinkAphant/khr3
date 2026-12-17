@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { Group, Object3D, Quaternion } from "three";
-import { readScene, resolveCollisionGroups } from "../dist/KhrGlb.js";
+import { KhrGlb, KhrCollider, KhrJoint, applyBodyMotion, readScene, resolveCollisionGroups } from "../dist/index.js";
 
 function makeFakeGltf(build) {
   const root = new Group();
@@ -168,4 +168,41 @@ test("4. resolveCollisionGroups allocates up to 16 named systems per Rapier worl
   }
   const exhausted = resolveCollisionGroups(fakeWorld, { collisionSystems: ["sys_16"] });
   assert.equal(exhausted, null);
+});
+
+test("5. index.js exports composable vehicle/assembly primitives and initializes joint refs + names", () => {
+  assert.equal(typeof KhrGlb, "function");
+  assert.equal(typeof KhrCollider, "function");
+  assert.equal(typeof KhrJoint, "function");
+  assert.equal(typeof applyBodyMotion, "function");
+
+  const gltf = makeFakeGltf(({ root, addNode }) => {
+    const chassis = addNode("Chassis", root, { motion: { mass: 1100 }, collider: { shape: 0, geometry: { shape: 0 } } });
+    const door = addNode("Door_FL", root, { motion: { mass: 22 }, collider: { geometry: { shape: 0 } } }, { position: [0.9, 0, 0.5] });
+    const doorPivot = addNode("Pivot_Door_FL", door.obj, undefined);
+    addNode("Hinge_Door_FL", chassis.obj, {
+      joint: { connectedNode: doorPivot.index, joint: 0, enableCollision: false },
+    }, { position: [0.9, 0, 0.5] });
+    return {
+      physics: {
+        physicsJoints: [{
+          limits: [
+            { linearAxes: [0, 1, 2], min: 0, max: 0 },
+            { angularAxes: [0, 2], min: 0, max: 0 },
+            { angularAxes: [1], min: 0, max: 1.22 },
+          ],
+          drives: [{ type: "angular", axis: 1, mode: "acceleration", positionTarget: 0, stiffness: 180, damping: 24 }],
+        }],
+      },
+      shapes: [{ type: "box", box: { size: [1, 1, 1] } }],
+    };
+  });
+
+  const asset = readScene(gltf, "mattress-car.glb");
+  assert.equal(asset.bodies.length, 2);
+  assert.equal(asset.joints.length, 1);
+  assert.equal(asset.joints[0].name, "Hinge_Door_FL");
+  assert.equal(asset.joints[0].ref.current, undefined);
+  assert.deepEqual(asset.joints[0].bounds, [0, 1.22]);
+  assert.equal(asset.joints[0].drives.length, 1);
 });
