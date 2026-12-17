@@ -1,0 +1,61 @@
+name: GitHub Release
+on:
+  push:
+    branches: [main]
+    paths: ['releases/v*.md']
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency: khr3-release
+
+jobs:
+  release:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
+        with:
+          node-version: 24
+          package-manager-cache: false
+      - name: Check version and release notes
+        run: |
+          version=$(node -p "require('./package.json').version")
+          [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          test -s "releases/v$version.md"
+          if git rev-parse --verify --quiet "refs/tags/v$version"; then
+            echo "Tag v$version already exists"
+            exit 1
+          fi
+          echo "VERSION=$version" >> "$GITHUB_ENV"
+      - run: npm ci
+      - run: npm run typecheck
+      - run: npm run build
+      - name: Pack all four packages
+        run: |
+          mkdir artifacts
+          npm pack --workspaces --include-workspace-root --ignore-scripts --pack-destination artifacts
+          cd artifacts
+          for name in r3f world c12 roads; do
+            archive="khr3-$name-$VERSION.tgz"
+            tar -tzf "$archive" > "$RUNNER_TEMP/files"
+            grep -Fx package/dist/index.js "$RUNNER_TEMP/files"
+            grep -Fx package/dist/index.d.ts "$RUNNER_TEMP/files"
+          done
+          sha256sum *.tgz > SHA256SUMS
+      - name: Publish and verify release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          tag="v$VERSION"
+          gh release create "$tag" artifacts/khr3-{r3f,world,c12,roads}-$VERSION.tgz artifacts/SHA256SUMS \
+            --target "$GITHUB_SHA" --title "KHR3 $tag" --notes-file "releases/$tag.md"
+          gh release view "$tag" --json url,assets,isDraft --jq '{url, isDraft, files: [.assets[].name]}'
+          gh release download "$tag" --dir "$RUNNER_TEMP/download"
+          cd "$RUNNER_TEMP/download"
+          sha256sum -c "$GITHUB_WORKSPACE/artifacts/SHA256SUMS"
