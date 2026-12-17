@@ -1,10 +1,10 @@
-# KHR3 0.10.0 verification and limitations
+# KHR3 0.11.0 verification and limitations
 
-This checkout preserves the four-package architecture: glTF extension loading and authoring in Core, exact modular construction in C12, road geometry in Roads, and heightfield terrain in World. Rapier owns the simulation.
+One @khr3/core archive includes glTF extension loading and authoring in Core, exact modular construction in C12, road geometry in Roads, and heightfield terrain in World. Rapier owns the simulation.
 
 ## Corrections and migration
 
-- The React adapter uses collider geometry and density for Rapier mass, center of mass and inertia. It retains authored mass properties as metadata. This behavior change from 0.9 warrants a pre-1.0 minor release. All four packages use 0.10.0 together.
+- The React adapter uses collider geometry and density for Rapier mass, center of mass and inertia. It retains authored mass properties as metadata. This behavior change from 0.9 warrants a pre-1.0 minor release. The three build workspaces are private.
 - Strict TypeScript consumers no longer need the previous test-only private-path mapping. The shipped React entry supplies React Three Rapier 2.2's missing math aliases through Rapier's public types. No dependency files are patched.
 - Reproduced: glTF 2.1 was rejected by the byte loader but accepted by the production plugin. All loading paths now enforce the supported document/minimum-version boundary. Existing 2.0 fixtures still load.
 - The former browser check used uncompressed KTX2Exporter output. It could not verify Basis decoding. The replacement tests real ETC1S and UASTC payloads, worker/WASM transcoding, GPU upload/readback, preload and the mounted hook. CI and publication require them.
@@ -23,7 +23,7 @@ npm run test:browser
 npm run bench --workspace @khr3/c12
 ```
 
-`npm test` packs the release files and installs them into an isolated temporary application. It first installs Core with Three.js alone, then adds all four packages and the pinned React/Rapier peers. It strictly compiles and executes all 23 README/API examples without TypeScript path aliases or `skipLibCheck`.
+`npm test` packs the release files and installs them into an isolated temporary application. It first installs Core with Three.js alone, then adds the pinned React/Rapier peers. It strictly compiles and executes all 23 README/API examples without TypeScript path aliases or `skipLibCheck`.
 
 | Runtime check | Evidence exercised |
 | --- | --- |

@@ -4,11 +4,12 @@ on:
   workflow_dispatch:
     inputs:
       version:
-        description: Exact version shared by all four packages
+        description: Exact @khr3/core version
         required: true
         type: string
   push:
     tags: ["v*"]
+    branches: [main]
 
 permissions:
   id-token: write
@@ -20,7 +21,10 @@ concurrency:
 
 jobs:
   publish:
-    if: github.event_name == 'push' || github.ref == 'refs/heads/main'
+    if: >-
+      startsWith(github.ref, 'refs/tags/v') ||
+      (github.ref == 'refs/heads/main' && (github.event_name == 'workflow_dispatch' ||
+      github.event.head_commit.message == 'Release @khr3/core 0.11.0'))
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -29,51 +33,39 @@ jobs:
           node-version: "24"
           registry-url: "https://registry.npmjs.org"
           package-manager-cache: false
-      - name: Check all package names and versions
+      - name: Check core package name and version
         env:
-          VERSION: ${{ inputs.version }}
+          VERSION: ${{ inputs.version || '0.11.0' }}
         run: |
           node <<'NODE'
           const { version } = require('./package.json')
-          const matches = process.env.GITHUB_EVENT_NAME === 'push'
+          const matches = process.env.GITHUB_REF_TYPE === 'tag'
             ? process.env.GITHUB_REF_NAME === 'v' + version
             : process.env.VERSION === version
           if (!matches) throw Error('Release version mismatch')
-          for (const name of ['core', 'c12', 'roads', 'world']) {
-            const pkg = require(name === 'core' ? './package.json' : './' + name + '/package.json')
-            if (pkg.name !== '@khr3/' + name || pkg.version !== version)
-              throw Error('Manifest mismatch for ' + name)
-          }
+          if (require('./package.json').name !== '@khr3/core') throw Error('Wrong package')
           NODE
       - run: npm install -g npm@12.2.3
       - run: npm --version
       - run: npm ci
       - run: npm run typecheck
       - run: npm run build
-      - name: Check all four installed archives
+      - name: Check the installed core archive
         run: npm test -- "$RUNNER_TEMP/tested"
       - run: npx playwright install --with-deps chromium
       - run: npm run test:browser
-      - name: Publish missing versions from the tested archives
+      - name: Publish the tested core archive if missing
         shell: bash
         run: |
           version=$(node -p "require('./package.json').version")
-          failed=0
-          for name in core c12 roads world; do
-            pkg="@khr3/$name"
-            archive="$RUNNER_TEMP/tested/khr3-$name-$version.tgz"
-            test -s "$archive"
-            versions=$(npm view "$pkg" versions --json --prefer-online)
-            exists=$(node -p 'const v = JSON.parse(process.argv[1]); [v].flat().includes(process.argv[2])' "$versions" "$version")
-            if [[ "$exists" == true ]]; then
-              echo "$pkg@$version is already published. Skipping."
-              continue
-            fi
-            if ! npm publish "$archive" --access public --ignore-scripts; then
-              echo "::error::Failed to publish $pkg@$version. See the npm registry response above."
-              failed=1
-            fi
-          done
-          exit "$failed"
-      - name: Verify all four published packages
+          archive="$RUNNER_TEMP/tested/khr3-core-$version.tgz"
+          test -s "$archive"
+          versions=$(npm view @khr3/core versions --json --prefer-online)
+          exists=$(node -p 'const v = JSON.parse(process.argv[1]); [v].flat().includes(process.argv[2])' "$versions" "$version")
+          if [[ "$exists" != true ]]; then
+            channel=latest
+            if [[ "$version" == *-* ]]; then channel=next; fi
+            npm publish "$archive" --access public --ignore-scripts --tag "$channel"
+          fi
+      - name: Verify the published core archive
         run: npm run test:published

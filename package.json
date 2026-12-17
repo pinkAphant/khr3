@@ -1,7 +1,7 @@
 {
   "name": "@khr3/core",
-  "version": "0.10.0",
-  "description": "Load and export KHR_physics_rigid_bodies and KHR_implicit_shapes with Three.js",
+  "version": "0.11.0",
+  "description": "Three.js glTF physics, React Three Rapier assemblies, C12 construction, roads and terrain",
   "license": "MIT",
   "type": "module",
   "sideEffects": false,
@@ -21,7 +21,19 @@
       "types": "./dist/react.d.ts",
       "import": "./dist/react.js"
     },
-    "./package.json": "./package.json"
+    "./package.json": "./package.json",
+    "./c12": {
+      "types": "./c12/dist/index.d.ts",
+      "import": "./c12/dist/index.js"
+    },
+    "./roads": {
+      "types": "./roads/dist/index.d.ts",
+      "import": "./roads/dist/index.js"
+    },
+    "./world": {
+      "types": "./world/dist/index.d.ts",
+      "import": "./world/dist/index.js"
+    }
   },
   "files": [
     "dist/*.js",
@@ -32,7 +44,19 @@
     "dist/react/{KhrAssembly,KhrCollider,useKhrGlb,rapier-compat}.d.ts",
     "docs",
     "LICENSE",
-    "README.md"
+    "README.md",
+    "c12/dist",
+    "c12/README.md",
+    "c12/docs",
+    "c12/LICENSE",
+    "roads/dist",
+    "roads/README.md",
+    "roads/docs",
+    "roads/LICENSE",
+    "world/dist",
+    "world/README.md",
+    "world/docs",
+    "world/LICENSE"
   ],
   "publishConfig": {
     "access": "public"
@@ -104,5 +128,8 @@
   "allowScripts": {
     "esbuild@0.28.2": true,
     "fsevents@2.3.3": true
+  },
+  "dependencies": {
+    "math": "0.1.0"
   }
 }

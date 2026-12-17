@@ -1,9 +1,9 @@
-# @khr3/roads
+# @khr3/core/roads
 
 Connect a pair of road edges, cut a junction and query the resulting pavement. The output is indexed triangle geometry in metres. You can use the same positions and indices for a visible surface and a static collision mesh.
 
 ```sh
-npm install @khr3/roads
+npm install @khr3/core
 ```
 
 ## Build a T-junction
@@ -11,7 +11,7 @@ npm install @khr3/roads
 Start with a 6 m wide road running along +Z. Open its left edge from metre 47 to 53 and run a side road towards +X. The two roads share a surface where they meet.
 
 ```ts
-import { buildRoadNetwork, connectBranch, connectRoad } from "@khr3/roads";
+import { buildRoadNetwork, connectBranch, connectRoad } from "@khr3/core/roads";
 
 const main = connectRoad(
   [[-3, 2, 0], [3, 2, 0]],

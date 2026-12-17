@@ -37,9 +37,6 @@
     "url": "git+https://github.com/pinkAphant/khr3.git",
     "directory": "c12"
   },
-  "publishConfig": {
-    "access": "public"
-  },
   "scripts": {
     "bench": "node bench/placement.mjs",
     "typecheck": "tsc --noEmit -p tsconfig.build.json",
@@ -52,5 +49,6 @@
     "@types/node": "^22.0.0",
     "tsx": "^4.21.0",
     "typescript": "^5.8.0"
-  }
+  },
+  "private": true
 }

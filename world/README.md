@@ -1,9 +1,9 @@
-# @khr3/world
+# @khr3/core/world
 
 Generate a terrain tile from a seed, edit its elevations and check whether a building fits the slope. The same grid supplies render geometry and Rapier collision data.
 
 ```sh
-npm install @khr3/world
+npm install @khr3/core
 ```
 
 ## Lower one vertex and check a building site
@@ -11,7 +11,7 @@ npm install @khr3/world
 This 65 × 65 grid covers 64 × 64 metres. Lower the vertex at (8, 12) by 2 m and test a 3 m square around it. The footprint check sees the depression even when all four corners are level.
 
 ```ts
-import { makeTerrain, height, terrainMesh, terrainSurface, canPlaceOnTerrain, sampleRapierHeightfield } from "@khr3/world";
+import { makeTerrain, height, terrainMesh, terrainSurface, canPlaceOnTerrain, sampleRapierHeightfield } from "@khr3/core/world";
 
 const tile = makeTerrain(42, {
     originX: 0, originZ: 0, columns: 65, rows: 65, spacing: 1,
@@ -41,6 +41,6 @@ Queries read edits immediately. Regenerate the mesh and column-major samples and
 
 ## Package imports
 
-Replace imports from `@khr3/world/terrain` with `@khr3/world`. The function names stay the same.
+Replace imports from `@khr3/world/terrain` with `@khr3/core/world`. The function names stay the same.
 
 [API reference · triangle sampling, tile seams and collider placement](https://github.com/pinkAphant/khr3/blob/main/world/docs/api-reference.md)

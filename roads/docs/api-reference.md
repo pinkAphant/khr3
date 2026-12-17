@@ -1,13 +1,13 @@
-# @khr3/roads API reference
+# @khr3/core/roads API reference
 
-Install with `npm install @khr3/roads`. Use `connectRoad` for fixed entrances, branches and junctions. Use `roadFromPoints` or `growRoad` for a centreline you want to sample along a path.
+Install with `npm install @khr3/core`. Use `connectRoad` for fixed entrances, branches and junctions. Use `roadFromPoints` or `growRoad` for a centreline you want to sample along a path.
 
 ## Route between two spans
 
 A `Point` is an XYZ tuple in metres with Y up. A `Span` is a pair of points ordered from right to left in the direction of travel. Facing +Z, left is +X. Both spans follow the same direction. The midpoint sets the centre, the horizontal separation sets the width and the height difference sets the bank.
 
 ```ts
-import { connectRoad } from "@khr3/roads";
+import { connectRoad } from "@khr3/core/roads";
 
 const road = connectRoad(
   [[-3, 0, 0], [3, 0, 0]],
@@ -42,7 +42,7 @@ For width and bank, t runs from 0 to 1 along the route. A positive bank raises t
 `branchSpan(host, side, fromS, toS)` returns the outward-facing span on the chosen edge. Use increasing stations within the host. `connectBranch` builds that span and routes to the supplied end. Its `RoadLink` stores both roads and their connecting stations.
 
 ```ts
-import { connectRoad, connectBranch, buildRoadNetwork } from "@khr3/roads";
+import { connectRoad, connectBranch, buildRoadNetwork } from "@khr3/core/roads";
 
 const host = connectRoad([[-3, 0, 0], [3, 0, 0]], [[-3, 0, 100], [3, 0, 100]]);
 const link = connectBranch(host, "left", 47, 53, [[80, 0, 53], [80, 0, 47]]);
@@ -56,7 +56,7 @@ Pass the same road objects to the network that you used to create the link. Incl
 ## Cross at grade or pass overhead
 
 ```ts
-import { buildRoadNetwork, connectCrossing, connectRoad } from "@khr3/roads";
+import { buildRoadNetwork, connectCrossing, connectRoad } from "@khr3/core/roads";
 
 const north = connectRoad([[-3, 0, 0], [3, 0, 0]], [[-3, 0, 100], [3, 0, 100]]);
 const east = (y: number) =>
@@ -93,7 +93,7 @@ A lot polygon needs at least three finite `[x, z]` pairs. Clearance is horizonta
 ## Sample a spline
 
 ```ts
-import { roadFromPoints, maxGrade } from "@khr3/roads";
+import { roadFromPoints, maxGrade } from "@khr3/core/roads";
 
 const path = roadFromPoints([[0, 0, 0], [0, 1, 30], [10, 1, 60]], 3, 0.5);
 console.log(path.at(path.length / 2).tangent, maxGrade(path));

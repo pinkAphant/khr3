@@ -2,9 +2,9 @@ import assert from 'node:assert/strict';
 import { packJsonToGlb, parseGlbJson } from '@khr3/core';
 import { KhrAssembly, useKhrGlb } from '@khr3/core/react';
 import { fromInt, toFloat, applyBlueprint, createPlacementIndex, latticePose, previewPlacement, removePiece, worldSockets,
-  placePiece, poseToJSON, poseFromJSON, poseEq, type PieceKind } from '@khr3/c12';
-import { connectRoad, buildRoadNetwork, connectCrossing } from '@khr3/roads';
-import { makeTerrain, sampleRapierHeightfield, terrainSurface, terrainMesh, canPlaceOnTerrain } from '@khr3/world';
+  placePiece, poseToJSON, poseFromJSON, poseEq, type PieceKind } from '@khr3/core/c12';
+import { connectRoad, buildRoadNetwork, connectCrossing } from '@khr3/core/roads';
+import { makeTerrain, sampleRapierHeightfield, terrainSurface, terrainMesh, canPlaceOnTerrain } from '@khr3/core/world';
 import RAPIER from '@dimforge/rapier3d-compat';
 
 const scene = { asset: { version: '2.0' }, scenes: [{ nodes: [0] }], nodes: [{ name: 'root' }] };

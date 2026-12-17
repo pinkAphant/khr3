@@ -6,7 +6,7 @@ import { Scene, Object3D } from 'three';
 import { exportKhrGlb, loadKhrGlb, disposeKhrBundle, packJsonToGlb } from '@khr3/core';
 import { KhrAssembly } from '@khr3/core/react';
 import RAPIER from '@dimforge/rapier3d-compat';
-import { connectRoad, buildRoadNetwork } from '@khr3/roads';
+import { connectRoad, buildRoadNetwork } from '@khr3/core/roads';
 
 globalThis.IS_REACT_ACT_ENVIRONMENT = true;
 const scene = new Scene();

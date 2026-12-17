@@ -1,6 +1,6 @@
-# `@khr3/c12` API and Configuration Guide
+# `@khr3/core/c12` API and Configuration Guide
 
-Import the public functions and types from `@khr3/c12`. The exact arithmetic, placement and batching functions have no runtime dependencies.
+Import the public functions and types from `@khr3/core/c12`. The exact arithmetic, placement and batching functions have no runtime dependencies.
 
 ## Place a wall and save its pose
 
@@ -8,7 +8,7 @@ Import the public functions and types from `@khr3/c12`. The exact arithmetic, pl
 import {
   createPlacementIndex, latticePose, placePiece, poseEq, poseFromJSON,
   poseToJSON, previewPlacement, removePiece, worldSockets
-} from "@khr3/c12";
+} from "@khr3/core/c12";
 
 const index = createPlacementIndex();
 const base = latticePose(0, 0);
@@ -73,7 +73,7 @@ Additional helpers exported on `Ex`: `add`, `neg`, `sub`, `mul`, `scale`, `half`
 ## Vectors, Yaws, and Rotations (`rotation`)
 
 ```ts
-import type { Exact, ExactJSON } from "@khr3/c12";
+import type { Exact, ExactJSON } from "@khr3/core/c12";
 
 export interface ExactVec3 {
   readonly x: Exact;
@@ -111,7 +111,7 @@ Vector helpers: `V_ZERO`, `vec`, `vAdd`, `vSub`, `vNeg`, `vScale`, `vDot`, `vCro
 ## Rigid Transforms & Lattice (`transform`)
 
 ```ts
-import type { ExactMat3, ExactMat3JSON, ExactVec3, ExactVec3JSON } from "@khr3/c12";
+import type { ExactMat3, ExactMat3JSON, ExactVec3, ExactVec3JSON } from "@khr3/core/c12";
 
 export interface ExactTransform {
   readonly rot: ExactMat3;
@@ -141,7 +141,7 @@ export interface ExactTransformJSON {
 ## Pieces & Socket Snapping (`pieces` & `piecePlacement`)
 
 ```ts
-import type { ExactVec3, ExactVec3JSON, Yaw } from "@khr3/c12";
+import type { ExactVec3, ExactVec3JSON, Yaw } from "@khr3/core/c12";
 
 export const PIECE_KINDS = [
   "FoundationSquare", "FoundationTriangle", "Street", "Wall",
@@ -221,7 +221,7 @@ Blueprints return `{ ok: true }` or `{ ok: false, step, id, reason }`. Step indi
 ## Instancing (`instancing`)
 
 ```ts
-import type { PieceKind } from "@khr3/c12";
+import type { PieceKind } from "@khr3/core/c12";
 
 export interface InstanceBatch {
   kind: PieceKind;

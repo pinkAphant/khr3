@@ -1,9 +1,9 @@
-# @khr3/c12
+# @khr3/core/c12
 
 Snap pieces to a 3 m building grid, check structural support, and turn the result into instance matrices. C12 keeps placement exact through twelve 30° rotations. Convert to floating point when you send a pose to the renderer or physics engine.
 
 ```sh
-npm install @khr3/c12
+npm install @khr3/core
 ```
 
 ## Place a two-storey hall
@@ -14,7 +14,7 @@ The hall is two modules wide and three deep, so its footprint measures 6 × 9 m.
 import {
   applyBlueprint, buildFootprint, createPlacementIndex,
   instanceBatches, latticePose
-} from "@khr3/c12";
+} from "@khr3/core/c12";
 
 const index = createPlacementIndex();
 const hall = buildFootprint("hall", latticePose(0, 0), 2, 3, 2);
@@ -33,11 +33,11 @@ Every batch contains `count` column-major 4 × 4 transforms for one kind of piec
 
 ## Join two street pads
 
-Install `@khr3/roads` for this example. The pad centres are 33 m apart. Each pad occupies 1.5 m of the gap, leaving 30 m between their facing edges.
+Use the roads entry from the same package. The pad centres are 33 m apart. Each pad occupies 1.5 m of the gap, leaving 30 m between their facing edges.
 
 ```ts
-import { edgeSpan, latticePose, worldSockets } from "@khr3/c12";
-import { connectRoad } from "@khr3/roads";
+import { edgeSpan, latticePose, worldSockets } from "@khr3/core/c12";
+import { connectRoad } from "@khr3/core/roads";
 
 const start = worldSockets("Street", latticePose(0, 0))[0];
 const end = worldSockets("Street", latticePose(0, 132))[2];

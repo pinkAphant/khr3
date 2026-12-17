@@ -1,11 +1,11 @@
-# @khr3/world terrain reference
+# @khr3/core/world terrain reference
 
-Use `npm install @khr3/world` and import from `@khr3/world`. Coordinates are in metres, with Y up. The package returns arrays that work without a renderer or physics engine.
+Use `npm install @khr3/core` and import from `@khr3/core/world`. Coordinates are in metres, with Y up. The package returns arrays that work without a renderer or physics engine.
 
 ## Generate a tile and sample a point
 
 ```ts
-import { makeTerrain, terrainSurface, height, terrainNormal } from "@khr3/world";
+import { makeTerrain, terrainSurface, height, terrainNormal } from "@khr3/core/world";
 
 const tile = makeTerrain(42, {
   originX: 100, originZ: -20, columns: 5, rows: 3, spacing: 2,
@@ -31,7 +31,7 @@ Each cell splits from its +X corner to its +Z corner. For local cell fractions u
 ## Check the entire footprint
 
 ```ts
-import { canPlaceOnTerrain, makeTerrain } from "@khr3/world";
+import { canPlaceOnTerrain, makeTerrain } from "@khr3/core/world";
 
 const ground = makeTerrain(1, {
   originX: 0, originZ: 0, columns: 5, rows: 5, spacing: 1, amplitude: 0
@@ -58,7 +58,7 @@ Install `three` and `@dimforge/rapier3d-compat` for this integration. Call the f
 ```ts
 import { BufferAttribute, BufferGeometry } from "three";
 import RAPIER from "@dimforge/rapier3d-compat";
-import { terrainMesh, sampleRapierHeightfield, type Heightfield } from "@khr3/world";
+import { terrainMesh, sampleRapierHeightfield, type Heightfield } from "@khr3/core/world";
 
 export function surfaces(tile: Heightfield) {
   const { positions, indices } = terrainMesh(tile);
