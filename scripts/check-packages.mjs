@@ -11,7 +11,7 @@ try {
   const version = JSON.parse(readFileSync('package.json', 'utf8')).version;
   const report = execFileSync('npm', ['pack', '--json', '--ignore-scripts',
     ...(published ? [`@khr3/core@${version}`] : []), '--pack-destination', cwd]);
-  const packages = JSON.parse(report);
+  const packages = Object.values(JSON.parse(report));
   assert.equal(packages.length, 1);
   const [pkg] = packages;
   assert.equal(pkg.name, '@khr3/core');
