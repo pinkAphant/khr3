@@ -47,7 +47,7 @@ A `KhrExportNodeSpec` names an exported node and supplies the data you want atta
 | `motion` | Give a moving body its mass and optional initial velocities. Use `isKinematic: true` for a body driven by the host. Omit motion for a static collider with no moving ancestor. |
 | `collider` | Supply a primitive `shape` or a `meshNodeName` with `convexHull`. Material settings include friction, restitution and their combine modes. |
 | `trigger` | Supply one geometry source as for a collider. A trigger reports overlap without contact response. |
-| `joint` | Supply `connectedNodeName` and a kind of `fixed`, `revolute` or `prismatic`. Set the axis in the child attachment frame. Limits are a lower and upper pair. |
+| `joint` | Supply `connectedNodeName` and a kind of `fixed`, `spherical`, `revolute` or `prismatic`. Set the axis in the child attachment frame. Limits are a lower and upper pair. |
 | `extras`, `extensions` | Store node metadata and additional extension data. |
 
 Box `size` holds the three full lengths. A sphere takes `radius`. Capsules and cylinders take `height`, `radiusTop` and `radiusBottom`. A plane takes `sizeX`, `sizeZ` and `doubleSided`. Mesh colliders refer to an exported mesh by name. On load, a convex hull supplies vertex positions and a triangle mesh supplies positions and indices.
@@ -125,7 +125,7 @@ export function Doorway({ url }: { url: string }) {
 - For a single collider under a Rapier rigid body, pass a loaded collider spec as the `c` prop to `KhrCollider`. Disable automatic colliders on that body if you supply the whole collision shape yourself.
 - `useKhrGlb(url, options?)` suspends while loading and manages its mounted clone. For browser preloads pass `useKhrGlb.preload(url, { renderer: gl })` for KTX2 support, or set `ktx2TranscoderPath: false` on both calls for assets without KTX2. Without a renderer, browser preloading with KTX2 enabled waits for the mounted hook. Use matching loader options for `useKhrGlb.clear(url, options)`.
 
-An imported joint keeps the two attachment frames in the GLB, independent of the collider geometry. `KhrAssembly` creates joints with React Three Rapier’s `useImpulseJoint`. The scene hierarchy positions bodies once. The full joint list includes closed loops. Check `bundle.diagnostics` for soft limits and force-capped motors that Rapier 0.19 cannot represent. Those limits and motors stay inactive.
+An imported joint keeps the two attachment frames in the GLB, independent of the collider geometry. `KhrAssembly` calls React Three Rapier’s `useFixedJoint`, `useSphericalJoint`, `useRevoluteJoint` and `usePrismaticJoint`. Generic constraints use `useImpulseJoint` with a Rapier descriptor. The scene hierarchy positions bodies once. The full joint list includes closed loops. Check `bundle.diagnostics` for soft limits and force-capped motors that Rapier 0.19 cannot represent. Those limits and motors stay inactive.
 
 Rapier calculates mass, center of mass and inertia from collider geometry and density. Set `rigidBodyProps.density` for roots or `partRigidBodyProps.density` for articulated parts in kg/m³. Otherwise the collider density or Rapier default applies. Authored GLB mass properties remain available as metadata and do not override simulation. Collision system names share 16 bits per Rapier world, including the default system. Rapier uses one friction coefficient, so the adapter prefers dynamic friction and falls back to static friction. The GLB retains both.
 

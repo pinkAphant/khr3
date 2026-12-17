@@ -5,7 +5,11 @@ import { type ThreeElements } from "@react-three/fiber";
 import {
     RigidBody,
     useRapier,
+    useFixedJoint,
     useImpulseJoint,
+    usePrismaticJoint,
+    useRevoluteJoint,
+    useSphericalJoint,
     type IntersectionEnterPayload,
     type IntersectionExitPayload,
     type RapierRigidBody,
@@ -13,9 +17,9 @@ import {
 } from "@react-three/rapier";
 import {
     motionProps,
-    staticSensors,
-    jointData,
+    genericJointData,
     configureJoint,
+    staticSensors,
     type JointPlan,
     planAssembly,
     type PartPlan,
@@ -158,23 +162,68 @@ function ArticulatedPartBody({
     );
 }
 
-function AssemblyJoint({ plan, first, second, onJointReady }: {
+interface JointProps {
     plan: JointPlan;
-    first: RapierRigidBody;
-    second: RapierRigidBody;
+    first: React.RefObject<RapierRigidBody>;
+    second: React.RefObject<RapierRigidBody>;
     onJointReady: (name: string, joint: RAPIER.ImpulseJoint | null) => void;
-}) {
+}
+
+// The PMNDRS hook owns creation and disposal. Only apply KHR-specific settings here.
+function useJointSettings({ plan, onJointReady }: JointProps, ref: React.RefObject<RAPIER.ImpulseJoint | undefined>) {
     const { rapier, world } = useRapier();
-    const params = useMemo(() => jointData(rapier, plan), [rapier, plan]);
-    const joint = useImpulseJoint({ current: first }, { current: second }, params);
     useEffect(() => {
-        if (!joint.current) return;
-        configureJoint(rapier, world, plan, joint.current);
-        onJointReady(plan.name, joint.current);
+        const joint = ref.current;
+        if (!joint) return;
+        configureJoint(rapier, world, plan, joint);
+        onJointReady(plan.name, joint);
         return () => onJointReady(plan.name, null);
-    }, [rapier, world, plan, joint, onJointReady]);
+    }, [plan, onJointReady, rapier, world, ref]);
+}
+
+function GenericJoint(props: JointProps) {
+    const { rapier } = useRapier();
+    const params = useMemo(() => genericJointData(rapier, props.plan), [rapier, props.plan]);
+    const joint = useImpulseJoint(props.first, props.second, params);
+    useJointSettings(props, joint);
     return null;
 }
+
+function FixedJoint(props: JointProps) {
+    const { a, b, frame, other } = props.plan;
+    const joint = useFixedJoint(props.first, props.second, [a, frame, b, other]);
+    useJointSettings(props, joint);
+    return null;
+}
+
+function SphericalJoint(props: JointProps) {
+    const { a, b } = props.plan;
+    const joint = useSphericalJoint(props.first, props.second, [a, b]);
+    useJointSettings(props, joint);
+    return null;
+}
+
+function RevoluteJoint(props: JointProps) {
+    const { a, b, axis } = props.plan;
+    const joint = useRevoluteJoint(props.first, props.second, [a, b, axis]);
+    useJointSettings(props, joint);
+    return null;
+}
+
+function PrismaticJoint(props: JointProps) {
+    const { a, b, axis } = props.plan;
+    const joint = usePrismaticJoint(props.first, props.second, [a, b, axis]);
+    useJointSettings(props, joint);
+    return null;
+}
+
+const jointComponents = {
+    fixed: FixedJoint,
+    revolute: RevoluteJoint,
+    prismatic: PrismaticJoint,
+    spherical: SphericalJoint,
+    generic: GenericJoint,
+};
 
 function AssemblyRootBody({
     plan,
@@ -265,8 +314,11 @@ function AssemblyRootBody({
                 const second = bodyFor(link.joint.nodeName);
                 if (!first || !second || !isLiveRapierBody(world, first) || !isLiveRapierBody(world, second))
                     return null;
-                return <AssemblyJoint key={`joint:${link.name}:${first.handle}:${second.handle}`}
-                    plan={link} first={first} second={second} onJointReady={onJointReady} />;
+                const Joint = jointComponents[link.joint.kind];
+                // PMNDRS 2.2 captures anchors and refs at mount. Remount for new endpoints or frames.
+                const key = `joint:${link.key}:${first.handle}:${second.handle}`;
+                return <Joint key={key} plan={link} first={{ current: first }} second={{ current: second }}
+                    onJointReady={onJointReady} />;
             })}
         </>
     );

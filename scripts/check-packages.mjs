@@ -65,6 +65,8 @@ try {
   execFileSync(process.execPath, ['assembly.mjs'], options);
   copyFileSync('scripts/articulation.mjs', join(cwd, 'articulation.mjs'));
   execFileSync(process.execPath, ['articulation.mjs'], options);
+  copyFileSync('scripts/joints.mjs', join(cwd, 'joints.mjs'));
+  execFileSync(process.execPath, ['joints.mjs'], options);
   copyFileSync('scripts/formats.mjs', join(cwd, 'formats.mjs'));
   execFileSync(process.execPath, ['formats.mjs'], options);
   copyFileSync('scripts/filtering.mjs', join(cwd, 'filtering.mjs'));

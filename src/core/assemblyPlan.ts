@@ -29,6 +29,8 @@ export function motionProps(spec: KhrBodySpec, rotation: THREE.Quaternion, fixed
 }
 
 export interface JointPlan {
+    key: string;
+    axis: THREE.Vector3;
     name: string;
     joint: KhrJointSpec;
     a: THREE.Vector3;
@@ -37,21 +39,15 @@ export interface JointPlan {
     other: THREE.Quaternion;
 }
 
-/** React Three Rapier owns creation and disposal via useImpulseJoint. */
-export function jointData(rapier: typeof RAPIER, { joint, a, b, frame, other }: JointPlan) {
-    const data = rapier.JointData;
-    if (joint.kind === "fixed") return data.fixed(a, frame, b, other);
-    if (joint.kind === "spherical") return data.spherical(a, b);
-    if (joint.kind === "generic") {
-        const axes = joint.axes;
-        if (!axes) throw new KhrValidationError("Missing generic joint axes");
-        const locked = (i: number) => axes[i] === "locked" && !joint.softAxes?.includes(i);
-        // Rapier chooses its own transverse axes. Full triplets are rotation invariant.
-        const mask = ([0, 1, 2].every(locked) ? 7 : 0) | ([3, 4, 5].every(locked) ? 56 : 0);
-        return data.generic(a, b, new THREE.Vector3(1, 0, 0).applyQuaternion(frame), mask);
-    }
-    const axis = new THREE.Vector3(...joint.axis).applyQuaternion(frame).normalize();
-    return joint.kind === "revolute" ? data.revolute(a, b, axis) : data.prismatic(a, b, axis);
+/** PMNDRS has no dedicated hook for generic constraints. Its impulse hook
+ * accepts a native descriptor for this case. */
+export function genericJointData(rapier: typeof RAPIER, { joint, a, b, frame }: JointPlan) {
+    const axes = joint.axes;
+    if (!axes) throw new KhrValidationError("Missing generic joint axes");
+    const locked = (i: number) => axes[i] === "locked" && !joint.softAxes?.includes(i);
+    // Rapier chooses its own transverse axes. Full triplets are rotation invariant.
+    const mask = ([0, 1, 2].every(locked) ? 7 : 0) | ([3, 4, 5].every(locked) ? 56 : 0);
+    return rapier.JointData.generic(a, b, new THREE.Vector3(1, 0, 0).applyQuaternion(frame), mask);
 }
 
 export function configureJoint(
@@ -254,17 +250,24 @@ export function planAssembly(bundle: KhrAssetBundle, world: RAPIER.World): RootP
                     name = key;
                     for (let n = 2; reservedNames.has(name); n++) name = key + "#" + n;
                     reservedNames.add(name);
+                } else {
+                    childNames.delete(key);
                 }
                 const needsAxis = joint.kind === "revolute" || joint.kind === "prismatic" ||
                     (joint.kind === "generic" && joint.axes?.some((a, i) => a !== "unlimited" && !joint.softAxes?.includes(i)));
                 if (needsAxis && frame.angleTo(other) > 1e-3)
                     throw new KhrValidationError(`Incompatible Rapier attachment frames on "${name}"`);
-                return {
-                    joint, name, frame, other,
-                    a: new THREE.Vector3(...joint.anchor1).applyQuaternion(first),
-                    b: new THREE.Vector3(...joint.anchor2).applyQuaternion(second),
-                };
+                const a = new THREE.Vector3(...joint.anchor1).applyQuaternion(first);
+                const b = new THREE.Vector3(...joint.anchor2).applyQuaternion(second);
+                const axis = new THREE.Vector3(...joint.axis).applyQuaternion(frame).normalize();
+                // React Three Rapier reads joint descriptors once at mount. Include immutable
+                // parameters so replacing a bundle on the same scene updates the constraint.
+                const identity = JSON.stringify([name, a, b, frame.toArray(), other.toArray(), axis,
+                    joint.axes, joint.softAxes, joint.limits, joint.drives]);
+                return { key: identity, joint, name, frame, other, a, b, axis };
             });
+            if (childNames.size)
+                throw new KhrValidationError(`Missing joint for "${childNames.values().next().value}"`);
 
             const colliders = planLocalPoses(root.colliders, groups);
             const triggers = planLocalPoses(triggersByOwner.get(root.nodeName) ?? [], groups);

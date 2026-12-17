@@ -102,14 +102,18 @@ function encodeJointDrive(
 }
 
 function encodeJoint(j: NonNullable<KhrExportNodeSpec["joint"]>, nodeName: string): Record<string, unknown> {
-    if (j.kind !== "fixed" && j.kind !== "revolute" && j.kind !== "prismatic") {
+    if (j.kind !== "fixed" && j.kind !== "spherical" && j.kind !== "revolute" && j.kind !== "prismatic") {
         throw new KhrValidationError(`exportKhrGlb: invalid joint.kind "${String(j.kind)}" on "${nodeName}"`);
     }
-    if (j.kind === "fixed") {
+    if (j.kind === "fixed" || j.kind === "spherical") {
         if (j.drive || (j.drives && j.drives.length > 0)) {
-            throw new KhrValidationError(`exportKhrGlb: fixed joint on "${nodeName}" cannot define drives`);
+            throw new KhrValidationError(`exportKhrGlb: ${j.kind} joint on "${nodeName}" cannot define drives`);
         }
-        return { limits: [{ linearAxes: [0, 1, 2], min: 0, max: 0 }, { angularAxes: [0, 1, 2], min: 0, max: 0 }] };
+        if (j.limits || j.limitStiffness !== undefined || j.limitDamping !== undefined)
+            throw new KhrValidationError(`exportKhrGlb: ${j.kind} joint on "${nodeName}" cannot define single-axis limits`);
+        const translation = { linearAxes: [0, 1, 2], min: 0, max: 0 };
+        return { limits: j.kind === "spherical" ? [translation] :
+            [translation, { angularAxes: [0, 1, 2], min: 0, max: 0 }] };
     }
     const { primary: ax } = normalizeJointAxis(j.axis ?? [1, 0, 0], j.kind, nodeName);
     const lockedAxes = ([0, 1, 2] as const).filter((i) => i !== ax);
@@ -532,7 +536,7 @@ function attachmentFrames(root: THREE.Object3D, name: string, joint: NonNullable
         q: parent.getWorldQuaternion(new THREE.Quaternion()).invert()
             .multiply(child.getWorldQuaternion(new THREE.Quaternion())).multiply(b.q),
     };
-    if (joint.kind !== "fixed") {
+    if (joint.kind === "revolute" || joint.kind === "prismatic") {
         const { primary, unit } = normalizeJointAxis(joint.axis ?? [1, 0, 0], joint.kind, name);
         const basis = new THREE.Vector3().setComponent(primary, 1);
         const turn = new THREE.Quaternion().setFromUnitVectors(basis, new THREE.Vector3(...unit));

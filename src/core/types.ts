@@ -207,7 +207,7 @@ export interface KhrExportNodeSpec {
     };
     joint?: {
         connectedNodeName: string;
-        kind: "revolute" | "prismatic" | "fixed";
+        kind: "revolute" | "prismatic" | "fixed" | "spherical";
         /** Direction in the child attachment frame. */
         axis?: [number, number, number];
         /** Local to the authored child node. Defaults to its origin. */
