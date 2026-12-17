@@ -6,7 +6,7 @@ import {
   useImpulseJoint, useRapier, type RapierRigidBody,
 } from "@react-three/rapier";
 import type { World } from "@dimforge/rapier3d-compat";
-import { Line, Mesh, Points, Quaternion, Vector3, type Object3D } from "three";
+import { Line, Matrix4, Mesh, Points, Quaternion, Vector3, type Object3D } from "three";
 import { GLTFLoader, type GLTF } from "three/examples/jsm/loaders/GLTFLoader.js";
 import { clone } from "three/examples/jsm/utils/SkeletonUtils.js";
 import type {
@@ -202,8 +202,8 @@ function ShapeCollider({ item, asset, onIntersectionEnter, onIntersectionExit }:
   const { data, scale, sensor, position, quaternion } = item;
   const geo = data.geometry;
   const shape = geo?.shape === undefined ? undefined : asset.shapes?.[geo.shape];
-  const mesh = geo?.mesh === undefined ? undefined : asset.parser.json.meshes?.[geo.mesh];
-  const target = mesh && geo.shape === undefined ? use<Object3D>(asset.parser.getDependency("mesh", geo.mesh!)) : undefined;
+  const target = geo?.node !== undefined && geo.shape === undefined && asset.parser.json.nodes?.[geo.node]
+    ? use<Object3D>(asset.parser.getDependency("node", geo.node)) : undefined;
   function skip(reason: string) {
     const kind = sensor ? "sensor" : "collider";
     return asset.warn(`Node ${item.index} (${item.name}): skipped ${kind} — ${reason}`);
@@ -220,34 +220,41 @@ function ShapeCollider({ item, asset, onIntersectionEnter, onIntersectionExit }:
     if (!target) return;
     const vertices: number[] = [], indices: number[] = [];
     const v = new Vector3();
-    const { primitives, weights } = mesh;
-    // GLTFLoader groups multiple primitives. Other children belong to scene nodes.
-    for (const part of primitives.length === 1 ? [target] : target.children.slice(0, primitives.length)) {
-      if (!(part instanceof Mesh || (geo.convexHull && (part instanceof Line || part instanceof Points)))) continue;
+    // Geometry is local to the referenced node. Only descendants add transforms.
+    function collect(part: Object3D, transform: Matrix4): string | undefined {
+      if (part instanceof Mesh || (geo.convexHull && (part instanceof Line || part instanceof Points))) {
+        const error = append(part, transform);
+        if (error) return error;
+      }
+      for (const child of part.children) {
+        const error = collect(child, transform.clone().multiply(child.matrix));
+        if (error) return error;
+      }
+    }
+    function append(part: Mesh | Line | Points, transform: Matrix4) {
       const { geometry } = part;
       const { index, attributes } = geometry;
       if (!attributes.position) return "mesh primitive has no POSITION";
-      // Use mesh weights without applying a visual node's skin or weight overrides.
-      const morph = weights && geometry.morphAttributes.position ? new Mesh(geometry, part.material) : undefined;
-      if (morph) morph.morphTargetInfluences = weights;
       const offset = vertices.length / 3;
       for (let i = 0; i < attributes.position.count; i++) {
-        if (morph) morph.getVertexPosition(i, v);
+        if (part instanceof Mesh) part.getVertexPosition(i, v);
         else v.fromBufferAttribute(attributes.position, i);
-        v.multiply(scale);
+        v.applyMatrix4(transform);
         vertices.push(v.x, v.y, v.z);
       }
-      if (geo.convexHull) continue;
+      if (geo.convexHull) return;
       for (let i = 0; i < (index?.count ?? attributes.position.count); i++)
         indices.push(offset + (index ? index.getX(i) : i));
     }
+    const error = collect(target, new Matrix4().makeScale(scale.x, scale.y, scale.z));
+    if (error) return error;
     if (!vertices.length) return "empty collider mesh";
     return { points: new Float32Array(vertices), indices: new Uint32Array(indices) };
-  }, [target, shape, mesh, scale, x, z, geo]);
-  if (!geo || (geo.mesh === undefined) === (geo.shape === undefined))
-    return skip("expected exactly one mesh or shape reference");
+  }, [target, shape, scale, x, z, geo]);
+  if (!geo || (geo.node === undefined) === (geo.shape === undefined))
+    return skip("expected exactly one node or shape reference");
   if (typeof buffers === "string") return skip(buffers);
-  if (geo.mesh !== undefined && !buffers) return skip("missing mesh " + geo.mesh);
+  if (geo.node !== undefined && !buffers) return skip("missing node " + geo.node);
   const mat = data.physicsMaterial === undefined ? undefined : asset.physics.physicsMaterials?.[data.physicsMaterial];
   const filter = data.collisionFilter === undefined ? undefined : asset.physics.collisionFilters?.[data.collisionFilter];
   if (data.physicsMaterial !== undefined && !mat || data.collisionFilter !== undefined && !filter)
@@ -262,7 +269,7 @@ function ShapeCollider({ item, asset, onIntersectionEnter, onIntersectionExit }:
     ...(mat?.frictionCombine && { frictionCombineRule: rules[mat.frictionCombine] }),
     ...(mat?.restitutionCombine && { restitutionCombineRule: rules[mat.restitutionCombine] }),
   };
-  if (buffers) return geo.mesh !== undefined && geo.convexHull ? <ConvexHullCollider {...props} args={[buffers.points]} />
+  if (buffers) return geo.node !== undefined && geo.convexHull ? <ConvexHullCollider {...props} args={[buffers.points]} />
     : <TrimeshCollider {...props} args={[buffers.points, buffers.indices]} />;
   if (!shape) return skip("missing shape " + geo.shape);
   switch (shape.type) {

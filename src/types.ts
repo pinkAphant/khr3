@@ -47,8 +47,8 @@ export interface KhrMotion {
 }
 
 export type KhrGeometryDesc = { convexHull?: boolean } & (
-  | { shape: number; mesh?: never }
-  | { mesh: number; shape?: never }
+  | { shape: number; node?: never }
+  | { node: number; shape?: never }
 );
 
 export interface KhrColliderDesc {
