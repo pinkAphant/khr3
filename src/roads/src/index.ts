@@ -3,3 +3,4 @@ export { branchSpan, connectBranch, connectRoad } from "./route.js";
 export { ConstraintError } from "./math.js";
 export * from "./spline/index.js";
 export * from "./network.js";
+export * from "./barriers.js";

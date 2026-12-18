@@ -8,7 +8,95 @@ import {
   roadFromPoints,
   growRoad,
   maxGrade,
+  extrudeRoadWall,
+  placeRoadBarriers,
+  roadJunctionGaps,
 } from "../dist/index.js";
+
+const WALL = [[0, 0], [0.4, 0], [0.4, 0.8], [0, 0.8]];
+
+function qrot(q, v) {
+  const [x, y, z, w] = q;
+  const qx = w * v[0] + y * v[2] - z * v[1];
+  const qy = w * v[1] + z * v[0] - x * v[2];
+  const qz = w * v[2] + x * v[1] - y * v[0];
+  const qw = -x * v[0] - y * v[1] - z * v[2];
+  return [
+    qx * w + qw * -x + qy * -z - qz * -y,
+    qy * w + qw * -y + qz * -x - qx * -z,
+    qz * w + qw * -z + qx * -y - qy * -x,
+  ];
+}
+
+function signedVolume(positions, indices) {
+  let v = 0;
+  const at = (i) => [positions[i * 3], positions[i * 3 + 1], positions[i * 3 + 2]];
+  for (let i = 0; i < indices.length; i += 3) {
+    const a = at(indices[i]), b = at(indices[i + 1]), c = at(indices[i + 2]);
+    v += a[0] * (b[1] * c[2] - b[2] * c[1])
+      - a[1] * (b[0] * c[2] - b[2] * c[0])
+      + a[2] * (b[0] * c[1] - b[1] * c[0]);
+  }
+  return v / 6;
+}
+
+function openEdgeCount(indices) {
+  const counts = new Map();
+  for (let i = 0; i < indices.length; i += 3) {
+    const tri = [indices[i], indices[i + 1], indices[i + 2]];
+    for (let e = 0; e < 3; e++) {
+      const a = tri[e], b = tri[(e + 1) % 3];
+      const key = a < b ? a + ":" + b : b + ":" + a;
+      counts.set(key, (counts.get(key) ?? 0) + 1);
+    }
+  }
+  let open = 0;
+  for (const n of counts.values()) if (n !== 2) open++;
+  return open;
+}
+
+function footprint(p) {
+  const x = qrot(p.quaternion, [1, 0, 0]);
+  const z = qrot(p.quaternion, [0, 0, 1]);
+  const hx = p.boxHalfExtents[0], hz = p.boxHalfExtents[2];
+  return [
+    [-hx, -hz],
+    [hx, -hz],
+    [hx, hz],
+    [-hx, hz],
+  ].map(([sx, sz]) => [
+    p.position[0] + x[0] * sx + z[0] * sz,
+    p.position[2] + x[2] * sx + z[2] * sz,
+  ]);
+}
+
+function separated(a, b, axis) {
+  const l = Math.hypot(axis[0], axis[1]);
+  const nx = axis[0] / l, nz = axis[1] / l;
+  let a0 = Infinity, a1 = -Infinity, b0 = Infinity, b1 = -Infinity;
+  for (const p of a) {
+    const d = p[0] * nx + p[1] * nz;
+    a0 = Math.min(a0, d);
+    a1 = Math.max(a1, d);
+  }
+  for (const p of b) {
+    const d = p[0] * nx + p[1] * nz;
+    b0 = Math.min(b0, d);
+    b1 = Math.max(b1, d);
+  }
+  return a1 <= b0 + 1e-3 || b1 <= a0 + 1e-3;
+}
+
+function overlaps(a, b) {
+  const fa = footprint(a), fb = footprint(b);
+  for (const poly of [fa, fb]) {
+    for (let i = 0; i < poly.length; i++) {
+      const p = poly[i], q = poly[(i + 1) % poly.length];
+      if (separated(fa, fb, [p[1] - q[1], q[0] - p[0]])) return false;
+    }
+  }
+  return true;
+}
 
 test("1. connectRoad enforces terminal seam geometry, grade limits, and signed edge distances", () => {
   const road = connectRoad(
@@ -59,4 +147,134 @@ test("3. roadFromPoints closed loop and growRoad maxGrade bound", () => {
     hilliness: 15,
   });
   assert.ok(maxGrade(grown) <= 0.08 + 1e-6);
+});
+
+test("4. extrudeRoadWall is a sealed prism, banks with the pavement, and welds a closed loop", () => {
+  const road = connectRoad([[-3, 0, 0], [3, 0, 0]], [[-3, 0, 100], [3, 0, 100]]);
+  const left = extrudeRoadWall(road, { profile: WALL, profileClosed: true, side: "left" });
+  const right = extrudeRoadWall(road, { profile: WALL, profileClosed: true, side: "right" });
+  assert.equal(left.positions.length, left.normals.length);
+  assert.equal(left.uvs.length / 2, left.positions.length / 3);
+  assert.ok(left.indices instanceof Uint32Array && left.positions instanceof Float32Array);
+  assert.ok(Math.abs(signedVolume(left.positions, left.indices) - 32) < 1e-3);
+  assert.ok(Math.abs(signedVolume(right.positions, right.indices) - 32) < 1e-3);
+  assert.equal(openEdgeCount(left.indices), 0);
+  assert.equal(openEdgeCount(right.indices), 0);
+  assert.ok(left.hulls.length === road.samples.length - 1);
+  assert.equal(left.hulls[0].points.length, 24);
+  assert.equal(left.hulls[0].side, "left");
+
+  const gapped = extrudeRoadWall(road, {
+    profile: WALL,
+    profileClosed: true,
+    side: "left",
+    gaps: [{ from: 40, to: 60 }],
+  });
+  for (let i = 2; i < gapped.positions.length; i += 3) {
+    const z = gapped.positions[i];
+    assert.ok(z <= 40.05 || z >= 59.95);
+  }
+  assert.ok(gapped.positions.length > 0 && gapped.positions.length < left.positions.length);
+
+  const rise = 3 * Math.tan(0.2);
+  const banked = connectRoad(
+    [[-3, -rise, 0], [3, rise, 0]],
+    [[-3, -rise, 40], [3, rise, 40]],
+  );
+  const bankWall = extrudeRoadWall(banked, { profile: WALL, profileClosed: true, side: "left", hulls: false });
+  const edge = banked.at(20).edges[1];
+  let nearest = Infinity;
+  for (let i = 0; i < bankWall.positions.length; i += 3) {
+    nearest = Math.min(nearest, Math.hypot(
+      bankWall.positions[i] - edge[0],
+      bankWall.positions[i + 1] - edge[1],
+      bankWall.positions[i + 2] - edge[2],
+    ));
+  }
+  assert.ok(nearest < 1e-4);
+
+  const loop = roadFromPoints(
+    [[0, 0, 0], [24, 0, 8], [24, 0, 36], [0, 0, 44], [-24, 0, 36], [-24, 0, 8], [0, 0, 0]],
+    3,
+    2,
+  );
+  const loopWall = extrudeRoadWall(loop, { profile: WALL, profileClosed: true, side: "both" });
+  const rings = loop.samples.length - 1;
+  const vertsPerSide = rings * WALL.length;
+  assert.equal(loopWall.positions.length / 3, vertsPerSide * 2);
+  assert.equal(openEdgeCount(loopWall.indices), 0);
+  assert.ok(signedVolume(loopWall.positions, loopWall.indices) > 0);
+  const last = (rings - 1) * WALL.length;
+  let welded = false;
+  for (let i = 0; i < loopWall.indices.length; i += 3) {
+    const tri = [loopWall.indices[i], loopWall.indices[i + 1], loopWall.indices[i + 2]];
+    if (tri.some((v) => v < WALL.length) && tri.some((v) => v >= last && v < vertsPerSide)) welded = true;
+  }
+  assert.equal(welded, true);
+  assert.ok(loopWall.hulls.some((hull) => hull.s1 === 0 && hull.vertices.includes(0)));
+
+  assert.throws(() => extrudeRoadWall(road, { profile: [[0, 0]] }), RangeError);
+});
+
+test("5. placeRoadBarriers tiles a straight road, opens junctions, and keeps inner-curve boxes apart", () => {
+  const road = connectRoad([[-3, 0, 0], [3, 0, 0]], [[-3, 0, 80], [3, 0, 80]]);
+  const placed = placeRoadBarriers(road, { length: 4, boxHalfExtents: [0.2, 0.4, 2] });
+  assert.equal(placed.length, 40);
+  const left = placed.filter((p) => p.side === "left");
+  assert.equal(left.length, 20);
+  assert.ok(Math.abs(left[0].s - 2) < 1e-6);
+  assert.ok(Math.abs(left[0].position[0] - 3.2) < 1e-4);
+  assert.ok(Math.abs(left[0].position[1] - 0.4) < 1e-4);
+  assert.ok(Math.abs(left[0].position[2] - 2) < 1e-4);
+  assert.ok(Math.abs(left[0].quaternion[3] - 1) < 1e-4);
+  for (let i = 1; i < left.length; i++) assert.ok(Math.abs(left[i].s - left[i - 1].s - 4) < 1e-4);
+  for (let i = 0; i < placed.length; i++) {
+    for (let j = i + 1; j < placed.length; j++) assert.equal(overlaps(placed[i], placed[j]), false);
+  }
+
+  const host = connectRoad([[-3, 0, 0], [3, 0, 0]], [[-3, 0, 100], [3, 0, 100]]);
+  const link = connectBranch(host, "left", 47, 53, [[70, 0, 53], [70, 0, 47]]);
+  const network = buildRoadNetwork([host, link.branch], [link]);
+  const gaps = roadJunctionGaps(host, network.junctions);
+  assert.ok(gaps.some((gap) => gap.from < 50 && gap.to > 50));
+  const cleared = placeRoadBarriers(host, {
+    length: 4,
+    boxHalfExtents: [0.2, 0.4, 2],
+    junctions: network.junctions,
+  });
+  assert.ok(cleared.length > 0 && cleared.length < 50);
+  for (const placement of cleared) {
+    for (const gap of gaps) {
+      const overlap = Math.min(placement.s + placement.length / 2, gap.to)
+        - Math.max(placement.s - placement.length / 2, gap.from);
+      assert.ok(overlap <= 1e-3);
+    }
+  }
+
+  const pts = [];
+  const count = 36;
+  for (let i = 0; i <= count; i++) {
+    const a = (i % count) / count * Math.PI * 2;
+    pts.push([Math.sin(a) * 40, 0, Math.cos(a) * 40]);
+  }
+  const loop = roadFromPoints(pts, 3, 2);
+  const curved = placeRoadBarriers(loop, { length: 5, boxHalfExtents: [0.3, 0.4, 2.5] });
+  const curveLeft = curved.filter((p) => p.side === "left");
+  const curveRight = curved.filter((p) => p.side === "right");
+  assert.ok(curveLeft.length > 4 && curveRight.length > 4);
+  assert.ok(curveLeft.length < curveRight.length);
+  for (let i = 0; i < curved.length; i++) {
+    assert.ok(Math.abs(Math.hypot(...curved[i].quaternion) - 1) < 1e-6);
+    const forward = qrot(curved[i].quaternion, [0, 0, 1]);
+    const tangent = loop.at(curved[i].s).tangent;
+    assert.ok(forward[0] * tangent[0] + forward[2] * tangent[2] > 0.95);
+    for (let j = i + 1; j < curved.length; j++) assert.equal(overlaps(curved[i], curved[j]), false);
+  }
+
+  const hill = connectRoad([[-3, 0, 0], [3, 0, 0]], [[-3, 8, 100], [3, 8, 100]], { maxGrade: 0.12 });
+  const climbing = placeRoadBarriers(hill, { length: 4, boxHalfExtents: [0.2, 0.3, 2], side: "left" })
+    .find((p) => p.s > 40 && p.s < 60);
+  assert.ok(qrot(climbing.quaternion, [0, 0, 1])[1] > 0.02);
+
+  assert.throws(() => placeRoadBarriers(road, { length: 2, boxHalfExtents: [0.2, 0.2, 2] }), RangeError);
 });
