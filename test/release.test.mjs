@@ -11,4 +11,8 @@ test("release workflow packs and publishes every workspace", () => {
   const workspaces = root.workspaces.map((path) => path.split("/").at(-1));
   assert.deepEqual(published, [...workspaces, "r3f"].sort());
   assert.doesNotMatch(workflow, /jq -e --arg tag "\$TAG" 'length == \d+/);
+  assert.ok(
+    workflow.indexOf("- run: npm run build") < workflow.indexOf("- run: npm run typecheck"),
+    "clean checkouts must build workspace declarations before typechecking dependents",
+  );
 });

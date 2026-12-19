@@ -75,8 +75,8 @@ jobs:
           npm pkg get version --workspaces --include-workspace-root |
             jq -e --arg tag "$TAG" 'length > 0 and all(.[]; "v" + . == $tag)'
       - run: npm ci
-      - run: npm run typecheck
       - run: npm run build
+      - run: npm run typecheck
       - run: npm test
       - name: Pack release
         if: matrix.node == 24
