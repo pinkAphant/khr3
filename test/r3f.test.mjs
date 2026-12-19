@@ -1,7 +1,10 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { Group, Object3D, Quaternion } from "three";
+import { Group, Object3D, Quaternion, Vector3 } from "three";
+import RAPIER from "@dimforge/rapier3d-compat";
 import { KhrGlb, KhrCollider, KhrJoint, applyBodyMotion, readScene, resolveCollisionGroups } from "../dist/index.js";
+
+await RAPIER.init();
 
 function makeFakeGltf(build) {
   const root = new Group();
@@ -205,4 +208,29 @@ test("5. index.js exports composable vehicle/assembly primitives and initializes
   assert.equal(asset.joints[0].ref.current, null);
   assert.deepEqual(asset.joints[0].bounds, [0, 1.22]);
   assert.equal(asset.joints[0].drives.length, 1);
+});
+
+test("6. applyBodyMotion applies motion mass, scaled center of mass and inertia, and body-rotated velocities", () => {
+  const world = new RAPIER.World({ x: 0, y: 0, z: 0 });
+  const body = world.createRigidBody(RAPIER.RigidBodyDesc.dynamic());
+  world.createCollider(RAPIER.ColliderDesc.cuboid(0.5, 0.5, 0.5), body);
+
+  applyBodyMotion(body, { mass: 10 }, new Vector3(1, 1, 1));
+  assert.ok(Math.abs(body.mass() - 10) < 1e-4, "motion mass overrides collider density mass");
+  assert.ok(Math.abs(body.principalInertia().x - 10 / 6) < 1e-3, "mass change rescales inertia");
+
+  applyBodyMotion(body, { mass: 10, centerOfMass: [0, 1, 0] }, new Vector3(1, 2, 1));
+  assert.ok(Math.abs(body.localCom().y - 2) < 1e-4, "center of mass is scaled with the body");
+
+  applyBodyMotion(body, { mass: 10, inertiaDiagonal: [1, 2, 3] }, new Vector3(1, 1, 1));
+  const inertia = body.principalInertia();
+  assert.ok(Math.abs(inertia.x - 1) < 1e-4 && Math.abs(inertia.y - 2) < 1e-4 && Math.abs(inertia.z - 3) < 1e-4,
+    "inertiaDiagonal overrides principal inertia");
+
+  body.setRotation(new Quaternion().setFromAxisAngle(new Vector3(0, 1, 0), Math.PI / 2), true);
+  applyBodyMotion(body, { linearVelocity: [1, 0, 0], angularVelocity: [0, 2, 0] }, new Vector3(1, 1, 1));
+  const linear = body.linvel();
+  assert.ok(Math.abs(linear.x) < 1e-4 && Math.abs(linear.z + 1) < 1e-4, "linear velocity rotates with the body frame");
+  assert.ok(Math.abs(body.angvel().y - 2) < 1e-4, "angular velocity rotates with the body frame");
+  world.free();
 });
