@@ -1,5 +1,5 @@
 import * as THREE from 'three';
-import type { CarConfigType } from '@khr3/cad';
+import { CarConfigType } from "../vehicle/ecctrlTypes.js";
 import { createCadMaterial } from './carSurface.js';
 import {
   ARCHETYPE_SPECS,

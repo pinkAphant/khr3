@@ -1,9 +1,9 @@
 import * as THREE from "three";
 import { ConvexGeometry } from "three/examples/jsm/geometries/ConvexGeometry.js";
-import { patchGlbJsonChunk } from "./export.js";
+import { patchGlbJsonChunk } from "@khr3/cad";
 import { exportVehicleGlb, wheelExtras, type VehicleExportNode } from "./vehicleGlb.js";
 import { type KolmoAssetBundle, type KolmoBodySpec } from "./bundle.js";
-import { exportJointKind, type KhrColliderSpec } from "./khr/index.js";
+import { exportJointKind, type KhrColliderSpec } from "@khr3/cad/khr";
 
 function prepareExportGeometries(root: THREE.Object3D): {
     restore: () => void;

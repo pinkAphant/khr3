@@ -1,16 +1,8 @@
-import { exportKhrBundleToGlb } from "@khr3/cad/vehicleExport";
+import { exportKhrBundleToGlb } from "./vehicle/vehicleExport.js";
 export { exportKhrBundleToGlb };
 import * as THREE from "three";
 import { BODY_SI, bodyRestCenterY } from "@khr3/cad/bodySi";
-import {
-    assertSceneIdentityWorldScale,
-    computeAssemblyMassAndCom,
-    type EcctrlPropellerTag,
-    type KolmoAssetBundle,
-    type KolmoBodySpec,
-    type FlightConfig,
-    type KolmoSocketPose,
-} from "@khr3/cad";
+import { assertSceneIdentityWorldScale, computeAssemblyMassAndCom, type EcctrlPropellerTag, type KolmoAssetBundle, type KolmoBodySpec, type FlightConfig, type KolmoSocketPose } from "./vehicle/bundle.js";
 import { decodeMotion, type KhrColliderSpec } from "@khr3/cad/khr";
 
 import { makeLathe } from "@khr3/cad";

@@ -1,11 +1,11 @@
 import * as THREE from 'three';
-import { mergeOwnedGeometries } from "./finalize.js";
-import { qMm } from './lattice.js';
-import { loftClosedSectionRings } from './ops.js';
-import { evaluateNaca4 } from './profiles.js';
-import { finalizeCadGeometry } from './finalize.js';
-import { makeLathe, makeNacaFoil } from './hardware.js';
-import type { Vec3 } from './types.js';
+import { mergeOwnedGeometries } from "@khr3/cad";
+import { qMm } from "@khr3/cad";
+import { loftClosedSectionRings } from "@khr3/cad";
+import { evaluateNaca4 } from "@khr3/cad";
+import { finalizeCadGeometry } from "@khr3/cad";
+import { makeLathe, makeNacaFoil } from "@khr3/cad";
+import type { Vec3 } from "@khr3/cad";
 
 export interface AirfoilStationSpec {
   x: number;

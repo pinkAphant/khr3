@@ -5,15 +5,8 @@ import {
   type EcctrlPropellerMeta,
   type EcctrlWheelMeta,
 } from '../vehicleSpecs.js';
-import {
-  buildWheelPuckGroup,
-  makeChamferBox,
-  makeLathe,
-  makeRing,
-  makeSweptTube,
-  makeTaperedStrut,
-  type Vec3,
-} from '@khr3/cad';
+import { makeChamferBox, makeLathe, makeRing, makeSweptTube, makeTaperedStrut, type Vec3 } from "@khr3/cad";
+import { buildWheelPuckGroup } from "../../vehicle/wheelMaker.js";
 import { r3, type VehicleBuildContext } from './buildContext.js';
 
 function makeMesh(

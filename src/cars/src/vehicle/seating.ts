@@ -1,8 +1,8 @@
 import * as THREE from 'three';
-import { qMm } from './lattice.js';
-import { extrudeProfile, finalizeGeometry, makePlaneBasis3D, makeSocket } from './ops.js';
-import { makeChamferBox, makeSweptTube, makeTaperedStrut } from './hardware.js';
-import type { Vec3 } from './types.js';
+import { qMm } from "@khr3/cad";
+import { extrudeProfile, finalizeGeometry, makePlaneBasis3D, makeSocket } from "@khr3/cad";
+import { makeChamferBox, makeSweptTube, makeTaperedStrut } from "@khr3/cad";
+import type { Vec3 } from "@khr3/cad";
 
 export type CadSeatKind = 'bucket' | 'bench' | 'saddle' | 'chair';
 

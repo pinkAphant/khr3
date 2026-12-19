@@ -13,7 +13,7 @@ import {
     type KhrAssetBundle,
     type KhrExportNodeSpec,
     type LoadKhrGlbOptions,
-} from "./khr/index.js";
+} from "@khr3/cad/khr";
 
 const vec3 = z.tuple([z.number(), z.number(), z.number()]);
 const quat = z.tuple([z.number(), z.number(), z.number(), z.number()]);

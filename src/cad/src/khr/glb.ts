@@ -1,4 +1,4 @@
-import type { KhrNodePhysicsExt, KhrRootPhysicsExt, KhrRootShapesExt } from "@khr3/r3f";
+import type { KhrNodePhysicsExt, KhrRootPhysicsExt, KhrRootShapesExt } from "./types.js";
 import { readFiniteVec3, readUnitQuat } from "./inertia.js";
 import {
     COMBINE_MODES,

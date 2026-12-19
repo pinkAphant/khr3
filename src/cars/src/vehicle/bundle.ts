@@ -2,7 +2,7 @@ import * as THREE from "three";
 import {
     cloneKhrBundle, KhrValidationError,
     type KhrAssetBundle, type KhrBodySpec, type KhrJointSpec, type QuatTuple, type Vec3Tuple,
-} from "./khr/index.js";
+} from "@khr3/cad/khr";
 
 /** Throws when a node's world scale is not approximately unit scale. */
 export function assertUnitScale(scale: unknown, owner: string): void {

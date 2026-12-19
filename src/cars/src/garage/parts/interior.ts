@@ -1,11 +1,6 @@
 import * as THREE from 'three';
-import {
-  buildCadHelmControls,
-  buildCadSeat,
-  filletedPlate,
-  finalizeGeometry,
-  loftSections,
-} from '@khr3/cad';
+import { filletedPlate, finalizeGeometry, loftSections } from "@khr3/cad";
+import { buildCadHelmControls, buildCadSeat } from "../../vehicle/seating.js";
 import { VEHICLE_GAUGE } from '../vehicleSpecs.js';
 import { makeChamferBoxPart, type VehicleBuildContext } from './buildContext.js';
 

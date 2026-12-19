@@ -1,4 +1,5 @@
-import type { MassSummary, WheelPresetId, WheelPuckSpec } from '@khr3/cad';
+import type { MassSummary } from "@khr3/cad";
+import { WheelPresetId, WheelPuckSpec } from "../../vehicle/wheelMaker.js";
 import type { HullShapeSpec } from '../indexedHull.js';
 
 export type { MassSummary, WheelPresetId, WheelPuckSpec };

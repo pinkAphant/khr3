@@ -1,4 +1,4 @@
-import type { KhrImplicitShape as KhrSchemaShape } from "@khr3/r3f";
+import type { KhrSchemaShape } from "./types.js";
 import * as THREE from "three";
 import * as WebGLTextureUtils from "three/examples/jsm/utils/WebGLTextureUtils.js";
 import { GLTFExporter, type GLTFExporterOptions } from "three/examples/jsm/exporters/GLTFExporter.js";

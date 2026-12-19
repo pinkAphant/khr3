@@ -1,4 +1,4 @@
-import { DEFAULT_WHEEL_PUCK } from '@khr3/cad';
+import { DEFAULT_WHEEL_PUCK } from "../vehicle/wheelMaker.js";
 import type { ArchetypeSpec, VehicleArchetypeId, VehicleLoadout } from './specs/types.js';
 
 export * from './specs/types.js';

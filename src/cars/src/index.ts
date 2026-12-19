@@ -36,3 +36,12 @@ export {
     type VehicleLoadout,
 } from "./compiler.js";
 export { disposeRigBundle } from "./garage/rigBundle.js";
+export * from "./vehicle/bundle.js";
+export * from "./vehicle/ecctrlTypes.js";
+export * from "./vehicle/foils.js";
+export * from "./vehicle/seating.js";
+export * from "./vehicle/vehicleDamage.js";
+export * from "./vehicle/vehicleExport.js";
+export * from "./vehicle/vehicleGlb.js";
+export * from "./vehicle/vehicleKhrExport.js";
+export * from "./vehicle/wheelMaker.js";

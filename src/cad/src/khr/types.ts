@@ -251,3 +251,34 @@ export function optFiniteNum(v: unknown, label: string, nonNeg = false): number 
     }
     return v;
 }
+
+export interface KhrNodeJoint {
+  connectedNode: number;
+  joint: number;
+  enableCollision?: boolean;
+}
+
+export interface KhrNodePhysicsExt {
+  motion?: Record<string, unknown>;
+  collider?: KhrColliderSpec;
+  trigger?: KhrTriggerSpec;
+  joint?: KhrNodeJoint;
+}
+
+export interface KhrRootPhysicsExt {
+  physicsMaterials?: unknown[];
+  collisionFilters?: KhrCollisionFilter[];
+  physicsJoints?: KhrJointSpec[];
+}
+
+export interface KhrRootShapesExt {
+  shapes?: KhrSchemaShape[];
+}
+
+/** Serialized glTF `KHR_implicit_shapes` shape form (nested per the Khronos schema). */
+export type KhrSchemaShape =
+    | { type: "box"; box: { size: [number, number, number] } }
+    | { type: "sphere"; sphere: { radius: number } }
+    | { type: "cylinder"; cylinder: { height: number; radiusTop: number; radiusBottom: number } }
+    | { type: "capsule"; capsule: { height: number; radiusTop: number; radiusBottom: number } }
+    | { type: "plane"; plane: { sizeX: number; sizeZ: number; doubleSided: boolean } };

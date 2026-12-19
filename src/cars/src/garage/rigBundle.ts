@@ -1,13 +1,5 @@
 import * as THREE from 'three';
-import {
-  computeAssemblyMassAndCom,
-  assertSceneIdentityWorldScale,
-  solveWheelLoads,
-  type EcctrlPropellerTag,
-  type EcctrlWheelTag,
-  type KolmoAssetBundle,
-  type KolmoBodySpec,
-} from '@khr3/cad';
+import { computeAssemblyMassAndCom, assertSceneIdentityWorldScale, solveWheelLoads, type EcctrlPropellerTag, type EcctrlWheelTag, type KolmoAssetBundle, type KolmoBodySpec } from "../vehicle/bundle.js";
 import {
   decodeMotion,
   computeRelativePose,
@@ -16,8 +8,9 @@ import {
   type KhrColliderSpec,
   type KhrJointDriveSpec,
 } from '@khr3/cad/khr';
-import type { CarConfigType } from '@khr3/cad';
-import { buildEcctrlVehicleTune, collectCanonicalSockets, prepareVehicleRig, normalizeJointAxis, clearSharedCachedTextures } from '@khr3/cad';
+import { CarConfigType } from "../vehicle/ecctrlTypes.js";
+import { clearSharedCachedTextures } from "@khr3/cad";
+import { buildEcctrlVehicleTune, collectCanonicalSockets, prepareVehicleRig, normalizeJointAxis } from "../vehicle/vehicleKhrExport.js";
 import type { BuiltVehicleRig } from './vehicleBuilder.js';
 
 const VEHICLE_COL_PROPS = { friction: 0.6, restitution: 0.08 };
