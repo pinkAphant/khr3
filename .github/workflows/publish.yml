@@ -146,6 +146,26 @@ jobs:
             cat "$RUNNER_TEMP/npm-view-error" >&2
             exit 1
           fi
+      - name: Verify registry availability
+        shell: bash
+        env:
+          PACKAGE: ${{ matrix.package }}
+        run: |
+          set -euo pipefail
+          shopt -s nullglob
+          archives=("khr3-${PACKAGE}-"*.tgz)
+          metadata=$(tar -xOf "${archives[0]}" package/package.json)
+          name=$(node -e 'console.log(JSON.parse(process.argv[1]).name)' "$metadata")
+          version=$(node -e 'console.log(JSON.parse(process.argv[1]).version)' "$metadata")
+          for attempt in {1..120}; do
+            if npm view "$name@$version" version --json > /dev/null 2>&1; then
+              echo "$name@$version is available on npm"
+              exit 0
+            fi
+            sleep 5
+          done
+          echo "$name@$version did not become available on npm" >&2
+          exit 1
 
   release:
     if: github.event_name == 'push'
