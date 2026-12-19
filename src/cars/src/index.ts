@@ -14,6 +14,12 @@ export {
     type GeneFieldDesc,
     type GenePaintPaletteSlot,
 } from "./garage/vehicleBlueprint.js";
+export type { ParamDef, ParamGroup, ParamKind } from "./garage/vehicleBlueprint.js";
+export type { ArchetypeSpec } from "./garage/vehicleSpecs.js";
+export {
+    patchBlueprintParam,
+    readBlueprintParam,
+} from "./garage/vehicleBlueprint.js";
 export {
     DERBY_PANEL_ROLES,
     buildProceduralVehicle,

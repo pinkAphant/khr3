@@ -10,6 +10,7 @@
     "src/roads",
     "src/world",
     "src/cad",
+    "src/archetype",
     "src/cars"
   ],
   "main": "./dist/index.js",

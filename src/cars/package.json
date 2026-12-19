@@ -35,6 +35,7 @@
     "access": "public"
   },
   "dependencies": {
+    "@khr3/archetype": "0.13.1",
     "@khr3/cad": "0.13.1",
     "zod": "^4.2.0"
   },

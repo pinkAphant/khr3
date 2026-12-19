@@ -7,6 +7,15 @@
  * for the pickup's shape, so a human or a bot can read and tune the recipe.
  */
 
+import {
+  clampParamValue,
+  type ParamDef,
+  type ParamGroup,
+  type ParamKind,
+} from '@khr3/archetype';
+
+export type { ParamDef, ParamGroup, ParamKind };
+
 // ============================================================================
 // Station-grid gauges
 // ============================================================================
@@ -92,21 +101,6 @@ export const STATION_GAUGE = {
 // ============================================================================
 // Parameter schema (Phase 4 fuel — auto-generated sliders read this table)
 // ============================================================================
-export type ParamKind = 'length' | 'angle' | 'count';
-export type ParamGroup = 'body' | 'cab' | 'bed' | 'stance' | 'wheels';
-
-export interface ParamDef {
-  key: string;
-  label: string;
-  unit: string;
-  kind: ParamKind;
-  group: ParamGroup;
-  min: number;
-  max: number;
-  step: number;
-  default: number;
-}
-
 /**
  * v1 knob list for the pickup. Maps onto `ArchetypeSpec` shape fields and
  * `VehicleLoadout` stance/wheel fields. Phase 4 turns this table into sliders so
@@ -186,7 +180,7 @@ export function patchBlueprintParam(
   rawValue: number,
 ): Partial<VehicleLoadout> {
   const def = PICKUP_PARAMS.find((p) => p.key === key);
-  const value = def ? Math.min(def.max, Math.max(def.min, rawValue)) : rawValue;
+  const value = def ? clampParamValue(def, rawValue) : rawValue;
   if (key.startsWith('wheelPuck.')) {
     const sub = key.slice('wheelPuck.'.length) as 'radius' | 'width' | 'sides';
     return { wheelPuck: { ...loadout.wheelPuck, [sub]: sub === 'sides' ? Math.round(value) : value } };

@@ -1,4 +1,5 @@
 import type { MassSummary } from "@khr3/cad";
+import type { ArchetypeSpec as ArchetypeSpecBase } from "@khr3/archetype";
 import { WheelPresetId, WheelPuckSpec } from "../../vehicle/wheelMaker.js";
 import type { HullShapeSpec } from '../indexedHull.js';
 
@@ -137,7 +138,7 @@ export interface EcctrlPropellerMeta {
   parentJointNode?: string;
 }
 
-export interface ArchetypeSpec {
+export interface ArchetypeSpec extends ArchetypeSpecBase {
   id: VehicleArchetypeId;
   label: string;
   shortLabel: string;

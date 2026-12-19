@@ -4,8 +4,16 @@ import type { ArchetypeSpec, VehicleArchetypeId, VehicleLoadout } from './specs/
 export * from './specs/types.js';
 export * from './specs/palettes.js';
 
+function withDimensions(spec: Omit<ArchetypeSpec, 'dimensions'>): ArchetypeSpec {
+  const dimensions: Record<string, number> = {};
+  for (const [key, value] of Object.entries(spec)) {
+    if (typeof value === 'number') dimensions[key] = value;
+  }
+  return { ...spec, dimensions };
+}
+
 export const ARCHETYPE_SPECS: Record<VehicleArchetypeId, ArchetypeSpec> = {
-  pickup: {
+  pickup: withDimensions({
     id: 'pickup',
     label: 'Kolmogorov Pickup',
     shortLabel: 'Pickup',
@@ -32,8 +40,8 @@ export const ARCHETYPE_SPECS: Record<VehicleArchetypeId, ArchetypeSpec> = {
     defaultThrusters: false,
     baseMassKg: 1460,
     engineHp: 292,
-  },
-  'pickup-ext': {
+  }),
+  'pickup-ext': withDimensions({
     id: 'pickup-ext',
     label: 'Kolmogorov Pickup Extended Cab',
     shortLabel: 'Ext Cab',
@@ -60,8 +68,8 @@ export const ARCHETYPE_SPECS: Record<VehicleArchetypeId, ArchetypeSpec> = {
     defaultThrusters: false,
     baseMassKg: 1580,
     engineHp: 292,
-  },
-  'car-2door-trunk': {
+  }),
+  'car-2door-trunk': withDimensions({
     id: 'car-2door-trunk',
     label: 'Kolmogorov Coupe',
     shortLabel: 'Coupe',
@@ -88,8 +96,8 @@ export const ARCHETYPE_SPECS: Record<VehicleArchetypeId, ArchetypeSpec> = {
     defaultThrusters: false,
     baseMassKg: 1360,
     engineHp: 272,
-  },
-  'car-4door-trunk': {
+  }),
+  'car-4door-trunk': withDimensions({
     id: 'car-4door-trunk',
     label: 'Kolmogorov Sedan',
     shortLabel: 'Sedan',
@@ -116,8 +124,8 @@ export const ARCHETYPE_SPECS: Record<VehicleArchetypeId, ArchetypeSpec> = {
     defaultThrusters: false,
     baseMassKg: 1490,
     engineHp: 272,
-  },
-  minivan: {
+  }),
+  minivan: withDimensions({
     id: 'minivan',
     label: 'Kolmogorov Minivan',
     shortLabel: 'Minivan',
@@ -144,8 +152,8 @@ export const ARCHETYPE_SPECS: Record<VehicleArchetypeId, ArchetypeSpec> = {
     defaultThrusters: false,
     baseMassKg: 1820,
     engineHp: 272,
-  },
-  'suv-4door': {
+  }),
+  'suv-4door': withDimensions({
     id: 'suv-4door',
     label: 'Kolmogorov SUV 4D',
     shortLabel: 'SUV',
@@ -172,7 +180,7 @@ export const ARCHETYPE_SPECS: Record<VehicleArchetypeId, ArchetypeSpec> = {
     defaultThrusters: false,
     baseMassKg: 1940,
     engineHp: 325,
-  },
+  }),
 };
 
 export const DEFAULT_LOADOUT: VehicleLoadout = {

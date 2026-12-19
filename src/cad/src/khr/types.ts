@@ -1,27 +1,12 @@
 import type * as THREE from "three";
 import type { GLTFLoader } from "three/examples/jsm/loaders/GLTFLoader.js";
 import type { KTX2Loader } from "three/examples/jsm/loaders/KTX2Loader.js";
+import type { RawGltfJson } from "@khr3/core";
 
-export class KhrValidationError extends Error {
-    constructor(message: string) {
-        super(message);
-        this.name = "KhrValidationError";
-    }
-}
+export { KhrValidationError, PINNED_KHR_SPECS } from "@khr3/core";
 
 /** `RAPIER.TriMeshFlags.FIX_INTERNAL_EDGES` (144) — merges duplicate vertices and suppresses internal seam ghost normals. */
 export const KHR_TRIMESH_FLAGS = 144;
-
-export const PINNED_KHR_SPECS = {
-    KHR_implicit_shapes: {
-        status: "Legacy glTF 2.0 extension",
-        schemaUrl: "https://github.com/eoineoineoin/glTF_Physics/tree/9dc61cb3474ff9a51f58d3592f79d5c9e572056a/extensions/2.0/Khronos/KHR_implicit_shapes",
-    },
-    KHR_physics_rigid_bodies: {
-        status: "Review Draft",
-        schemaUrl: "https://github.com/eoineoineoin/glTF_Physics/tree/9dc61cb3474ff9a51f58d3592f79d5c9e572056a/extensions/2.0/Khronos/KHR_physics_rigid_bodies",
-    },
-} as const;
 
 export interface LoadKhrGlbOptions {
     loader?: GLTFLoader;
@@ -44,6 +29,7 @@ export interface UseKhrGlbOptions {
 
 export type KhrCombineMode = "average" | "minimum" | "maximum" | "multiply";
 
+/** Flat authoring form used by CAD compilers. Serialized glTF uses the nested `KhrSchemaShape`. */
 export type KhrImplicitShape =
     | { type: "box"; size: [number, number, number] }
     | { type: "sphere"; radius: number }
@@ -160,7 +146,7 @@ export interface KhrBodySpec {
 
 export interface KhrAssetBundle {
     /** Original document, including KHR tables, node extensions and extras. */
-    json?: import("./glb.js").RawGltfJson;
+    json?: RawGltfJson;
     collisionFilters?: KhrCollisionFilter[];
     joints?: KhrJointSpec[];
     diagnostics?: string[];
@@ -225,31 +211,6 @@ export interface KhrExportNodeSpec {
     };
     extras?: Record<string, unknown>;
     extensions?: Record<string, unknown>;
-}
-
-export const COMBINE_MODES = new Set<KhrCombineMode>(["average", "minimum", "maximum", "multiply"]);
-export const isObj = (v: unknown): v is Record<string, unknown> => typeof v === "object" && v !== null && !Array.isArray(v);
-export const isFiniteNum = (v: unknown): v is number => typeof v === "number" && Number.isFinite(v);
-export const isPosNum = (v: unknown): v is number => typeof v === "number" && Number.isFinite(v) && v > 0;
-export const isNonNegNum = (v: unknown): v is number => typeof v === "number" && Number.isFinite(v) && v >= 0;
-
-export function exportJointKind(
-    kind: KhrJointSpec["kind"],
-    nodeName: string,
-): "revolute" | "prismatic" | "fixed" | "spherical" {
-    if (kind === "generic") {
-        throw new KhrValidationError(`exportKhrGlb: generic joint on "${nodeName}" is not a KHR joint kind`);
-    }
-    return kind;
-}
-
-export function optFiniteNum(v: unknown, label: string, nonNeg = false): number | undefined {
-    if (v === undefined)
-        return undefined;
-    if (!isFiniteNum(v) || (nonNeg && v < 0)) {
-        throw new KhrValidationError(`Invalid ${label}: expected finite number${nonNeg ? " >= 0" : ""}`);
-    }
-    return v;
 }
 
 export interface KhrNodeJoint {

@@ -1,5 +1,5 @@
 import * as THREE from 'three';
-import { parseGlbJson, patchGlbJsonChunk as corePatchGlbJsonChunk } from './khr/index.js';
+import { parseGlbJson, patchGlbJsonChunk as corePatchGlbJsonChunk } from '@khr3/core';
 
 export interface LocalJointBounds {
   center: [number, number, number];
