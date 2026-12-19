@@ -1,6 +1,6 @@
 {
   "name": "@khr3/archetype",
-  "version": "0.13.1",
+  "version": "0.14.0",
   "description": "Domain-agnostic parameter tables and archetype specs for CAD compilers",
   "license": "MIT",
   "type": "module",

@@ -45,4 +45,22 @@ Queries read edits immediately. Regenerate the mesh and column-major samples and
 
 Replace imports from `@khr3/world/terrain` with `@khr3/world`. The function names stay the same.
 
+## The world map
+
+`@khr3/world` also owns the deterministic map geology and road math: pure numbers in, `Float32Array`s out, no three, React, Rapier or Koota.
+
+- **Island**: `evaluateIslandGeologyFast(bank, x, z, out)` returns `{ h, desert, oasis, lake, snow }` for the 4,500 m island (coast radius ~2,235 m, massif, alpine river, desert erg, oasis, glacial lake, snow). `getIslandTectonicMassif` and `getIslandAlpineRiver` expose the procedural spines.
+- **Chunks**: `ISLAND_CHUNK_SIZE = 1400`, `ISLAND_CHUNK_SEGMENTS = 96`; world chunks `CHUNK_SIZE = 320`, `CHUNK_SEGMENTS = 64` (5 m grid). `evaluateWildLand(seedInt, mode, x, z)` dispatches `island`, `highway`, `racetrack` and `c12`.
+- **Roads**: `generateIslandRingNodes2D`, `buildIslandRingNetwork`, `createPeriodicSplineRoad`, `createHermiteChainRoad`, `FOREVER_SECTOR_LEN = 960`, `buildForeverRoadNetwork`.
+- **Ring/highway math**: `createPeriodicSplineRoad` matches Three's centripetal `CatmullRomCurve3` closed loop exactly, without importing three.
+
+```ts
+import { getSeedBank, evaluateIslandGeologyFast, buildIslandRingNetwork, evaluateWildLand } from "@khr3/world";
+
+const bank = getSeedBank(42);
+const out = { h: 0, desert: 0, oasis: 0, lake: 0, snow: 0 };
+evaluateIslandGeologyFast(bank, 900, 500, out);       // out.h, out.desert, ...
+const road = buildIslandRingNetwork([{ x: 1540, z: 80 }, /* ... */], (x, z) => evaluateWildLand(42, "island", x, z));
+```
+
 [API reference · triangle sampling, tile seams and collider placement](https://github.com/pinkAphant/khr3/blob/main/src/world/docs/api-reference.md)

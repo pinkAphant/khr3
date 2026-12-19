@@ -1,6 +1,6 @@
 {
   "name": "@khr3/cad",
-  "version": "0.13.1",
+  "version": "0.14.0",
   "description": "Headless CAD kernel for Three.js: lofts, shells, hardware, mass properties and KHR physics GLB export",
   "license": "MIT",
   "type": "module",

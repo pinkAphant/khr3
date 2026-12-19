@@ -37,6 +37,7 @@ export function Scene() {
 - [@khr3/roads](./src/roads/README.md) — seeded road splines and routing
 - [@khr3/world](./src/world/README.md) — deterministic editable terrain
 - [@khr3/cad](./src/cad/README.md) — headless CAD kernel and KHR physics bundle/GLB export
+- [@khr3/archetype](./src/archetype/README.md) — domain-agnostic parameter tables and archetype specs
 - [@khr3/cars](./src/cars/README.md) — deterministic car compiler built on `@khr3/cad`
 
 ## Development

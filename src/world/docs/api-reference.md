@@ -87,3 +87,19 @@ Mesh vertices already use world coordinates. Keep the mesh at the origin. Rapier
 Place the east tile at `originX + (columns - 1) * spacing`, with the same seed, spacing and noise settings. The west tile’s final column coincides with the east tile’s first column. Write a changed height to both copies. At a shared corner update all tiles that own the vertex. Save edits separately if you regenerate tiles from a seed.
 
 Point queries read the grid immediately. Mesh buffers and Rapier samples are snapshots. Rebuild affected surfaces after editing and release the old geometry and collider through the host application.
+
+## World map geology
+
+The map evaluators are pure functions over `(x, z)` in SI metres (`WATER_LEVEL = 0`).
+
+- `getSeedBank(seedInt)` caches the child seeds and is passed to the fast evaluators.
+- `evaluateIslandGeologyFast(bank, x, z, out)` fills `{ h, desert, oasis, lake, snow }`. The island is 4,500 m across (`ISLAND_DIAMETER`), coast radius ~2,235 m, with the tectonic massif, alpine river, desert erg, oasis, glacial lake and snow line.
+- `evaluateHighwayWildLandFast(bank, x, z)` / `evaluateForeverMacroHorizonFast` evaluate the endless Forever Road basin and cordillera; `evaluateForeverSectorGate` and `evaluateForeverCorridor` expose the deterministic sector graph (`FOREVER_SECTOR_LEN = 960`).
+- `evaluateRacetrackWildLandFast` and `evaluateC12WildLandFast` cover the small circuit and C12 island.
+- `evaluateWildLand(seedInt, mode, x, z)` dispatches by mode: `"island" | "highway" | "racetrack" | "c12"`.
+
+Chunk constants: `ISLAND_CHUNK_SIZE = 1400`, `ISLAND_CHUNK_SEGMENTS = 96`, `CHUNK_SIZE = 320`, `CHUNK_SEGMENTS = 64` (5 m grid). `TerrainChunkBuilt` describes a built chunk.
+
+Roads: `createPeriodicSplineRoad` builds a closed C2 centripetal Catmull-Rom road (bit-identical to Three's closed loop), `createHermiteChainRoad` builds tangent-matched open branches, `generateIslandRingNodes2D` / `buildIslandRingNetwork` build the island ring with its splits, and `buildForeverRoadNetwork` builds the sector highway network. Ribbon geometry stays in the app or a later `@khr3/roads/three` subpath.
+
+Map tests in `test/map.test.mjs` cover a three-seed slope acceptance table (land ~15.4 km², ~26% desert, slope medians, 5 m vs 14.58 m grid independence), determinism, the ring road staying on the ring, and Forever network construction.

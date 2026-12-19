@@ -1,6 +1,18 @@
 import { terrainSurface, validDimensions } from "./surface.js";
 import { createPerlin2d, fbm } from "./math.js";
 export { terrainSurface, terrainNormal, terrainMesh, canPlaceOnTerrain, type TerrainConstraints } from "./surface.js";
+export * from "./types.js";
+export * from "./topologies/noise.js";
+export * from "./topologies/island.js";
+export * from "./topologies/highway.js";
+export * from "./topologies/racetrack.js";
+export * from "./topologies/c12.js";
+export * from "./geologySplines.js";
+export * from "./roadNetwork.js";
+export * from "./spatialGrid.js";
+export * from "./spatialIndex.js";
+export * from "./c12Basis.js";
+export * from "./terrainField.js";
 
 export interface Grid {
     columns: number;

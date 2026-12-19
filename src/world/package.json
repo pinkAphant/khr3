@@ -1,6 +1,6 @@
 {
   "name": "@khr3/world",
-  "version": "0.13.1",
+  "version": "0.14.0",
   "description": "Deterministic, editable terrain heightfields for Three.js and Rapier",
   "license": "MIT",
   "type": "module",
@@ -30,6 +30,10 @@
     "build": "node -e \"fs.rmSync('dist',{recursive:true,force:true})\" && tsc",
     "test": "node --test test/*.test.mjs",
     "prepack": "npm run build"
+  },
+  "dependencies": {
+    "@khr3/c12": "0.14.0",
+    "@khr3/roads": "0.14.0"
   },
   "publishConfig": {
     "access": "public"
