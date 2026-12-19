@@ -42,7 +42,7 @@ export function Scene() {
 
 ## Development
 
-Use Node 24 or 26. From a clean checkout, run `npm ci`, then `npm run build && npm run typecheck && npm test`.
+Use Node 24 or 26. From a clean checkout, run `npm ci`, then `npm run typecheck` and `npm test`.
 
 See [RELEASING.md](./RELEASING.md) for versioned releases and trusted-publisher bootstrap.
 

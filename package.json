@@ -29,7 +29,7 @@
     "access": "public"
   },
   "scripts": {
-    "typecheck": "npm run typecheck --workspaces && tsc --noEmit",
+    "typecheck": "npm run build --workspaces && npm run typecheck --workspaces && tsc",
     "build": "npm run build --workspaces && tsc",
     "test": "npm run test --workspaces && node --test test/*.test.mjs",
     "prepack": "npm run build"
