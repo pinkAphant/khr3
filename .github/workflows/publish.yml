@@ -73,10 +73,11 @@ jobs:
         run: |
           [[ "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]
           npm pkg get version --workspaces --include-workspace-root |
-            jq -e --arg tag "$TAG" 'length == 4 and all(.[]; "v" + . == $tag)'
+            jq -e --arg tag "$TAG" 'length == 6 and all(.[]; "v" + . == $tag)'
       - run: npm ci
       - run: npm run typecheck
       - run: npm run build
+      - run: npm test
       - name: Pack release
         if: matrix.node == 24
         run: |
@@ -114,7 +115,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        package: [c12, roads, world, r3f]
+        package: [c12, roads, world, cad, cars, r3f]
     steps:
       - uses: actions/setup-node@v6
         with:
