@@ -6,7 +6,7 @@ Snap pieces to a 3 m building grid, check structural support, and turn the resul
 npm install @khr3/c12
 ```
 
-## Place a two-storey hall
+## Place a two-story hall
 
 The hall is two modules wide and three deep, so its footprint measures 6 × 9 m. The index records accepted pieces. If any placement fails, the whole proposal stays out of the index.
 
@@ -29,11 +29,11 @@ Every batch contains `count` column-major 4 × 4 transforms for one kind of piec
 
 ## Read a pose
 
-`latticePose(xSteps, zSteps, yaw, ySteps)` takes integer steps of 0.25 m. The third argument counts turns of 30°. For example, `latticePose(12, 0, 3, 4)` puts a piece at (3, 1, 0) metres facing +X.
+`latticePose(xSteps, zSteps, yaw, ySteps)` takes integer steps of 0.25 m. The third argument counts turns of 30°. For example, `latticePose(12, 0, 3, 4)` puts a piece at (3, 1, 0) meters facing +X.
 
 ## Join two street pads
 
-Install `@khr3/roads` to connect two pads. The pad centres are 33 m apart. Each pad occupies 1.5 m of the gap, leaving 30 m between their facing edges.
+Install `@khr3/roads` to connect two pads. The pad centers are 33 m apart. Each pad occupies 1.5 m of the gap, leaving 30 m between their facing edges.
 
 ```ts
 import { edgeSpan, latticePose, worldSockets } from "@khr3/c12";
@@ -47,4 +47,4 @@ console.log(road.length);
 
 The second span is reversed so the road heads into the receiving pad. Keep the exact poses for later edits.
 
-[API reference · sockets, support, persistence and instancing](https://github.com/pinkAphant/khr3/blob/main/src/c12/docs/api-reference.md)
+[API reference · sockets, support, persistence and instancing](https://github.com/pinkAphant/khr3/blob/main/packages/c12/docs/api-reference.md)

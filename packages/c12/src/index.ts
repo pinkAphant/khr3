@@ -5,11 +5,12 @@ export * from "./rotation.js";
 export * from "./transform.js";
 export * from "./pieces.js";
 export {
-    addPieceToPlacementIndex, canPlace, canPlaceWithIndex, connectedPieces, createPlacementIndex,
-    type IndexedSlabEntry, type PlacementIndex,
+    addPieceToPlacementIndex, canPlace, canPlaceWithIndex, canonicalEdgeKey, connectedPieces, createPlacementIndex, slabsOverlap2D,
+    type EdgeVerticalSpan, type IndexedSlabEntry, type PlacementIndex,
 } from "./piecePlacement.js";
 export { buildFootprint, type Building } from "./footprint.js";
 export * from "./instancing.js";
 export { previewPlacement, placePiece } from "./building/placement.js";
 export { removePiece, resolveSupport } from "./building/support.js";
 export { validateBlueprint, applyBlueprint, type BlueprintResult } from "./building/blueprint.js";
+export * from "./snap.js";

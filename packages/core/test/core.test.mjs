@@ -12,10 +12,12 @@ import {
   exportKhrGlb,
   extractColliderBuffers,
   loadKhrGlb,
+  parseGlbJson,
   readScene,
   roundHullMassProperties,
   taperedCapsuleMassProperties,
   taperedCylinderMassProperties,
+  validateGlbHeader,
   validateKhrGlb,
 } from "../dist/index.js";
 
@@ -440,5 +442,51 @@ test("core 5: Kolmo pickup.glb preserves all 9 bodies, 8 hinge joints, scene tun
     const wheelObj = parsed.scene.getObjectByName(wheelName);
     assert.ok(wheelObj?.userData?.ecctrl, `${wheelName} userData.ecctrl preserved in readScene`);
     assert.ok(wheelObj.userData.ecctrl.springK > 0 && wheelObj.userData.ecctrl.dampingC > 0);
+  }
+});
+
+test("core 7: parseGlbJson accepts non-zero byteOffset Buffer slices and extractColliderBuffers preserves outward winding under mirrored negative scale", async () => {
+  const raw = fs.readFileSync(path.join(fixturesDir, "JointTypes.glb"));
+  const padded = new Uint8Array(raw.byteLength + 24);
+  padded.set(raw, 12);
+  const slice = padded.subarray(12, 12 + raw.byteLength);
+  assert.ok(validateGlbHeader(slice) > 0);
+  const doc = parseGlbJson(slice);
+  assert.equal(doc.asset?.version, "2.0");
+
+  // Build a mirrored (-1, 1, 1) mesh node with a trimesh collider and verify outward normal does not flip inside-out
+  const scene = new THREE.Scene();
+  const mesh = new THREE.Mesh(new THREE.BoxGeometry(2, 2, 2));
+  mesh.name = "MirroredDoor";
+  scene.add(mesh);
+  const glb = await exportKhrGlb(scene, [
+    {
+      nodeName: "MirroredDoor",
+      motion: { mass: 10 },
+      collider: { meshNodeName: "MirroredDoor", convexHull: false },
+    },
+  ]);
+  const gltf = await parseGltfHeadless(new Uint8Array(glb));
+  const parsed = readScene(gltf, "mirrored.glb");
+  const col = parsed.bodies.find((b) => b.object.name === "MirroredDoor")?.colliders[0];
+  assert.ok(col);
+  col.scale.set(-1, 1, 1);
+  const buf = extractColliderBuffers(col, parsed);
+  assert.ok(buf && typeof buf !== "string");
+
+  // Every face normal (v1 - v0) x (v2 - v0) of the centered box must point outward (dot(centroid, normal) > 0)
+  const { points, indices } = buf;
+  for (let i = 0; i < indices.length; i += 3) {
+    const i0 = indices[i] * 3, i1 = indices[i + 1] * 3, i2 = indices[i + 2] * 3;
+    const ax = points[i0], ay = points[i0 + 1], az = points[i0 + 2];
+    const bx = points[i1], by = points[i1 + 1], bz = points[i1 + 2];
+    const cx = points[i2], cy = points[i2 + 1], cz = points[i2 + 2];
+    const ux = bx - ax, uy = by - ay, uz = bz - az;
+    const vx = cx - ax, vy = cy - ay, vz = cz - az;
+    const nx = uy * vz - uz * vy;
+    const ny = uz * vx - ux * vz;
+    const nz = ux * vy - uy * vx;
+    const mx = (ax + bx + cx) / 3, my = (ay + by + cy) / 3, mz = (az + bz + cz) / 3;
+    assert.ok(mx * nx + my * ny + mz * nz > 0, `Triangle ${i / 3} inverted under mirrored negative scale`);
   }
 });

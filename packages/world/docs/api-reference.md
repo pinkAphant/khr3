@@ -87,3 +87,32 @@ Mesh vertices already use world coordinates. Keep the mesh at the origin. Rapier
 Place the east tile at `originX + (columns - 1) * spacing`, with the same seed, spacing and noise settings. The west tile’s final column coincides with the east tile’s first column. Write a changed height to both copies. At a shared corner update all tiles that own the vertex. Save edits separately if you regenerate tiles from a seed.
 
 Point queries read the grid immediately. Mesh buffers and Rapier samples are snapshots. Rebuild affected surfaces after editing and release the old geometry and collider through the host application.
+
+## Cut-and-fill grading for roads and building footprints
+
+`gradeTerrainAlongRoad` and `gradeTerrainUnderFootprint` edit `tile.heights` in place and return the count of modified vertices. Both functions pad their flat core by one grid-cell diagonal (`spacing * Math.SQRT2`) so straddling cell triangles never tilt up into the pavement or slab, and feather outer embankments with a $C^2$ quintic smoothstep (`6t^5 - 15t^4 + 10t^3`) whose run scales dynamically by angle of repose (`maxEmbankmentSlope`, default `0.5` rise/run $\approx 26.6^\circ$) so hillsides never form sheer cliffs.
+
+```ts
+import {
+  canPlaceOnTerrain, gradeTerrainAlongRoad, gradeTerrainUnderFootprint, makeTerrain
+} from "@khr3/world";
+
+const terrain = makeTerrain(7, {
+  originX: -60, originZ: -60, columns: 61, rows: 61, spacing: 2, amplitude: 8
+});
+
+// 1. Seal terrain beneath any road exposing closestPoint(x, z) (such as @khr3/roads)
+gradeTerrainAlongRoad(terrain, road, {
+  shoulderWidth: 6,
+  clearance: 0.05,
+  maxEmbankmentSlope: 0.5,
+});
+
+// 2. Grade a level pad under an arbitrary simple XZ polygon (including rotated @khr3/c12 footprints)
+const pad: [number, number][] = [[0, 0], [5.196, 3], [2.196, 8.196], [-3, 5.196]];
+gradeTerrainUnderFootprint(terrain, pad, 4.0, {
+  shoulderWidth: 6,
+  maxEmbankmentSlope: 0.5,
+});
+console.log(canPlaceOnTerrain(terrain, pad, { maxSlope: 1e-6, maxElevationDifference: 1e-5 })); // true
+```

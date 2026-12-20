@@ -1,6 +1,6 @@
 /**
- * Base pieces placed by exact transforms on the 3.0 m C12 lattice.
- * Every piece pose is an exact position and one of 12 yaws (30-degree steps);
+ * Base and Rust-style modular pieces placed by exact transforms on the 3.0 m C12 lattice.
+ * Every piece pose inside a building is an exact position and one of 12 yaws (30-degree steps);
  * snapping is an exact equation so a ring of 6 equilateral triangle foundations
  * closes on itself with zero drift.
  */
@@ -29,12 +29,25 @@ export const PIECE_KINDS = [
     "FoundationTriangle",
     "Street",
     "Wall",
+    "HalfWall",
+    "LowWall",
     "Doorway",
     "DoorLeaf",
+    "WindowWall",
+    "WindowLeaf",
+    "WallFrame",
+    "DoubleDoor",
+    "GarageDoor",
     "Floor",
     "FloorTriangle",
+    "FloorFrame",
+    "FloorTriangleFrame",
+    "LadderHatch",
+    "LadderHatchTriangle",
     "Roof",
     "RoofTriangle",
+    "RoofSlope",
+    "RoofGable",
     "Stairs",
 ] as const;
 
@@ -45,6 +58,12 @@ export const SIDE: Exact = MODULE;
 export const SIDE_METRES = stepsToFloat(MODULE_STEPS);
 export const STOREY: Exact = MODULE;
 export const STOREY_METRES = stepsToFloat(MODULE_STEPS);
+/** Half-storey (1.5 m = 6 steps) for Rust-style HalfWall, RoofSlope rise, and RoofGable. */
+export const HALF_STOREY: Exact = steps(MODULE_STEPS / 2);
+export const HALF_STOREY_METRES = stepsToFloat(MODULE_STEPS / 2);
+/** Quarter-storey (0.75 m = 3 steps) for Rust-style LowWall / parapet / railing. */
+export const QUARTER_STOREY: Exact = steps(MODULE_STEPS / 4);
+export const QUARTER_STOREY_METRES = stepsToFloat(MODULE_STEPS / 4);
 
 export interface PiecePose {
     pos: ExactVec3;
@@ -79,6 +98,23 @@ const TRI_CORNERS: ExactVec3[] = TRI_CORNER_YAWS.map((y) => along(y, TRI_OUT));
 /** Corners of the triangle foundation in its own frame, in metres. */
 export const triangleCorners = (): [number, number, number][] => TRI_CORNERS.map(vToFloat);
 
+/** Corners of the square foundation in its own frame, in metres. */
+export const squareCorners = (): [number, number, number][] => {
+    const h = SIDE_METRES * 0.5;
+    return [[-h, 0, -h], [h, 0, -h], [h, 0, h], [-h, 0, h]];
+};
+
+/** Vertical span (in exact metres) occupied by an edge-mounted structural piece, or ZERO for non-structural inserts. */
+export function edgePieceHeight(kind: PieceKind): Exact {
+    if (kind === "Wall" || kind === "Doorway" || kind === "WindowWall" || kind === "WallFrame")
+        return STOREY;
+    if (kind === "HalfWall" || kind === "RoofGable")
+        return HALF_STOREY;
+    if (kind === "LowWall")
+        return QUARTER_STOREY;
+    return ZERO;
+}
+
 /** A piece's sockets in its own frame. */
 export function localSockets(kind: PieceKind): Socket[] {
     const top: Socket = { kind: "top", mid: vec(ZERO, STOREY, ZERO), yaw: 0 };
@@ -89,24 +125,42 @@ export function localSockets(kind: PieceKind): Socket[] {
             { kind: "cell", mid: V_ZERO, yaw: 0 },
         ];
     }
+    if (kind === "FloorFrame") {
+        return [
+            ...[0, 3, 6, 9].map((yaw): Socket => ({ kind: "edge", mid: along(yaw, HALF_SIDE), yaw })),
+            { kind: "top", mid: V_ZERO, yaw: 0 },
+            top,
+        ];
+    }
     if (kind === "FoundationTriangle" || kind === "FloorTriangle") {
         return [
             ...TRI_EDGE_YAWS.map((yaw): Socket => ({ kind: "edge", mid: along(yaw, TRI_IN), yaw })),
             top,
         ];
     }
+    if (kind === "FloorTriangleFrame") {
+        return [
+            ...TRI_EDGE_YAWS.map((yaw): Socket => ({ kind: "edge", mid: along(yaw, TRI_IN), yaw })),
+            { kind: "top", mid: V_ZERO, yaw: 0 },
+            top,
+        ];
+    }
     if (kind === "Street")
         return [0, 3, 6, 9].map((yaw): Socket => ({ kind: "edge", mid: along(yaw, HALF_SIDE), yaw }));
-    if (kind === "Wall" || kind === "Doorway") {
+    if (kind === "Wall")
+        return [{ kind: "edge", mid: top.mid, yaw: 0 }];
+    if (kind === "HalfWall")
+        return [{ kind: "edge", mid: vec(ZERO, HALF_STOREY, ZERO), yaw: 0 }];
+    if (kind === "Doorway" || kind === "WindowWall" || kind === "WallFrame") {
         const upper: Socket = { kind: "edge", mid: top.mid, yaw: 0 };
-        return kind === "Wall" ? [upper] : [{ kind: "edge", mid: V_ZERO, yaw: 0 }, upper];
+        return [{ kind: "edge", mid: V_ZERO, yaw: 0 }, upper];
     }
     if (kind === "Stairs")
         return [{ kind: "cell", mid: top.mid, yaw: 0 }, { kind: "top", mid: vAdd(top.mid, top.mid), yaw: 0 }];
     return [];
 }
 
-/** A socket of a placed piece, in the world. */
+/** A socket of a placed piece, in the building's exact frame. */
 export function worldSocket(pose: PiecePose, socket: Socket): Socket {
     return { kind: socket.kind, mid: vAdd(pose.pos, mApply(rotY(pose.yaw), socket.mid)), yaw: wrapYaw(socket.yaw + pose.yaw) };
 }
@@ -126,22 +180,35 @@ export function edgeSpan(socket: Socket, inward = false): [[number, number, numb
 
 /** Which kind of socket a piece is placed on. */
 export function socketFor(kind: PieceKind): SocketKind {
-    if (kind === "Floor" || kind === "FloorTriangle" || kind === "Roof" || kind === "RoofTriangle")
+    if (
+        kind === "Floor" ||
+        kind === "FloorTriangle" ||
+        kind === "FloorFrame" ||
+        kind === "FloorTriangleFrame" ||
+        kind === "LadderHatch" ||
+        kind === "LadderHatchTriangle" ||
+        kind === "Roof" ||
+        kind === "RoofTriangle" ||
+        kind === "RoofSlope"
+    ) {
         return "top";
+    }
     return kind === "Stairs" ? "cell" : "edge";
 }
+
+const posMod = (n: number, m: number): number => ((n % m) + m) % m;
 
 /** The pose that puts a piece on a socket. */
 export function snapPose(kind: PieceKind, target: Socket, own = 0): PiecePose {
     if (!Number.isSafeInteger(own)) throw new RangeError("Expected an integer socket index");
     if (kind === "FoundationSquare" || kind === "FoundationTriangle" || kind === "Street") {
         const edges = localSockets(kind).filter((s) => s.kind === "edge");
-        const mine = edges[((own % edges.length) + edges.length) % edges.length];
+        const mine = edges[posMod(own, edges.length)];
         const yaw = wrapYaw(target.yaw + 6 - mine.yaw);
         return { pos: vSub(target.mid, mApply(rotY(yaw), mine.mid)), yaw };
     }
     if (kind === "Stairs")
-        return { pos: target.mid, yaw: wrapYaw(target.yaw + 3 * (own % 4)) };
+        return { pos: target.mid, yaw: wrapYaw(target.yaw + 3 * posMod(own, 4)) };
     return { pos: target.mid, yaw: wrapYaw(target.yaw) };
 }
 

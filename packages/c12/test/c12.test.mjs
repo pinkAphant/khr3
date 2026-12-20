@@ -5,8 +5,11 @@ import {
   ZERO,
   ONE,
   ROOT3,
+  HALF_STOREY,
+  STOREY,
   exact,
   toFloat,
+  vec,
   T_IDENTITY,
   compose,
   turtleMove,
@@ -27,19 +30,23 @@ import {
   applyBlueprint,
   edgeSpan,
   instanceBatches,
+  createSite,
+  plantBuilding,
+  placeInSite,
+  removeFromSite,
+  snapRay,
+  siteInstanceBatches,
+  checkFoundationSkirtTerrain,
 } from "../dist/index.js";
 
 test("1. Exact Z[1/2, sqrt(3)] arithmetic and opposite-sign cancellation in toFloat", () => {
-  // (2 - sqrt(3)) * (2 + sqrt(3)) === 1 exactly
   const a = exact(2, -1, 0);
   const b = exact(2, 1, 0);
   assert.equal(Ex.eq(Ex.mul(a, b), ONE), true);
 
-  // Opposite-sign rationalization preserves 53-bit float accuracy without catastrophic cancellation
   const f = toFloat(a);
   assert.ok(Math.abs(f - (2 - Math.sqrt(3))) < 1e-15);
 
-  // Every 30-degree yaw matrix is an exact SO(3) proper rotation (R * R^T = I, det R = +1)
   for (let i = 0; i < 12; i++) {
     assert.equal(isProperRotation(rotY(i)), true);
   }
@@ -68,7 +75,6 @@ test("3. Six-triangle foundation ring closes onto starting edge socket exactly",
     currentPose = preview.pose;
   }
 
-  // Attempting to place a 7th triangle onto the closing seam overlaps tri0
   const closingEdges = worldSockets("FoundationTriangle", currentPose).filter(s => s.kind === "edge");
   const overlap = previewPlacement(index, "FoundationTriangle", closingEdges[1], 2);
   assert.equal(overlap.ok, false);
@@ -85,19 +91,16 @@ test("4. Multi-storey footprint blueprint, JSON pose round-trip, cascading suppo
   const applied = applyBlueprint(index, building.pieces);
   assert.deepEqual(applied, { ok: true });
 
-  // edgeSpan produces a 3.0 m horizontal span feeding @khr3/roads
   const firstPad = building.pieces[0];
   const edgeSock = worldSockets(firstPad.kind, firstPad.pose).find(s => s.kind === "edge");
   assert.ok(edgeSock);
   const [pA, pB] = edgeSpan(edgeSock);
   assert.ok(Math.abs(Math.hypot(pB[0] - pA[0], pB[2] - pA[2]) - 3) < 1e-12);
 
-  // Batching produces 16 floats per instance in column-major layout
   const batches = instanceBatches(index.pieces);
   const totalInstanced = batches.reduce((acc, b) => acc + b.count, 0);
   assert.equal(totalInstanced, building.pieces.length);
 
-  // Removing a single foundation cascades unsupported upper walls/roofs cleanly
   const single = createPlacementIndex();
   const pad = latticePose(0, 0, 0);
   placePiece(single, { id: "f0", kind: "FoundationSquare", pose: pad });
@@ -111,4 +114,211 @@ test("4. Multi-storey footprint blueprint, JSON pose round-trip, cascading suppo
     assert.deepEqual(rem.unsupported.map(p => p.id), ["w0"]);
   }
   assert.equal(single.pieces.length, 0);
+});
+
+test("5. Rust HalfWall vertical stacking, split-level 1.5 m shelf, edge-span overlap rejection, and RoofSlope + RoofGable", () => {
+  const index = createPlacementIndex();
+  const pad = latticePose(0, 0, 0);
+  assert.equal(placePiece(index, { id: "f0", kind: "FoundationSquare", pose: pad }).ok, true);
+
+  const edge0 = worldSockets("FoundationSquare", pad)[0];
+  const edge1 = worldSockets("FoundationSquare", pad)[1];
+
+  // Lower HalfWall [0, 1.5 m)
+  const hw0 = previewPlacement(index, "HalfWall", edge0, 0);
+  assert.equal(hw0.ok, true);
+  placePiece(index, { id: "hw0", kind: "HalfWall", pose: hw0.pose });
+
+  // Full Wall [0, 3.0 m) on the SAME edge must fail vertical overlap
+  assert.equal(previewPlacement(index, "Wall", edge0, 0).ok, false);
+
+  // Split-level Floor shelf at y = 1.5 m supported by hw0's top edge
+  const halfShelfPose = { pos: vec(ZERO, HALF_STOREY, ZERO), yaw: 0 };
+  assert.equal(placePiece(index, { id: "shelf", kind: "Floor", pose: halfShelfPose }).ok, true);
+
+  // Upper HalfWall [1.5 m, 3.0 m) stacked onto hw0's upper socket
+  const hw0UpperSock = worldSockets("HalfWall", hw0.pose)[0];
+  const hw1 = previewPlacement(index, "HalfWall", hw0UpperSock, 0);
+  assert.equal(hw1.ok, true);
+  placePiece(index, { id: "hw1", kind: "HalfWall", pose: hw1.pose });
+
+  // RoofSlope at y = 3.0 m supported by stacked HalfWalls (1.5 m + 1.5 m = 3.0 m)
+  const padTopSock = worldSockets("FoundationSquare", pad).find(s => s.kind === "top");
+  assert.ok(padTopSock);
+  const roof = previewPlacement(index, "RoofSlope", padTopSock, 1);
+  assert.equal(roof.ok, true);
+  placePiece(index, { id: "rs0", kind: "RoofSlope", pose: roof.pose });
+
+  // Full wall on edge1 + RoofGable at y = 3.0 m on top of that wall
+  const wSide = previewPlacement(index, "Wall", edge1, 0);
+  assert.equal(wSide.ok, true);
+  placePiece(index, { id: "wSide", kind: "Wall", pose: wSide.pose });
+  const wSideTop = worldSockets("Wall", wSide.pose)[0];
+  const gable = previewPlacement(index, "RoofGable", wSideTop, 0);
+  assert.equal(gable.ok, true);
+  placePiece(index, { id: "g0", kind: "RoofGable", pose: gable.pose });
+});
+
+test("6. Interchangeable WindowWall/WindowLeaf, WallFrame/GarageDoor/DoubleDoor, and square + triangle LadderHatches", () => {
+  const index = createPlacementIndex();
+  const sqPad = latticePose(0, 0, 0);
+  placePiece(index, { id: "sq0", kind: "FoundationSquare", pose: sqPad });
+  const sqEdges = worldSockets("FoundationSquare", sqPad).filter(s => s.kind === "edge");
+
+  // Snap triangle foundation onto edge 2
+  const triPrev = previewPlacement(index, "FoundationTriangle", sqEdges[2], 0);
+  assert.equal(triPrev.ok, true);
+  placePiece(index, { id: "tri0", kind: "FoundationTriangle", pose: triPrev.pose });
+
+  // WindowWall + WindowLeaf on edge 0
+  const ww = previewPlacement(index, "WindowWall", sqEdges[0], 0);
+  assert.equal(ww.ok, true);
+  placePiece(index, { id: "ww0", kind: "WindowWall", pose: ww.pose });
+  const wwInsertSock = worldSockets("WindowWall", ww.pose)[0];
+  const wl = previewPlacement(index, "WindowLeaf", wwInsertSock, 1);
+  assert.equal(wl.ok, true);
+  placePiece(index, { id: "wl0", kind: "WindowLeaf", pose: wl.pose });
+  // Duplicate WindowLeaf blocked
+  assert.equal(previewPlacement(index, "WindowLeaf", wwInsertSock, 0).ok, false);
+
+  // WallFrame + GarageDoor on edge 1 (blocks DoubleDoor while GarageDoor occupies frame)
+  const wf = previewPlacement(index, "WallFrame", sqEdges[1], 0);
+  assert.equal(wf.ok, true);
+  placePiece(index, { id: "wf0", kind: "WallFrame", pose: wf.pose });
+  const wfInsertSock = worldSockets("WallFrame", wf.pose)[0];
+  const gd = previewPlacement(index, "GarageDoor", wfInsertSock, 0);
+  assert.equal(gd.ok, true);
+  placePiece(index, { id: "gd0", kind: "GarageDoor", pose: gd.pose });
+  assert.equal(previewPlacement(index, "DoubleDoor", wfInsertSock, 0).ok, false);
+
+  // Shared wall on edge 2 supports BOTH FloorFrame (square) and FloorTriangleFrame (triangle)
+  const sharedWall = previewPlacement(index, "Wall", sqEdges[2], 0);
+  assert.equal(sharedWall.ok, true);
+  placePiece(index, { id: "wShared", kind: "Wall", pose: sharedWall.pose });
+
+  const sqTop = worldSockets("FoundationSquare", sqPad).find(s => s.kind === "top");
+  const ff = previewPlacement(index, "FloorFrame", sqTop, 0);
+  assert.equal(ff.ok, true);
+  placePiece(index, { id: "ff0", kind: "FloorFrame", pose: ff.pose });
+  const ffHatchSock = worldSockets("FloorFrame", ff.pose).find(s => s.kind === "top" && Ex.eq(s.mid.y, STOREY));
+  assert.ok(ffHatchSock);
+  const lh = previewPlacement(index, "LadderHatch", ffHatchSock, 1);
+  assert.equal(lh.ok, true);
+  placePiece(index, { id: "lh0", kind: "LadderHatch", pose: lh.pose });
+
+  const triTop = worldSockets("FoundationTriangle", triPrev.pose).find(s => s.kind === "top");
+  const ftf = previewPlacement(index, "FloorTriangleFrame", triTop, 0);
+  assert.equal(ftf.ok, true);
+  placePiece(index, { id: "ftf0", kind: "FloorTriangleFrame", pose: ftf.pose });
+  const ftfHatchSock = worldSockets("FloorTriangleFrame", ftf.pose).find(s => s.kind === "top" && Ex.eq(s.mid.y, STOREY));
+  assert.ok(ftfHatchSock);
+  const lht = previewPlacement(index, "LadderHatchTriangle", ftfHatchSock, 1);
+  assert.equal(lht.ok, true);
+  placePiece(index, { id: "lht0", kind: "LadderHatchTriangle", pose: lht.pose });
+
+  // Removing WallFrame cascades GarageDoor cleanly
+  const rem = removePiece(index, "wf0");
+  assert.equal(rem.ok, true);
+  if (rem.ok) {
+    assert.deepEqual(rem.unsupported.map(p => p.id), ["gd0"]);
+  }
+});
+
+test("7. Continuous SE(3)-rooted C12Site: plant at 17 degrees anywhere, zero-drift local ring, cross-building SAT", () => {
+  const site = createSite();
+  const yaw17 = (17 * Math.PI) / 180;
+  const planted = plantBuilding(site, "baseA", "tri0", "FoundationTriangle", [17.34, 4.2, -83.9], yaw17);
+  assert.equal(planted.ok, true);
+  if (!planted.ok) return;
+
+  // Close a 6-triangle ring inside the 17-degree rotated building with zero drift
+  let cur = latticePose(0, 0, 0);
+  for (let i = 1; i < 6; i++) {
+    const edges = worldSockets("FoundationTriangle", cur).filter(s => s.kind === "edge");
+    const prev = previewPlacement(planted.building.index, "FoundationTriangle", edges[1], 2);
+    assert.equal(prev.ok, true);
+    assert.equal(placeInSite(site, "baseA", { id: `tri${i}`, kind: "FoundationTriangle", pose: prev.pose }).ok, true);
+    cur = prev.pose;
+  }
+
+  // Attempting to plant a second independent building at 41 degrees overlapping baseA fails cross-building 2D SAT
+  const yaw41 = (41 * Math.PI) / 180;
+  const overlapPlant = plantBuilding(site, "baseB", "sq0", "FoundationSquare", [18.1, 4.2, -83.5], yaw41);
+  assert.equal(overlapPlant.ok, false);
+
+  // Planting 10 m away succeeds cleanly
+  const farPlant = plantBuilding(site, "baseB", "sq0", "FoundationSquare", [28.0, 4.2, -83.9], yaw41);
+  assert.equal(farPlant.ok, true);
+
+  const batches = siteInstanceBatches(site);
+  assert.equal(batches.reduce((n, b) => n + b.count, 0), 7);
+
+  removeFromSite(site, "baseB", "sq0");
+  assert.equal(site.buildings.has("baseB"), false);
+});
+
+test("8. snapRay magnetic cursor picker, camera-side wall facing, hysteresis lock, and deep-skirt terrain check", () => {
+  const site = createSite();
+  // Mild hillside z * 0.12 (12% grade): 3 m pad has 0.36 m relief — well within 2.65 m deep skirt, zero heightfield chopping
+  const hillTerrain = (_x, z) => z * 0.12;
+
+  // Free-plant FoundationSquare via snapRay on open terrain at 23 degrees continuous player heading
+  const yaw23 = (23 * Math.PI) / 180;
+  const freeSnap = snapRay(site, [0, 2.2, -4], [0, -0.45, 0.89], "FoundationSquare", {
+    groundHit: [0, hillTerrain(0, 0), 0],
+    playerYawRad: yaw23,
+    sampleTerrainHeight: hillTerrain,
+  });
+  assert.equal(freeSnap.mode, "free");
+  assert.equal(freeSnap.ok, true);
+  if (freeSnap.mode !== "free") return;
+
+  assert.equal(
+    plantBuilding(site, "b0", "f0", "FoundationSquare", freeSnap.origin, freeSnap.yawRad, hillTerrain).ok,
+    true,
+  );
+
+  // Steep cliff drop (5 m over 3 m) fails deep-skirt terrain check when bottom sticks out, and completely buried top fails too
+  const sqPoly = [[-1.5, -1.5], [1.5, -1.5], [1.5, 1.5], [-1.5, 1.5]];
+  const cliffCheck = checkFoundationSkirtTerrain(sqPoly, 1.0, (_x, z) => z * 2.5);
+  assert.equal(cliffCheck.ok, false);
+  const buriedCheck = checkFoundationSkirtTerrain(sqPoly, -0.5, () => 0.0);
+  assert.equal(buriedCheck.ok, false);
+  const flushCheck = checkFoundationSkirtTerrain(sqPoly, 0.0, () => 0.0);
+  assert.equal(flushCheck.ok, true);
+  // Uphill dirt lapping inside half the floor (pumpkin dirt!) is valid as long as downhill top sticks out and bottom stays buried
+  const hillsidePartialDirt = checkFoundationSkirtTerrain(sqPoly, 0.0, (_x, z) => z * 0.4);
+  assert.equal(hillsidePartialDirt.ok, true);
+
+  // Magnetic wall snap: camera standing on -Z side looking toward the foundation's south/near edge
+  const camOrigin = [Math.sin(yaw23) * -4.0, 2.0, Math.cos(yaw23) * -4.0];
+  const targetEdgeWorld = [Math.sin(yaw23) * -1.5, freeSnap.origin[1], Math.cos(yaw23) * -1.5];
+  const rayDir = [
+    targetEdgeWorld[0] - camOrigin[0],
+    targetEdgeWorld[1] - camOrigin[1],
+    targetEdgeWorld[2] - camOrigin[2],
+  ];
+  const wallSnap = snapRay(site, camOrigin, rayDir, "Wall");
+  assert.equal(wallSnap.mode, "socket");
+  assert.equal(wallSnap.ok, true);
+  if (wallSnap.mode !== "socket") return;
+
+  // Wall auto-orients to face the player camera (yaw 6 in local frame); turn=1 flips it 180 degrees to yaw 0
+  assert.equal(wallSnap.pose.yaw, 6);
+  const flippedSnap = snapRay(site, camOrigin, rayDir, "Wall", { turn: 1 });
+  assert.equal(flippedSnap.mode, "socket");
+  if (flippedSnap.mode === "socket") {
+    assert.equal(flippedSnap.pose.yaw, 0);
+  }
+
+  // Hysteresis keeps the locked socket selected when the ray drifts slightly toward an adjacent corner
+  const nudgedDir = [rayDir[0] + 0.18, rayDir[1], rayDir[2]];
+  const lockedSnap = snapRay(site, camOrigin, nudgedDir, "Wall", {
+    lockedSocketKey: wallSnap.socketKey,
+    hysteresisMetres: 0.35,
+  });
+  assert.equal(lockedSnap.mode, "socket");
+  if (lockedSnap.mode === "socket") {
+    assert.equal(lockedSnap.socketKey, wallSnap.socketKey);
+  }
 });

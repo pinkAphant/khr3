@@ -273,8 +273,19 @@ export function extractColliderBuffers<TBody, TJoint>(
       vertices.push(v.x, v.y, v.z);
     }
     if (geo.convexHull) return;
-    for (let i = 0; i < (index?.count ?? attributes.position.count); i++) {
-      indices.push(offset + (index ? index.getX(i) : i));
+    const count = index?.count ?? attributes.position.count;
+    const flipWinding = transform.determinant() < 0;
+    if (flipWinding && count % 3 === 0) {
+      for (let i = 0; i < count; i += 3) {
+        const i0 = offset + (index ? index.getX(i) : i);
+        const i1 = offset + (index ? index.getX(i + 1) : i + 1);
+        const i2 = offset + (index ? index.getX(i + 2) : i + 2);
+        indices.push(i0, i2, i1);
+      }
+    } else {
+      for (let i = 0; i < count; i++) {
+        indices.push(offset + (index ? index.getX(i) : i));
+      }
     }
   }
   const error = collect(target, new Matrix4().makeScale(scale.x, scale.y, scale.z));

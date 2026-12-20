@@ -35,4 +35,4 @@ console.log(network.reachable(main).has(turn.branch)); // true
 
 A road crossing another in plan view only becomes a junction when you supply a link. Omit the link for an overpass.
 
-[API reference · spans, grade, banking, junctions and mesh queries](https://github.com/pinkAphant/khr3/blob/main/src/roads/docs/api-reference.md)
+[API reference · spans, grade, banking, junctions and mesh queries](https://github.com/pinkAphant/khr3/blob/main/packages/roads/docs/api-reference.md)

@@ -102,32 +102,53 @@ export interface KhrGlbValidationResult {
     gltf: RawGltfJson;
 }
 
-export function validateGlbHeader(buffer: ArrayBuffer, byteOffset = 0, byteLength = buffer.byteLength - byteOffset): number {
-    if (byteLength < 20)
+function asBufferSlice(
+    source: ArrayBuffer | ArrayBufferView,
+    byteOffset?: number,
+    byteLength?: number,
+): { buf: ArrayBuffer; off: number; len: number } {
+    if (source instanceof ArrayBuffer) {
+        const off = byteOffset ?? 0;
+        const len = byteLength ?? source.byteLength - off;
+        return { buf: source, off, len };
+    }
+    const baseOff = source.byteOffset + (byteOffset ?? 0);
+    const len = byteLength ?? source.byteLength - (byteOffset ?? 0);
+    return { buf: source.buffer as ArrayBuffer, off: baseOff, len };
+}
+
+export function validateGlbHeader(
+    buffer: ArrayBuffer | ArrayBufferView,
+    byteOffset?: number,
+    byteLength?: number,
+): number {
+    const { buf, off, len } = asBufferSlice(buffer, byteOffset, byteLength);
+    if (len < 20 || off < 0 || off + len > buf.byteLength)
         throw new KhrValidationError("GLB buffer shorter than 20-byte header");
-    const view = new DataView(buffer, byteOffset, byteLength);
+    const view = new DataView(buf, off, len);
     if (view.getUint32(0, true) !== GLB_MAGIC)
         throw new KhrValidationError("Invalid GLB magic");
     if (view.getUint32(4, true) !== 2)
         throw new KhrValidationError("Unsupported glTF version");
-    if (view.getUint32(8, true) !== byteLength)
+    if (view.getUint32(8, true) !== len)
         throw new KhrValidationError("GLB declared length does not match supplied byte length");
-    if ((byteLength & 3) !== 0)
+    if ((len & 3) !== 0)
         throw new KhrValidationError("GLB total byte length is not 4-byte aligned");
     const jsonLen = view.getUint32(12, true);
     if (view.getUint32(16, true) !== GLB_JSON_CHUNK)
         throw new KhrValidationError("Missing GLB JSON chunk");
     if (jsonLen === 0 || (jsonLen & 3) !== 0)
         throw new KhrValidationError("GLB JSON chunk length is not 4-byte aligned");
-    if (20 + jsonLen > byteLength)
+    if (20 + jsonLen > len)
         throw new KhrValidationError("Truncated GLB JSON chunk");
     return jsonLen;
 }
 
-export function parseGlbJson(buffer: ArrayBuffer): RawGltfJson {
+export function parseGlbJson(buffer: ArrayBuffer | ArrayBufferView): RawGltfJson {
+    const { buf, off } = asBufferSlice(buffer);
     const jsonLen = validateGlbHeader(buffer);
     try {
-        const parsed = JSON.parse(new TextDecoder().decode(new Uint8Array(buffer, 20, jsonLen)));
+        const parsed = JSON.parse(new TextDecoder().decode(new Uint8Array(buf, off + 20, jsonLen)));
         if (!isObj(parsed))
             throw new KhrValidationError("GLB JSON root must be an object");
         return parsed as RawGltfJson;

@@ -168,3 +168,171 @@ export function canPlaceOnTerrain(m: Heightfield, footprint: readonly (readonly 
     if (low === Infinity) throw new RangeError("Zero-area footprint");
     return true;
 }
+
+export interface RoadSectionLike {
+    readonly pos: readonly [number, number, number];
+    readonly left: readonly [number, number, number];
+    readonly halfWidth: number;
+    readonly bank?: number;
+}
+
+export interface RoadLike {
+    closestPoint(x: number, z: number): RoadSectionLike;
+}
+
+export interface RoadGradeOptions {
+    /** Minimum transition width in meters outside the flat roadbed apron (default `6`). */
+    shoulderWidth?: number;
+    /** Vertical clearance in meters below the roadbed surface so heightfield triangles never poke through asphalt (default `0.05`). */
+    clearance?: number;
+    /** Maximum natural embankment slope tan(theta_repose) = rise/run preventing sheer "potato-chop" hillside cliffs (default `0.5`, ~26.6 deg; `0` disables dynamic run). */
+    maxEmbankmentSlope?: number;
+    /** Extend flat roadbed by one grid-cell diagonal (`spacing * sqrt(2)`) so straddling cell triangles never tilt up into the pavement (default `true`). */
+    padCellDiagonal?: boolean;
+}
+
+const quinticSmoothstep = (t: number): number => t * t * t * (t * (t * 6 - 15) + 10);
+
+/**
+ * Grades `map.heights` in place to seal tightly beneath a routed road spline (`@khr3/roads` compatible).
+ * Pads the flat/banked roadbed across one grid-cell diagonal (`spacing * sqrt(2)`) so no straddling
+ * triangle diagonal pokes above pavement, and blends embankments with C^2 quintic smoothstep +
+ * angle-of-repose run scaling so hillsides never get flat knife-chop cliffs.
+ * Returns the number of modified vertices.
+ */
+export function gradeTerrainAlongRoad(
+    m: Heightfield,
+    road: RoadLike,
+    options: RoadGradeOptions = {},
+): number {
+    if (!validDimensions(m.columns, m.rows) || m.heights.length !== m.columns * m.rows)
+        throw new RangeError("Invalid terrain dimensions");
+    const shoulder = options.shoulderWidth ?? 6;
+    const clearance = options.clearance ?? 0.05;
+    const maxSlope = options.maxEmbankmentSlope ?? 0.5;
+    const cellPad = options.padCellDiagonal === false ? 0 : m.spacing * Math.SQRT2;
+    if (
+        !Number.isFinite(shoulder) || shoulder < 0 ||
+        !Number.isFinite(clearance) ||
+        !Number.isFinite(maxSlope) || maxSlope < 0
+    ) {
+        throw new RangeError("Invalid road grading options");
+    }
+
+    let touched = 0;
+    for (let row = 0; row < m.rows; row++) {
+        const z = coordinate(m.originZ, m.spacing, row);
+        for (let col = 0; col < m.columns; col++) {
+            const x = coordinate(m.originX, m.spacing, col);
+            const sec = road.closestPoint(x, z);
+            const bank = sec.bank ?? 0;
+            if (!Number.isFinite(bank) || Math.abs(bank) >= Math.PI / 2 - 1e-4)
+                throw new RangeError("Invalid or vertical road bank angle");
+            const dx = x - sec.pos[0];
+            const dz = z - sec.pos[2];
+            const dist = Math.hypot(dx, dz);
+            const lateral = dx * sec.left[0] + dz * sec.left[2];
+            const clampedLateral = Math.max(-sec.halfWidth, Math.min(sec.halfWidth, lateral));
+            const roadY = sec.pos[1] + clampedLateral * Math.tan(bank) - clearance;
+
+            const idx = row * m.columns + col;
+            const curY = m.heights[idx]!;
+            const edge = sec.halfWidth + cellPad;
+            const dynamicRun = maxSlope > 0 ? shoulder + Math.abs(curY - roadY) / maxSlope : shoulder;
+            const outer = edge + dynamicRun;
+            if (dist >= outer) continue;
+
+            if (dist <= edge || dynamicRun === 0) {
+                m.heights[idx] = roadY;
+            } else {
+                const t = (dist - edge) / dynamicRun;
+                const blend = quinticSmoothstep(t);
+                m.heights[idx] = roadY + (curY - roadY) * blend;
+            }
+            touched++;
+        }
+    }
+    return touched;
+}
+
+export interface FootprintGradeOptions {
+    /** Minimum embankment transition width in meters outside the flat pad apron (default `6`). */
+    shoulderWidth?: number;
+    /** Maximum natural embankment slope tan(theta_repose) = rise/run preventing sheer hillside cuts (default `0.5`, ~26.6 deg; `0` disables dynamic run). */
+    maxEmbankmentSlope?: number;
+    /** Extra flat apron margin beyond the required `spacing * sqrt(2)` cell-diagonal guarantee (default `0`). */
+    apronMargin?: number;
+}
+
+function pointToPolygonSignedDistXZ(px: number, pz: number, poly: readonly (readonly [number, number])[]): number {
+    let insidePoly = false;
+    let minDistSq = Infinity;
+    for (let i = 0, j = poly.length - 1; i < poly.length; j = i++) {
+        const ax = poly[j]![0], az = poly[j]![1];
+        const bx = poly[i]![0], bz = poly[i]![1];
+        if ((az > pz) !== (bz > pz) && px < ((bx - ax) * (pz - az)) / (bz - az) + ax) {
+            insidePoly = !insidePoly;
+        }
+        const ux = bx - ax, uz = bz - az;
+        const lenSq = ux * ux + uz * uz;
+        const t = lenSq > 1e-12 ? Math.max(0, Math.min(1, ((px - ax) * ux + (pz - az) * uz) / lenSq)) : 0;
+        const dx = px - (ax + ux * t);
+        const dz = pz - (az + uz * t);
+        const dSq = dx * dx + dz * dz;
+        if (dSq < minDistSq) minDistSq = dSq;
+    }
+    const d = Math.sqrt(minDistSq);
+    return insidePoly ? -d : d;
+}
+
+/**
+ * Cut-and-fill grades `map.heights` in place under an arbitrary simple XZ footprint
+ * (including 30-deg rotated `@khr3/c12` pads) to `padY`.
+ * Extends the flat core by `spacing * sqrt(2) + apronMargin` so every straddling grid
+ * triangle is strictly level (`canPlaceOnTerrain` guaranteed `true`), and feathers
+ * embankments with C^2 quintic smoothstep + angle-of-repose run scaling.
+ */
+export function gradeTerrainUnderFootprint(
+    m: Heightfield,
+    footprint: readonly (readonly [number, number])[],
+    padY: number,
+    options: FootprintGradeOptions = {},
+): number {
+    if (!validDimensions(m.columns, m.rows) || m.heights.length !== m.columns * m.rows)
+        throw new RangeError("Invalid terrain dimensions");
+    if (footprint.length < 3 || !Number.isFinite(padY) || footprint.some(p => p.length !== 2 || !p.every(Number.isFinite)))
+        throw new RangeError("Expected finite padY and simple XZ polygon");
+    const shoulder = options.shoulderWidth ?? 6;
+    const maxSlope = options.maxEmbankmentSlope ?? 0.5;
+    const apronMargin = options.apronMargin ?? 0;
+    if (
+        !Number.isFinite(shoulder) || shoulder < 0 ||
+        !Number.isFinite(maxSlope) || maxSlope < 0 ||
+        !Number.isFinite(apronMargin) || apronMargin < 0
+    ) {
+        throw new RangeError("Invalid footprint grading options");
+    }
+
+    const flatRadius = m.spacing * Math.SQRT2 + apronMargin;
+    let touched = 0;
+    for (let row = 0; row < m.rows; row++) {
+        const z = coordinate(m.originZ, m.spacing, row);
+        for (let col = 0; col < m.columns; col++) {
+            const x = coordinate(m.originX, m.spacing, col);
+            const idx = row * m.columns + col;
+            const curY = m.heights[idx]!;
+            const distOut = Math.max(0, pointToPolygonSignedDistXZ(x, z, footprint));
+            const dynamicRun = maxSlope > 0 ? shoulder + Math.abs(curY - padY) / maxSlope : shoulder;
+            if (distOut >= flatRadius + dynamicRun) continue;
+
+            if (distOut <= flatRadius || dynamicRun === 0) {
+                m.heights[idx] = padY;
+            } else {
+                const t = (distOut - flatRadius) / dynamicRun;
+                m.heights[idx] = padY + (curY - padY) * quinticSmoothstep(t);
+            }
+            touched++;
+        }
+    }
+    return touched;
+}

@@ -1,6 +1,9 @@
 import { terrainSurface, validDimensions } from "./surface.js";
 import { createPerlin2d, fbm } from "./math.js";
-export { terrainSurface, terrainNormal, terrainMesh, canPlaceOnTerrain, type TerrainConstraints } from "./surface.js";
+export {
+    terrainSurface, terrainNormal, terrainMesh, canPlaceOnTerrain, gradeTerrainAlongRoad, gradeTerrainUnderFootprint,
+    type TerrainConstraints, type RoadLike, type RoadSectionLike, type RoadGradeOptions, type FootprintGradeOptions,
+} from "./surface.js";
 
 export interface Grid {
     columns: number;

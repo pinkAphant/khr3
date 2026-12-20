@@ -144,8 +144,15 @@ export interface ExactTransformJSON {
 import type { ExactVec3, ExactVec3JSON, Yaw } from "@khr3/c12";
 
 export const PIECE_KINDS = [
-  "FoundationSquare", "FoundationTriangle", "Street", "Wall",
-  "Doorway", "DoorLeaf", "Floor", "FloorTriangle", "Roof", "RoofTriangle", "Stairs",
+  "FoundationSquare", "FoundationTriangle", "Street",
+  "Wall", "HalfWall", "LowWall",
+  "Doorway", "DoorLeaf",
+  "WindowWall", "WindowLeaf",
+  "WallFrame", "DoubleDoor", "GarageDoor",
+  "Floor", "FloorTriangle", "FloorFrame", "FloorTriangleFrame",
+  "LadderHatch", "LadderHatchTriangle",
+  "Roof", "RoofTriangle", "RoofSlope", "RoofGable",
+  "Stairs",
 ] as const;
 
 export type PieceKind = (typeof PIECE_KINDS)[number];
@@ -176,7 +183,9 @@ export interface PlacedPiece {
 | Export | Value | Description |
 | --- | --- | --- |
 | `SIDE`, `SIDE_METRES` | `MODULE` / `3` | Foundation side length (`3 m`) |
-| `STOREY`, `STOREY_METRES` | `MODULE` / `3` | Storey height (`3 m`) |
+| `STOREY`, `STOREY_METRES` | `MODULE` / `3` | Full storey height (`3 m`) |
+| `HALF_STOREY`, `HALF_STOREY_METRES` | `steps(6)` / `1.5` | Half-storey height (`1.5 m`) for `HalfWall`, `RoofSlope`, and `RoofGable` |
+| `QUARTER_STOREY`, `QUARTER_STOREY_METRES` | `steps(3)` / `0.75` | Quarter-storey height (`0.75 m`) for `LowWall` |
 | `TRI_EDGE_YAWS` | `[6, 2, 10]` | Equilateral triangle edge socket yaws |
 | `TRI_CORNER_YAWS` | `[0, 4, 8]` | Equilateral triangle corner yaws |
 
@@ -184,14 +193,15 @@ export interface PlacedPiece {
 
 | Export | Signature | Description |
 | --- | --- | --- |
-| `triangleCorners` | `() => [number, number, number][]` | Triangle foundation corners in metres |
-| `localSockets` | `(kind: PieceKind) => Socket[]` | Local `"edge"`, `"top"`, `"cell"` sockets |
-| `worldSocket`, `worldSockets` | `(pose, socket) => Socket` / `(kind, pose) => Socket[]` | Transform sockets to world |
+| `triangleCorners`, `squareCorners` | `() => [number, number, number][]` | Triangle and square foundation corners in metres |
+| `edgePieceHeight` | `(kind: PieceKind) => Exact` | Vertical span occupied by an edge-mounted structural piece (`STOREY`, `HALF_STOREY`, `QUARTER_STOREY`, or `ZERO`) |
+| `localSockets` | `(kind: PieceKind) => Socket[]` | Local `"edge"`, `"top"`, `"cell"` sockets (`HalfWall` emits a `1.5 m` upper `"edge"` socket for split-level floors and vertical stacking; `FloorFrame` / `FloorTriangleFrame` emit bay-level `"top"` sockets for hatches) |
+| `worldSocket`, `worldSockets` | `(pose, socket) => Socket` / `(kind, pose) => Socket[]` | Transform sockets to building frame |
 | `socketFor` | `(kind: PieceKind) => SocketKind` | Required socket kind for placement |
 | `snapPose` | `(kind: PieceKind, target: Socket, own = 0) => PiecePose` | Exact snap onto target socket |
 | `poseEq`, `poseToJSON`, `poseFromJSON`, `poseToFloat` | pose helpers | Equality, JSON, `{ position, yaw, quaternion }` float conversion |
 | `latticePose` | `(xSteps: number, zSteps: number, yaw: Yaw = 0, ySteps = 0) => PiecePose` | Ground lattice pose in `0.25 m` steps |
-| `canPlace` | `(existing: readonly PlacedPiece[], kind: PieceKind, rawPose: PiecePose) => { ok: boolean; reason: string }` | Exact overlap & structural support check |
+| `canPlace` | `(existing: readonly PlacedPiece[], kind: PieceKind, rawPose: PiecePose) => { ok: boolean; reason: string }` | Exact overlap, edge-interval, frame-insert exclusivity, and structural support check |
 
 ### Construction operations
 
@@ -233,6 +243,55 @@ export interface InstanceBatch {
 
 | Export | Signature | Description |
 | --- | --- | --- |
-| `writePieceMatrix` | `(p: PlacedPiece, out: Float32Array, offset: number) => void` | Column-major 4×4 matrix |
-| `instanceBatches` | `(pieces: readonly PlacedPiece[]) => InstanceBatch[]` | One batch per `PieceKind` |
+| `writePieceMatrix` | `(p: PlacedPiece, out: Float32Array, offset: number) => void` | Column-major 4×4 matrix in building-local frame |
+| `instanceBatches` | `(pieces: readonly PlacedPiece[]) => InstanceBatch[]` | One batch per `PieceKind` in building-local frame |
 | `mergeBatches` | `(batches: readonly InstanceBatch[]) => InstanceBatch[]` | Concatenate chunk batches per `PieceKind` |
+
+## Continuous `SE(3)` Building Sites, Deep-Skirt Terrain Fit, & Magnetic Ray Snapping (`snap`)
+
+`C12Site` anchors each independent building in its own continuous world `SE(3)` root frame `(origin, yawRad)` so Foundation #1 plants anywhere at any camera heading while every piece inside that building stays on the exact $\mathbb{Z}[\frac{1}{2}, \sqrt{3}]$ ring with zero drift.
+
+```ts
+import {
+  createSite, plantBuilding, placeInSite, snapRay, siteInstanceBatches
+} from "@khr3/c12";
+
+const site = createSite();
+const groundY = (x: number, z: number) => 0.12 * x;
+
+// Free-plant Foundation #1 at an arbitrary world position and 17° heading
+const first = snapRay(site, [2, 3.2, -3], [0, -0.45, 0.89], "FoundationSquare", {
+  groundHit: [2, groundY(2, 1.5), 1.5],
+  playerYawRad: (17 * Math.PI) / 180,
+  sampleTerrainHeight: groundY,
+});
+if (first.mode === "free" && first.ok) {
+  plantBuilding(site, "b1", "f0", "FoundationSquare", first.origin, first.yawRad, groundY);
+}
+
+// Magnetic ray-to-socket snap for subsequent pieces (with camera-side wall facing & hysteresis)
+const wallHit = snapRay(site, [2, 2.8, -2.5], [0, -0.35, 0.93], "Wall", {
+  turn: 0,
+  lockedSocketKey: null,
+});
+if (wallHit.mode === "socket" && wallHit.ok) {
+  placeInSite(site, wallHit.buildingId, { id: "w0", kind: "Wall", pose: wallHit.pose }, groundY);
+}
+
+const batches = siteInstanceBatches(site);
+```
+
+| Export | Signature | Description |
+| --- | --- | --- |
+| `createSite` | `() => C12Site` | Empty multi-building site |
+| `plantBuilding` | `(site, buildingId, pieceId, kind, origin, yawRad, sampleTerrainHeight?, skirtOptions?) => { ok: true; building: BuildingRoot } \| { ok: false; reason: string }` | Plant Foundation #1 in a continuous `SE(3)` root frame with deep-skirt terrain and cross-building 2D SAT checks |
+| `placeInSite` | `(site, buildingId, piece, sampleTerrainHeight?, skirtOptions?) => { ok: boolean; reason: string }` | Place a snapped piece into an existing building, enforcing exact C12 support, cross-building SAT, and foundation skirt bounds |
+| `removeFromSite` | `(site, buildingId, pieceId) => ...` | Remove a piece, cascade unsupported dependents, and prune empty buildings |
+| `snapRay` | `(site, rayOrigin, rayDir, kind, options?) => SnapRayResult` | Project a 3D cursor/camera ray against all site sockets (3D edge segments + horizontal bays), auto-orient walls toward camera, apply `lockedSocketKey` hysteresis, and fall back to free-ground foundation planting |
+| `checkFoundationSkirtTerrain` | `(polyXZ, deckY, sampleTerrainHeight, options?) => { ok: boolean; reason: string; minReveal: number; maxReveal: number }` | Validate deck clearance (`minDeckClearance`, default `0.08 m`) and maximum exposed skirt depth (`maxSkirtReveal`, default `2.65 m`) without heightfield carving |
+| `solveFoundationDeckY` | `(polyXZ, aimGroundY, sampleTerrainHeight?, options?) => number` | Solve clean root foundation deck elevation over sloped terrain |
+| `pieceWorldPose` | `(root, pose) => WorldPoseFloat` | Compose exact local `PiecePose` with building `(origin, yawRad)` into world `{ position, yaw, quaternion }` |
+| `slabWorldPolygonXZ` | `(root, kind, pose) => [number, number][]` | World XZ polygon corners for square or triangle slabs |
+| `checkCrossBuildingOverlap` | `(site, targetBuildingId, root, kind, pose) => { ok: boolean; reason: string }` | 2D SAT + vertical band overlap check across independent building frames |
+| `localToWorldPoint`, `worldToLocalPoint`, `worldToLocalDir` | coordinate helpers | Transform points and directions between world space and a building root |
+| `writeWorldPieceMatrix`, `siteInstanceBatches` | instancing helpers | Write composed world 4×4 column-major matrices across all buildings in a `C12Site` |

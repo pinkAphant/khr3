@@ -45,4 +45,4 @@ Queries read edits immediately. Regenerate the mesh and column-major samples and
 
 Replace imports from `@khr3/world/terrain` with `@khr3/world`. The function names stay the same.
 
-[API reference · triangle sampling, tile seams and collider placement](https://github.com/pinkAphant/khr3/blob/main/src/world/docs/api-reference.md)
+[API reference · triangle sampling, tile seams and collider placement](https://github.com/pinkAphant/khr3/blob/main/packages/world/docs/api-reference.md)
