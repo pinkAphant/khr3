@@ -1,45 +1,21 @@
 {
-  "name": "@khr3/r3f",
-  "version": "0.13.1",
-  "description": "glTF physics for React Three Fiber and React Three Rapier",
+  "name": "khr3",
+  "version": "0.16.0",
+  "private": true,
+  "description": "Khronos KHR_physics_rigid_bodies & KHR_implicit_shapes for Three.js, React Three Fiber, and Rapier",
   "license": "MIT",
   "type": "module",
-  "sideEffects": false,
   "workspaces": [
-    "src/c12",
-    "src/roads",
-    "src/world",
-    "src/cad",
-    "src/cars"
+    "packages/core",
+    "packages/r3f",
+    "packages/c12",
+    "packages/roads",
+    "packages/world"
   ],
-  "main": "./dist/index.js",
-  "types": "./dist/index.d.ts",
-  "exports": {
-    ".": {
-      "types": "./dist/index.d.ts",
-      "import": "./dist/index.js"
-    },
-    "./package.json": "./package.json"
-  },
-  "files": [
-    "dist"
-  ],
-  "publishConfig": {
-    "access": "public"
-  },
   "scripts": {
-    "typecheck": "npm run typecheck --workspaces && tsc --noEmit",
-    "build": "npm run build --workspaces && tsc",
-    "test": "npm run test --workspaces && node --test test/*.test.mjs",
-    "prepack": "npm run build"
-  },
-  "peerDependencies": {
-    "@dimforge/rapier3d-compat": "^0.19.2",
-    "@react-three/fiber": "^9.0.0",
-    "@react-three/rapier": "^2.2.0",
-    "react": "^19.0.0",
-    "react-dom": "^19.0.0",
-    "three": ">=0.159.0"
+    "typecheck": "npm run typecheck --workspaces",
+    "build": "npm run build --workspaces",
+    "test": "npm run test --workspaces"
   },
   "devDependencies": {
     "@dimforge/rapier3d-compat": "0.19.2",
@@ -55,18 +31,9 @@
     "three": "0.184.0",
     "typescript": "^5.8.3"
   },
-  "keywords": [
-    "gltf",
-    "khr_physics_rigid_bodies",
-    "rapier",
-    "react-three-fiber"
-  ],
   "repository": {
     "type": "git",
     "url": "git+https://github.com/pinkAphant/khr3.git"
-  },
-  "bugs": {
-    "url": "https://github.com/pinkAphant/khr3/issues"
   },
   "allowScripts": {
     "esbuild@0.28.2": true,

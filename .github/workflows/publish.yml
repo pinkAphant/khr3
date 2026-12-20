@@ -4,12 +4,12 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: Existing release tag (for example v0.12.1)
+        description: Existing release tag (for example v0.15.0)
         required: true
         type: string
   push:
     branches: [main]
-    paths: ['package.json', '.github/workflows/publish.yml']
+    paths: ['package.json', 'packages/*/package.json', '.github/workflows/publish.yml']
     tags: ['v[0-9]+.[0-9]+.[0-9]+']
 
 permissions:
@@ -82,7 +82,7 @@ jobs:
         if: matrix.node == 24
         run: |
           mkdir "$RUNNER_TEMP/packages"
-          npm pack --workspaces --include-workspace-root --ignore-scripts --pack-destination "$RUNNER_TEMP/packages"
+          npm pack --workspaces --ignore-scripts --pack-destination "$RUNNER_TEMP/packages"
       - if: matrix.node == 24
         uses: actions/upload-artifact@v6
         with:
@@ -115,7 +115,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        package: [c12, roads, world, cad, archetype, cars, r3f]
+        package: [core, r3f, c12, roads, world]
     steps:
       - uses: actions/setup-node@v6
         with:
