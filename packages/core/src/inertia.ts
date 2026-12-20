@@ -4,6 +4,32 @@ import { type KhrBodySpec, type KhrColliderShape, KhrValidationError } from "./t
 export type Vec3Tuple = [number, number, number];
 export type QuatTuple = [number, number, number, number];
 
+/**
+ * Precision Contract across `@khr3/core` and `@khr3/r3f`:
+ *
+ * 1. Scale-axis snapping (`SCALE_UNIFORM_TOL = 1e-6`, ~8.4 f32 ULPs):
+ *    glTF TRS matrix decomposition on rotated uniformly-scaled nodes introduces 1-3 f32 ULPs of per-axis
+ *    jitter (e.g. `1.14e-7` relative in Khronos `MotionProperties.glb`). Scales within `1e-6` relative
+ *    difference snap to analytical solids of revolution; larger anisotropy routes to `roundHull`.
+ * 2. Collision surface geometry & query tolerances:
+ *    - `box`, uniform `sphere`, uniform `capsule` (including tapered `Ball + RoundCone`), circular
+ *      equal-radius `cylinder`, and sharp `cone` use analytical implicit colliders with zero polygon facets.
+ *      Analytical solvers achieve `~1e-7` f32 relative precision on standard primitives and iterative
+ *      support-map GJK/EPA (`~2e-4 m` ray/contact tolerance, `< 1e-6 m` SO(2) azimuth invariance) on `RoundCone`.
+ *    - Flat-ended frustums (`cylinder` with `0 < r_bottom != r_top > 0`) and anisotropically scaled
+ *      `sphere` / `cylinder` / `capsule` shapes fall back to 32-gon `roundHull` `ConvexHullCollider`
+ *      (`0.48%` chord sagitta, `-0.64%` inscribed polygon volume).
+ * 3. Continuous-solid mass properties (`volume`, `centerY`, `ixx`, `iyy`, `izz`):
+ *    Computed in f64 closed-form positive-polynomial algebra for the intended smooth solid `diag(sx, sy, sz)(Omega_0)`
+ *    under shear-free TRS collider transforms (`< 2e-15` f64 relative error against 256-bit rational/fixed-point
+ *    and 3D volumetric references), then stored into solver f32 mass-property slots (`~1e-6` f32 relative).
+ */
+export const SCALE_UNIFORM_TOL = 1e-6;
+
+export function nearEqualScale(a: number, b: number): boolean {
+    return Math.abs(a - b) <= SCALE_UNIFORM_TOL * Math.max(a, b);
+}
+
 const _one = new THREE.Vector3(1, 1, 1);
 
 function isUnitScalar(v: unknown): boolean {
@@ -157,8 +183,8 @@ export function scaleColliderShape(shape: KhrColliderShape, node: THREE.Object3D
         }
     }
 
-    const circular = Math.abs(x - z) <= 1e-6 * x;
-    const uniform = circular && Math.abs(x - y) <= 1e-6 * x;
+    const circular = nearEqualScale(x, z);
+    const uniform = circular && nearEqualScale(x, y);
     if (shape.type === "sphere" && uniform)
         return { type: "sphere", radius: x * shape.radius };
     if (shape.type !== "sphere" && (shape.type === "cylinder" ? circular : uniform))
@@ -201,6 +227,128 @@ export interface TaperedCapsuleMassProps {
     iyy: number;
 }
 
+export interface PrincipalMassProps extends TaperedCapsuleMassProps {
+    izz: number;
+}
+
+interface SlabMoments {
+    volume: number;
+    centerY: number;
+    jx: number;
+    jy: number;
+}
+
+/**
+ * Positive-polynomial spherical cap moments for a cap of radius `r`, cap thickness `hCap` measured
+ * inward from its pole, and complementary thickness `q = 2*r - hCap >= 0`, centered at `sphereCenterY`.
+ * `poleSign` is `-1` for a bottom-pole cap (`u in [-r, -r + hCap]`) and `+1` for a top-pole cap.
+ */
+function sphericalCapSlab(
+    hCap: number,
+    q: number,
+    poleSign: -1 | 1,
+    sphereCenterY: number,
+): SlabMoments {
+    const denom = 3 * q + hCap; // 2 * (3*r - hCap) > 0
+    if (!(hCap > 0) || !(denom > 0)) return { volume: 0, centerY: sphereCenterY, jx: 0, jy: 0 };
+    const h2 = hCap * hCap;
+    const q2 = q * q;
+    const volume = (Math.PI * h2 * denom) / 6;
+    const centerY = sphereCenterY + (poleSign * 3 * q2) / (2 * denom);
+    const jx = (Math.PI * h2 * hCap * (10 * q2 + 5 * q * hCap + h2)) / 120;
+    const jy = (Math.PI * h2 * h2 * (10 * q2 + 8 * q * hCap + h2)) / (120 * denom);
+    return { volume, centerY, jx, jy };
+}
+
+function conicalFrustumSlab(
+    height: number,
+    radiusBottom: number,
+    radiusTop: number,
+    midY: number,
+): SlabMoments {
+    const rb2 = radiusBottom * radiusBottom;
+    const rt2 = radiusTop * radiusTop;
+    const rSum2 = rb2 + radiusBottom * radiusTop + rt2;
+    if (!(height > 0) || !(rSum2 > 0)) return { volume: 0, centerY: midY, jx: 0, jy: 0 };
+    const volume = (Math.PI * height * rSum2) / 3;
+    const centerY = midY + (height * (radiusTop - radiusBottom) * (radiusTop + radiusBottom)) / (4 * rSum2);
+    const r4Sum =
+        rb2 * rb2 +
+        rb2 * radiusBottom * radiusTop +
+        rb2 * rt2 +
+        radiusBottom * rt2 * radiusTop +
+        rt2 * rt2;
+    const jx = (Math.PI * height * r4Sum) / 20;
+    const jy =
+        (Math.PI *
+            height *
+            height *
+            height *
+            (rb2 * rb2 +
+                4 * rb2 * radiusBottom * radiusTop +
+                10 * rb2 * rt2 +
+                4 * radiusBottom * rt2 * radiusTop +
+                rt2 * rt2)) /
+        (80 * rSum2);
+    return { volume, centerY, jx, jy };
+}
+
+function taperedCapsuleSecondMoments(
+    height: number,
+    radiusBottom: number,
+    radiusTop: number,
+): SlabMoments {
+    const halfH = height * 0.5;
+    const dr = radiusBottom - radiusTop;
+    const absDr = Math.abs(dr);
+
+    if (height <= absDr) {
+        const r = Math.max(radiusBottom, radiusTop);
+        const volume = (4 / 3) * Math.PI * r * r * r;
+        const centerY = radiusBottom >= radiusTop ? -halfH : halfH;
+        const j = 0.2 * volume * r * r;
+        return { volume, centerY, jx: j, jy: j };
+    }
+
+    const hPlus = height + dr;
+    const hMinus = height - dr;
+    const sinT = dr / height;
+    const cosT = Math.sqrt(hMinus * hPlus) / height;
+    const frustumLen = (hMinus * hPlus) / height;
+    const frustumMidY = 0.5 * (radiusBottom + radiusTop) * sinT;
+
+    const bot =
+        radiusBottom > 0
+            ? sphericalCapSlab((radiusBottom * hPlus) / height, (radiusBottom * hMinus) / height, -1, -halfH)
+            : undefined;
+    const mid =
+        frustumLen > 0
+            ? conicalFrustumSlab(frustumLen, radiusBottom * cosT, radiusTop * cosT, frustumMidY)
+            : undefined;
+    const top =
+        radiusTop > 0
+            ? sphericalCapSlab((radiusTop * hMinus) / height, (radiusTop * hPlus) / height, 1, halfH)
+            : undefined;
+
+    let volume = 0;
+    let weightedY = 0;
+    let jx = 0;
+    for (const s of [bot, mid, top]) {
+        if (!s) continue;
+        volume += s.volume;
+        weightedY += s.volume * s.centerY;
+        jx += s.jx;
+    }
+    const centerY = volume > 0 ? weightedY / volume : 0;
+    let jy = 0;
+    for (const s of [bot, mid, top]) {
+        if (!s) continue;
+        const dy = s.centerY - centerY;
+        jy += s.jy + s.volume * dy * dy;
+    }
+    return { volume, centerY, jx, jy };
+}
+
 /**
  * Exact closed-form solid-of-revolution volume, Y-centroid, and central principal moments
  * of inertia (at unit density = 1 kg/m^3) for a KHR_implicit_shapes capsule (r_bottom, r_top, height).
@@ -210,62 +358,74 @@ export function taperedCapsuleMassProperties(
     radiusBottom: number,
     radiusTop: number,
 ): TaperedCapsuleMassProps {
-    const halfH = height * 0.5;
-    const dr = radiusBottom - radiusTop;
+    const { volume, centerY, jx, jy } = taperedCapsuleSecondMoments(height, radiusBottom, radiusTop);
+    return { volume, centerY, ixx: jy + jx, iyy: 2 * jx };
+}
 
-    // Integrates R(u)^2 = c0 + c1*u + c2*u^2 over u in [a, b] with world y = y0 + u.
-    let m0Total = 0;
-    let y1Total = 0;
-    let y2Total = 0;
-    let r4Total = 0;
-    const addSlice = (y0: number, a: number, b: number, c0: number, c1: number, c2: number): void => {
-        if (b <= a) return;
-        const p = (n: number) => (b ** n - a ** n) / n;
-        const d1 = p(1), d2 = p(2), d3 = p(3), d4 = p(4), d5 = p(5);
-        const m0 = c0 * d1 + c1 * d2 + c2 * d3;
-        const m1 = c0 * d2 + c1 * d3 + c2 * d4;
-        const m2 = c0 * d3 + c1 * d4 + c2 * d5;
-        m0Total += m0;
-        y1Total += y0 * m0 + m1;
-        y2Total += y0 * y0 * m0 + 2 * y0 * m1 + m2;
-        r4Total +=
-            c0 * c0 * d1 +
-            2 * c0 * c1 * d2 +
-            (c1 * c1 + 2 * c0 * c2) * d3 +
-            2 * c1 * c2 * d4 +
-            c2 * c2 * d5;
-    };
+/**
+ * Exact closed-form solid-of-revolution volume, Y-centroid, and central principal moments
+ * of inertia (at unit density = 1 kg/m^3) for a flat-ended conical frustum (`KHR_implicit_shapes`
+ * tapered `cylinder` with `radiusBottom`, `radiusTop`, `height`).
+ */
+export function taperedCylinderMassProperties(
+    height: number,
+    radiusBottom: number,
+    radiusTop: number,
+): TaperedCapsuleMassProps {
+    const { volume, centerY, jx, jy } = conicalFrustumSlab(height, radiusBottom, radiusTop, 0);
+    return { volume, centerY, ixx: jy + jx, iyy: 2 * jx };
+}
 
-    if (height <= Math.abs(dr)) {
-        const r = Math.max(radiusBottom, radiusTop);
-        const yc = radiusBottom >= radiusTop ? -halfH : halfH;
-        addSlice(yc, -r, r, r * r, 0, -1);
-    } else {
-        const sinT = dr / height;
-        const cosT = Math.sqrt(Math.max(0, 1 - sinT * sinT));
-        const y1 = -halfH + radiusBottom * sinT;
-        const r1 = radiusBottom * cosT;
-        const y2 = halfH + radiusTop * sinT;
-        const r2 = radiusTop * cosT;
-
-        if (radiusBottom > 0) {
-            addSlice(-halfH, -radiusBottom, radiusBottom * sinT, radiusBottom * radiusBottom, 0, -1);
-        }
-        const L = y2 - y1;
-        if (L > 0) {
-            const slope = (r2 - r1) / L;
-            addSlice(y1, 0, L, r1 * r1, 2 * r1 * slope, slope * slope);
-        }
-        if (radiusTop > 0) {
-            addSlice(halfH, radiusTop * sinT, radiusTop, radiusTop * radiusTop, 0, -1);
-        }
+/**
+ * Exact closed-form volume, Y-centroid, and central principal moments of inertia `(ixx, iyy, izz)`
+ * (at unit density = 1 kg/m^3) for any anisotropically scaled `sphere`, `cylinder`, or `capsule`
+ * implicit shape (`diag(sx, sy, sz)` image of the unscaled solid of revolution).
+ */
+export function roundHullMassProperties(
+    shape: Extract<KhrColliderShape, { type: "sphere" | "capsule" | "cylinder" }>,
+    sx = 1,
+    sy = 1,
+    sz = 1,
+): PrincipalMassProps {
+    const ax = Math.abs(sx), ay = Math.abs(sy), az = Math.abs(sz);
+    if (shape.type === "sphere") {
+        const a = ax * shape.radius, b = ay * shape.radius, c = az * shape.radius;
+        const volume = (4 / 3) * Math.PI * a * b * c;
+        const k = 0.2 * volume;
+        return {
+            volume,
+            centerY: 0,
+            ixx: k * (b * b + c * c),
+            iyy: k * (a * a + c * c),
+            izz: k * (a * a + b * b),
+        };
     }
-
-    const volume = Math.PI * m0Total;
-    const centerY = m0Total > 0 ? y1Total / m0Total : 0;
-    const iyy = 0.5 * Math.PI * r4Total;
-    const ixx = 0.5 * iyy + Math.PI * y2Total - volume * centerY * centerY;
-    return { volume, centerY, ixx, iyy };
+    if (shape.type === "cylinder") {
+        const base = conicalFrustumSlab(shape.height, shape.radiusBottom, shape.radiusTop, 0);
+        const det = ax * ay * az;
+        const jx = det * ax * ax * base.jx;
+        const jy = det * ay * ay * base.jy;
+        const jz = det * az * az * base.jx;
+        return {
+            volume: det * base.volume,
+            centerY: ay * base.centerY,
+            ixx: jy + jz,
+            iyy: jx + jz,
+            izz: jy + jx,
+        };
+    }
+    const base = taperedCapsuleSecondMoments(shape.height, shape.radiusBottom, shape.radiusTop);
+    const det = ax * ay * az;
+    const jx = det * ax * ax * base.jx;
+    const jy = det * ay * ay * base.jy;
+    const jz = det * az * az * base.jx;
+    return {
+        volume: det * base.volume,
+        centerY: ay * base.centerY,
+        ixx: jy + jz,
+        iyy: jx + jz,
+        izz: jy + jx,
+    };
 }
 
 export type TaperedCapsuleParts =
@@ -293,7 +453,7 @@ export function decomposeTaperedCapsule(
     const dr = radiusBottom - radiusTop;
     const massProps = taperedCapsuleMassProperties(height, radiusBottom, radiusTop);
 
-    if (Math.abs(dr) <= 1e-6 * Math.max(radiusBottom, radiusTop, 1)) {
+    if (Math.abs(dr) <= 1e-6 * Math.max(radiusBottom, radiusTop)) {
         return { kind: "capsule", halfHeight: halfH, radius: (radiusBottom + radiusTop) * 0.5, massProps };
     }
     if (height <= Math.abs(dr)) {
@@ -305,11 +465,11 @@ export function decomposeTaperedCapsule(
     const bottomBigger = radiusBottom > radiusTop;
     const rBig = bottomBigger ? radiusBottom : radiusTop;
     const rSmall = bottomBigger ? radiusTop : radiusBottom;
-    const sinT = (rBig - rSmall) / height;
-    const cosT = Math.sqrt(Math.max(0, 1 - sinT * sinT));
+    const dR = rBig - rSmall;
+    const cosT = Math.sqrt(Math.max(0, (height - dR) * (height + dR))) / height;
 
-    const halfHCore = 0.5 * height * cosT * cosT;
-    const rCore = (rBig - rSmall) * cosT;
+    const halfHCore = ((height - dR) * (height + dR)) / (2 * height);
+    const rCore = dR * cosT;
 
     return {
         kind: "tapered",

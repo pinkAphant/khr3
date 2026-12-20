@@ -52,6 +52,8 @@ export {
   type UseKhrGlbOptions,
 } from "./types.js";
 export {
+  SCALE_UNIFORM_TOL,
+  type PrincipalMassProps,
   type QuatTuple,
   type TaperedCapsuleMassProps,
   type TaperedCapsuleParts,
@@ -62,11 +64,14 @@ export {
   decomposeTaperedCapsule,
   extractMeshColliderShape,
   isLiveRapierBody,
+  nearEqualScale,
   readFiniteVec3,
   readUnitQuat,
   roundHull,
+  roundHullMassProperties,
   scaleColliderShape,
   taperedCapsuleMassProperties,
+  taperedCylinderMassProperties,
 } from "./inertia.js";
 export {
   GLB_BIN_CHUNK,

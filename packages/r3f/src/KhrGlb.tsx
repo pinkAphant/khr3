@@ -19,7 +19,14 @@ import {
 import type RAPIER from "@dimforge/rapier3d-compat";
 import { Quaternion, Vector3 } from "three";
 import { GLTFLoader } from "three/examples/jsm/loaders/GLTFLoader.js";
-import { decomposeTaperedCapsule, extractColliderBuffers, readScene, roundHull } from "@khr3/core";
+import {
+  decomposeTaperedCapsule,
+  extractColliderBuffers,
+  nearEqualScale,
+  readScene,
+  roundHull,
+  roundHullMassProperties,
+} from "@khr3/core";
 import type {
   KhrCollisionFilter,
   KhrGlbHandlers,
@@ -66,28 +73,24 @@ function applyBodyMotion(body: RapierRigidBody, motion: KhrMotion, scale: Vector
   if (motion.mass === undefined && !motion.centerOfMass && !motion.inertiaDiagonal && !motion.inertiaOrientation) return;
   const original = body.mass();
   const mass = motion.mass ?? original;
-  if (mass === 0 && !motion.inertiaDiagonal) return;
   if (!(mass >= 0)) return;
+  if (mass === 0 && motion.mass === undefined && !motion.inertiaDiagonal) return;
   const ratio = motion.mass !== undefined && motion.mass > 0 && original > 0 ? motion.mass / original : 1;
   const prevCom = body.localCom();
   const center = motion.centerOfMass ? new Vector3(...motion.centerOfMass).multiply(scale) : new Vector3(prevCom.x, prevCom.y, prevCom.z);
   const baseFrame = body.principalInertiaLocalFrame();
-  const frame = motion.inertiaOrientation
-    ? new Quaternion(...motion.inertiaOrientation)
-    : new Quaternion(baseFrame.x, baseFrame.y, baseFrame.z, baseFrame.w);
-  let inertia: Vector3;
-  if (motion.inertiaDiagonal) {
-    inertia = new Vector3(...motion.inertiaDiagonal);
-  } else {
-    const baseI = body.principalInertia();
-    inertia = new Vector3(baseI.x * ratio, baseI.y * ratio, baseI.z * ratio);
-    if (motion.centerOfMass && mass > 0) {
-      const d = center.clone().sub(prevCom).applyQuaternion(frame.clone().invert());
-      inertia.x += mass * (d.y * d.y + d.z * d.z);
-      inertia.y += mass * (d.z * d.z + d.x * d.x);
-      inertia.z += mass * (d.x * d.x + d.y * d.y);
-    }
+  let frame = new Quaternion(baseFrame.x, baseFrame.y, baseFrame.z, baseFrame.w);
+  if (motion.inertiaOrientation) {
+    const q = new Quaternion(...motion.inertiaOrientation);
+    if (q.lengthSq() > 1e-12) frame = q.normalize();
   }
+  const inertia = motion.inertiaDiagonal
+    ? new Vector3(...motion.inertiaDiagonal)
+    : new Vector3(
+        body.principalInertia().x * ratio,
+        body.principalInertia().y * ratio,
+        body.principalInertia().z * ratio,
+      );
   for (let i = 0; i < body.numColliders(); i++) body.collider(i).setDensity(0);
   body.setAdditionalMassProperties(mass, center, inertia, frame, true);
   body.recomputeMassPropertiesFromColliders();
@@ -157,21 +160,24 @@ function KhrCollider({
     return asset.warn(`Node ${item.index} (${item.name}): skipped ${kind} — ${reason}`);
   }
   const [x, y, z] = scale.toArray().map(Math.abs);
+  const circular = nearEqualScale(x, z);
+  const uniform = circular && nearEqualScale(x, y);
+  const rScale = 0.5 * (x + z);
   const buffers = useMemo(() => extractColliderBuffers(item, asset), [item, asset]);
   const taperedCapsule = useMemo(() => {
     if (shape?.type !== "capsule") return undefined;
     const { height = 0.5, radiusTop = 0.25, radiusBottom = 0.25 } = shape.capsule ?? {};
     if (height <= 0 || radiusTop < 0 || radiusBottom < 0 || (radiusTop === 0 && radiusBottom === 0)) return undefined;
-    if (Math.fround(x) !== Math.fround(y) || Math.fround(x) !== Math.fround(z)) return undefined;
-    if (radiusTop === radiusBottom) return undefined;
-    return decomposeTaperedCapsule(height * y, radiusBottom * x, radiusTop * x);
-  }, [shape, x, y, z]);
-  const taperedHull = useMemo(() => {
+    if (!uniform || radiusTop === radiusBottom) return undefined;
+    return decomposeTaperedCapsule(height * y, radiusBottom * rScale, radiusTop * rScale);
+  }, [shape, uniform, rScale, y]);
+  const hullFallback = useMemo(() => {
     if (!shape || taperedCapsule) return undefined;
     if (shape.type === "sphere") {
       const radius = shape.sphere?.radius ?? 0.5;
-      if (radius > 0 && (Math.fround(x) !== Math.fround(y) || Math.fround(x) !== Math.fround(z))) {
-        return roundHull({ type: "sphere", radius }, scale);
+      if (radius > 0 && !uniform) {
+        const spec = { type: "sphere" as const, radius };
+        return { points: roundHull(spec, scale), mp: roundHullMassProperties(spec, x, y, z) };
       }
       return undefined;
     }
@@ -179,14 +185,15 @@ function KhrCollider({
       const round = shape.type === "capsule" ? shape.capsule : shape.cylinder;
       const { height = 0.5, radiusTop = 0.25, radiusBottom = 0.25 } = round ?? {};
       if (height <= 0 || radiusTop < 0 || radiusBottom < 0 || (radiusTop === 0 && radiusBottom === 0)) return undefined;
-      const distorted = Math.fround(x) !== Math.fround(z) || (shape.type === "capsule" && Math.fround(x) !== Math.fround(y));
+      const distorted = !circular || (shape.type === "capsule" && !uniform);
       const tapered = radiusTop !== radiusBottom && !(shape.type === "cylinder" && (radiusTop === 0 || radiusBottom === 0));
       if (distorted || tapered) {
-        return roundHull({ type: shape.type, height, radiusTop, radiusBottom }, scale);
+        const spec = { type: shape.type, height, radiusTop, radiusBottom };
+        return { points: roundHull(spec, scale), mp: roundHullMassProperties(spec, x, y, z) };
       }
     }
     return undefined;
-  }, [shape, scale, taperedCapsule, x, y, z]);
+  }, [shape, scale, taperedCapsule, circular, uniform, x, y, z]);
 
   const hasMeshRef = geo?.node !== undefined || geo?.mesh !== undefined;
   if (!geo || (geo.shape !== undefined) === hasMeshRef)
@@ -266,7 +273,25 @@ function KhrCollider({
       </>
     );
   }
-  if (taperedHull) return <ConvexHullCollider {...props} args={[taperedHull]} />;
+  if (hullFallback)
+    return (
+      <ConvexHullCollider
+        {...props}
+        {...(!sensor && {
+          massProperties: {
+            mass: hullFallback.mp.volume,
+            centerOfMass: { x: 0, y: hullFallback.mp.centerY, z: 0 },
+            principalAngularInertia: {
+              x: hullFallback.mp.ixx,
+              y: hullFallback.mp.iyy,
+              z: hullFallback.mp.izz,
+            },
+            angularInertiaLocalFrame: { x: 0, y: 0, z: 0, w: 1 },
+          },
+        })}
+        args={[hullFallback.points]}
+      />
+    );
   switch (shape.type) {
     case "box": {
       const [w, h, d] = shape.box?.size ?? [1, 1, 1];
@@ -276,7 +301,7 @@ function KhrCollider({
     case "sphere": {
       const radius = shape.sphere?.radius ?? 0.5;
       if (!(radius > 0)) return skip("invalid sphere radius");
-      return <BallCollider {...props} args={[radius * x]} />;
+      return <BallCollider {...props} args={[radius * rScale]} />;
     }
     case "capsule":
     case "cylinder": {
@@ -286,15 +311,15 @@ function KhrCollider({
         return skip(`Invalid ${shape.type} dimensions at shape ${geo.shape}`);
       const half = (height * y) / 2;
       if (shape.type === "cylinder" && radiusTop === 0)
-        return <ConeCollider {...props} args={[half, radiusBottom * x]} />;
+        return <ConeCollider {...props} args={[half, radiusBottom * rScale]} />;
       if (shape.type === "cylinder" && radiusBottom === 0) {
         const flipped = quaternion.clone().multiply(new Quaternion(1, 0, 0, 0));
-        return <ConeCollider {...props} quaternion={flipped.toArray()} args={[half, radiusTop * x]} />;
+        return <ConeCollider {...props} quaternion={flipped.toArray()} args={[half, radiusTop * rScale]} />;
       }
       return shape.type === "capsule" ? (
-        <CapsuleCollider {...props} args={[half, radiusTop * x]} />
+        <CapsuleCollider {...props} args={[half, radiusTop * rScale]} />
       ) : (
-        <CylinderCollider {...props} args={[half, radiusTop * x]} />
+        <CylinderCollider {...props} args={[half, radiusTop * rScale]} />
       );
     }
     default:
@@ -320,6 +345,8 @@ export function KhrGlb({
       if (!motion || !bodyRef.current) continue;
       applyBodyMotion(bodyRef.current, motion, scale);
     }
+  }, [asset]);
+  useEffect(() => {
     onAsset?.(asset);
   }, [asset, onAsset]);
   return (

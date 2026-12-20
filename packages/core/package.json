@@ -1,6 +1,6 @@
 {
   "name": "@khr3/core",
-  "version": "0.16.0",
+  "version": "0.16.1",
   "description": "Headless Khronos KHR_physics_rigid_bodies and KHR_implicit_shapes kernel for Three.js: scene parsing, GLB read/write, validation, and mesh collider helpers",
   "license": "MIT",
   "type": "module",

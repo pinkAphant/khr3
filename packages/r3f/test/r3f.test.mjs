@@ -6,7 +6,13 @@ import { fileURLToPath } from "node:url";
 import * as THREE from "three";
 import { CuboidCollider, RigidBody } from "@react-three/rapier";
 import RAPIER from "@dimforge/rapier3d-compat";
-import { decomposeTaperedCapsule, exportKhrGlb, taperedCapsuleMassProperties } from "../../core/dist/index.js";
+import {
+  decomposeTaperedCapsule,
+  exportKhrGlb,
+  roundHullMassProperties,
+  taperedCapsuleMassProperties,
+  taperedCylinderMassProperties,
+} from "../../core/dist/index.js";
 import * as r3fPkg from "../dist/index.js";
 import { createElement, mount, physics, Stepper } from "./helpers/r3f.mjs";
 
@@ -253,5 +259,220 @@ test("r3f 6: Kolmo pickup.glb mounts all 9 bodies, 8 live joints, and custom ecc
   await scene.advance(120);
   const endY = chassis.ref.current.translation().y;
   assert.ok(endY < startY && endY > -0.7, `pickup chassis settled on ground (startY=${startY}, endY=${endY})`);
+  await scene.unmount();
+});
+
+test("r3f 7: 1-ULP TRS uniform scale stays analytical, hull fallbacks carry exact closed-form massProps, mass=0 preserves custom CoM, and inline onAsset re-render preserves live velocity", async () => {
+  const root = new THREE.Scene();
+
+  // 1-ULP f32 jitter from rotated TRS decomposition (exact values from Khronos MotionProperties.glb node 7: 1.14e-7 <= SCALE_UNIFORM_TOL=1e-6)
+  const jitterTapered = new THREE.Object3D();
+  jitterTapered.name = "JitterTapered";
+  jitterTapered.quaternion.setFromEuler(new THREE.Euler(0.4, -0.7, 1.1));
+  jitterTapered.scale.set(0.26224279403686523, 0.26224276423454285, 0.26224279403686523);
+  root.add(jitterTapered);
+
+  // Intentional anisotropy above SCALE_UNIFORM_TOL=1e-6 (e.g. 2e-5 relative difference) routes to roundHull + roundHullMassProperties
+  const anisoTapered = new THREE.Object3D();
+  anisoTapered.name = "AnisoTapered";
+  anisoTapered.position.set(1.5, 0, 0);
+  anisoTapered.scale.set(1, 1, 1.00002);
+  root.add(anisoTapered);
+
+  // Flat-ended tapered cylinder frustum + rotated offset child triaxial ellipsoid
+  const frustum = new THREE.Object3D();
+  frustum.name = "Frustum";
+  frustum.position.set(3, 0, 0);
+  root.add(frustum);
+
+  const ellipsoidBodyNode = new THREE.Object3D();
+  ellipsoidBodyNode.name = "EllipsoidBody";
+  ellipsoidBodyNode.position.set(6, 0, 0);
+  const ellipsoidColNode = new THREE.Object3D();
+  ellipsoidColNode.name = "EllipsoidCol";
+  ellipsoidColNode.position.set(1.2, -0.4, 0.8);
+  ellipsoidColNode.quaternion.setFromEuler(new THREE.Euler(0.7, -1.1, 0.5));
+  ellipsoidColNode.scale.set(1, 2, 3);
+  ellipsoidBodyNode.add(ellipsoidColNode);
+  root.add(ellipsoidBodyNode);
+
+  // Off-axis centerOfMass override (central principal inertia preserved without diagonal-only Steiner distortion)
+  const offAxis = new THREE.Object3D();
+  offAxis.name = "OffAxisComBox";
+  offAxis.position.set(9, 0, 0);
+  root.add(offAxis);
+
+  // Infinite translational mass (mass: 0) with custom centerOfMass pivot and collider-derived finite anisotropic inertia
+  const pin = new THREE.Object3D();
+  pin.name = "PinnedPendulum";
+  pin.position.set(12, 4, -2);
+  root.add(pin);
+
+  const glb = await exportKhrGlb(root, [
+    {
+      nodeName: "JitterTapered",
+      motion: {},
+      collider: { shape: { type: "capsule", height: 0.6, radiusBottom: 0.4, radiusTop: 0.25 } },
+    },
+    {
+      nodeName: "AnisoTapered",
+      motion: {},
+      collider: { shape: { type: "capsule", height: 0.6, radiusBottom: 0.4, radiusTop: 0.25 } },
+    },
+    {
+      nodeName: "Frustum",
+      motion: { linearVelocity: [4, 0, 0] },
+      collider: { shape: { type: "cylinder", height: 1.0, radiusBottom: 0.25, radiusTop: 0.5 } },
+    },
+    {
+      nodeName: "EllipsoidBody",
+      motion: {},
+    },
+    {
+      nodeName: "EllipsoidCol",
+      collider: { shape: { type: "sphere", radius: 0.5 } },
+    },
+    {
+      nodeName: "OffAxisComBox",
+      motion: { mass: 12, centerOfMass: [0.25, -0.35, 0.15] },
+      collider: { shape: { type: "box", size: [1, 2, 3] } },
+    },
+    {
+      nodeName: "PinnedPendulum",
+      motion: { mass: 0, centerOfMass: [0, -0.5, 0], gravityFactor: 0 },
+      collider: { shape: { type: "box", size: [1, 2, 3] } },
+    },
+  ]);
+
+  const src = toDataUri(glb);
+  let asset;
+  let resolveAsset;
+  const ready = new Promise((resolve) => {
+    resolveAsset = resolve;
+  });
+  const scene = await mount(
+    physics([
+      createElement(Stepper),
+      createElement(r3fPkg.KhrGlb, {
+        src,
+        onAsset: (value) => {
+          asset = value;
+          resolveAsset(value);
+        },
+      }),
+    ]),
+  );
+  await ready;
+
+  const byName = (n) => asset.bodies.find((b) => b.object.name === n)?.ref.current;
+  const jitterBody = byName("JitterTapered");
+  assert.equal(jitterBody.numColliders(), 2, "1-ULP TRS uniform scale (<= 1e-6) mounts analytical Ball + RoundCone");
+
+  const anisoBody = byName("AnisoTapered");
+  assert.equal(anisoBody.numColliders(), 1, "2e-5 anisotropy (> 1e-6) routes to roundHull ConvexHullCollider");
+  const expAniso = roundHullMassProperties({ type: "capsule", height: 0.6, radiusBottom: 0.4, radiusTop: 0.25 }, 1, 1, 1.00002);
+  assert.ok(Math.abs(anisoBody.mass() - expAniso.volume) < 1e-6);
+
+  const frustumBody = byName("Frustum");
+  const expectedFrustum = taperedCylinderMassProperties(1.0, 0.25, 0.5);
+  assert.ok(Math.abs(frustumBody.mass() - expectedFrustum.volume) < 1e-6, "exact frustum volume (no -0.64% 32-gon undercount)");
+  assert.ok(Math.abs(frustumBody.localCom().y - expectedFrustum.centerY) < 1e-6, "exact frustum centerY");
+  assert.ok(Math.abs(frustumBody.principalInertia().x - expectedFrustum.ixx) < 1e-6, "exact frustum ixx");
+  assert.ok(Math.abs(frustumBody.principalInertia().y - expectedFrustum.iyy) < 1e-6, "exact frustum iyy (no -1.28% 32-gon undercount)");
+
+  // Verify full 3x3 rotated central inertia tensor R_b * diag(I_b) * R_b^T on rotated + offset child triaxial ellipsoid collider
+  const ellBody = byName("EllipsoidBody");
+  const expectedEll = roundHullMassProperties({ type: "sphere", radius: 0.5 }, 1, 2, 3);
+  assert.ok(Math.abs(ellBody.mass() - expectedEll.volume) < 1e-5, "exact triaxial ellipsoid volume");
+  assert.ok(
+    Math.hypot(ellBody.localCom().x - 1.2, ellBody.localCom().y - -0.4, ellBody.localCom().z - 0.8) < 1e-5,
+    "offset child ellipsoid CoM in body frame",
+  );
+  const rf = ellBody.principalInertiaLocalFrame();
+  const rI = ellBody.principalInertia();
+  const mRotRapier = new THREE.Matrix3().setFromMatrix4(
+    new THREE.Matrix4().makeRotationFromQuaternion(new THREE.Quaternion(rf.x, rf.y, rf.z, rf.w)),
+  );
+  const tensorRapier = mRotRapier
+    .clone()
+    .multiply(new THREE.Matrix3().set(rI.x, 0, 0, 0, rI.y, 0, 0, 0, rI.z))
+    .multiply(mRotRapier.clone().transpose());
+  const mRotExact = new THREE.Matrix3().setFromMatrix4(
+    new THREE.Matrix4().makeRotationFromQuaternion(ellipsoidColNode.quaternion),
+  );
+  const tensorExact = mRotExact
+    .clone()
+    .multiply(new THREE.Matrix3().set(expectedEll.ixx, 0, 0, 0, expectedEll.iyy, 0, 0, 0, expectedEll.izz))
+    .multiply(mRotExact.clone().transpose());
+  for (let i = 0; i < 9; i++) {
+    assert.ok(
+      Math.abs(tensorRapier.elements[i] - tensorExact.elements[i]) < 1e-5,
+      `rotated ellipsoid 3x3 inertia tensor[${i}] matches R * diag(I) * R^T`,
+    );
+  }
+
+  // Box(1, 2, 3) with mass=12 has central principal inertia [12*(4+9)/12, 12*(1+9)/12, 12*(1+4)/12] = [13, 10, 5]
+  const offAxisBody = byName("OffAxisComBox");
+  const boxI = [offAxisBody.principalInertia().x, offAxisBody.principalInertia().y, offAxisBody.principalInertia().z].sort((a, b) => a - b);
+  assert.ok(Math.abs(boxI[0] - 5) < 1e-4 && Math.abs(boxI[1] - 10) < 1e-4 && Math.abs(boxI[2] - 13) < 1e-4);
+
+  // Live Rapier WASM rotational & impulsive dynamics on mass: 0 + custom centerOfMass = (0, -0.5, 0) + box [1, 2, 3] (V=6, I=[6.5, 5.0, 2.5]):
+  const pinBody = byName("PinnedPendulum");
+  assert.equal(pinBody.mass(), 0);
+  assert.equal(pinBody.invMass(), 0);
+  assert.ok(Math.abs(pinBody.localCom().y - -0.5) < 1e-6);
+  assert.ok(
+    Math.abs(pinBody.principalInertia().x - 6.5) < 1e-5 &&
+      Math.abs(pinBody.principalInertia().y - 5.0) < 1e-5 &&
+      Math.abs(pinBody.principalInertia().z - 2.5) < 1e-5,
+  );
+  const pinnedWorldCom = { ...pinBody.worldCom() };
+  assert.ok(Math.hypot(pinnedWorldCom.x - 12, pinnedWorldCom.y - 3.5, pinnedWorldCom.z - -2) < 1e-5);
+
+  // 1) Pure linear impulse at worldCom -> zero translation and zero rotation
+  pinBody.applyImpulseAtPoint({ x: 500, y: -300, z: 200 }, pinnedWorldCom, true);
+  assert.equal(Math.hypot(pinBody.linvel().x, pinBody.linvel().y, pinBody.linvel().z), 0);
+  assert.equal(Math.hypot(pinBody.angvel().x, pinBody.angvel().y, pinBody.angvel().z), 0);
+
+  // 2) Off-center impulse J=(13,0,0) at lever arm r=(0,+0.5,0) above worldCom -> r x J = (0,0,-6.5), angvel.z = -6.5 / 2.5 = -2.6 rad/s
+  pinBody.applyImpulseAtPoint(
+    { x: 13, y: 0, z: 0 },
+    { x: pinnedWorldCom.x, y: pinnedWorldCom.y + 0.5, z: pinnedWorldCom.z },
+    true,
+  );
+  assert.equal(Math.hypot(pinBody.linvel().x, pinBody.linvel().y, pinBody.linvel().z), 0);
+  assert.ok(Math.abs(pinBody.angvel().z - -2.6) < 1e-5, `expected angvel.z=-2.6, got ${pinBody.angvel().z}`);
+
+  // Advance 30 frames (0.5 s): verify Frustum gravity velocity, PinnedPendulum fixed worldCom + 0.5 m body-origin orbit, and onAsset re-render safety
+  await scene.advance(30);
+  const wcAfter = pinBody.worldCom();
+  const trAfter = pinBody.translation();
+  assert.ok(
+    Math.hypot(wcAfter.x - pinnedWorldCom.x, wcAfter.y - pinnedWorldCom.y, wcAfter.z - pinnedWorldCom.z) < 1e-6,
+    "mass=0 worldCom stays pinned under dynamic rotation",
+  );
+  assert.ok(
+    Math.abs(Math.hypot(trAfter.x - wcAfter.x, trAfter.y - wcAfter.y, trAfter.z - wcAfter.z) - 0.5) < 1e-5,
+    "body origin orbits pinned worldCom at exact 0.5 m CoM lever arm",
+  );
+  assert.ok(Math.abs(trAfter.x - 12) > 0.2, "pinned body rotated significantly around worldCom");
+
+  const vyBefore = frustumBody.linvel().y;
+  assert.ok(vyBefore < -2, `frustum acquired downward velocity (${vyBefore})`);
+  let callbackCalls = 0;
+  await scene.update(
+    physics([
+      createElement(Stepper),
+      createElement(r3fPkg.KhrGlb, {
+        src,
+        onAsset: () => {
+          callbackCalls++;
+        },
+      }),
+    ]),
+  );
+  assert.equal(callbackCalls, 1, "fresh onAsset callback notified");
+  assert.ok(Math.abs(frustumBody.linvel().y - vyBefore) < 1e-6, "onAsset prop update did not reset live body velocity");
+
   await scene.unmount();
 });
