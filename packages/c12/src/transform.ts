@@ -37,22 +37,29 @@ import {
 
 /** STEP is 0.25 m: the finest building increment. */
 export const STEP: Exact = exact(1, 0, 2);
-/** Float value of STEP in metres. */
-export const STEP_METRES = 0.25;
+/** Float value of STEP in meters. */
+export const STEP_METERS = 0.25;
+/** @deprecated Use `STEP_METERS`. */
+export const STEP_METRES = STEP_METERS;
 /** MODULE is 12 steps, which is 3 m: one foundation edge. */
 export const MODULE_STEPS = 12;
 export const MODULE: Exact = scale(STEP, MODULE_STEPS);
-export const MODULE_METRES = 3;
+export const MODULE_METERS = 3;
+/** @deprecated Use `MODULE_METERS`. */
+export const MODULE_METRES = MODULE_METERS;
 
-/** n building steps (n × 0.25 m) as an exact length in metres. */
+/** n building steps (n × 0.25 m) as an exact length in meters. */
 export function steps(n: number): Exact {
     return scale(STEP, n);
 }
 
-/** n metres (integer) as an exact length. */
-export function metres(n: number): Exact {
+/** n meters (integer) as an exact length. */
+export function meters(n: number): Exact {
     return fromInt(n);
 }
+
+/** @deprecated Use `meters`. */
+export const metres = meters;
 
 export interface ExactTransform {
     readonly rot: ExactMat3;

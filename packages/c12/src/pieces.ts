@@ -53,17 +53,31 @@ export const PIECE_KINDS = [
 
 export type PieceKind = (typeof PIECE_KINDS)[number];
 
-/** A foundation's side and a storey's height: one 3 m module, 12 steps. */
+/** A foundation's side and a story's height: one 3 m module, 12 steps. */
 export const SIDE: Exact = MODULE;
-export const SIDE_METRES = stepsToFloat(MODULE_STEPS);
-export const STOREY: Exact = MODULE;
-export const STOREY_METRES = stepsToFloat(MODULE_STEPS);
-/** Half-storey (1.5 m = 6 steps) for Rust-style HalfWall, RoofSlope rise, and RoofGable. */
-export const HALF_STOREY: Exact = steps(MODULE_STEPS / 2);
-export const HALF_STOREY_METRES = stepsToFloat(MODULE_STEPS / 2);
-/** Quarter-storey (0.75 m = 3 steps) for Rust-style LowWall / parapet / railing. */
-export const QUARTER_STOREY: Exact = steps(MODULE_STEPS / 4);
-export const QUARTER_STOREY_METRES = stepsToFloat(MODULE_STEPS / 4);
+export const SIDE_METERS = stepsToFloat(MODULE_STEPS);
+/** @deprecated Use `SIDE_METERS`. */
+export const SIDE_METRES = SIDE_METERS;
+export const STORY: Exact = MODULE;
+export const STORY_METERS = stepsToFloat(MODULE_STEPS);
+/** @deprecated Use `STORY`. */
+export const STOREY: Exact = STORY;
+/** @deprecated Use `STORY_METERS`. */
+export const STOREY_METRES = STORY_METERS;
+/** Half-story (1.5 m = 6 steps) for Rust-style HalfWall, RoofSlope rise, and RoofGable. */
+export const HALF_STORY: Exact = steps(MODULE_STEPS / 2);
+export const HALF_STORY_METERS = stepsToFloat(MODULE_STEPS / 2);
+/** @deprecated Use `HALF_STORY`. */
+export const HALF_STOREY: Exact = HALF_STORY;
+/** @deprecated Use `HALF_STORY_METERS`. */
+export const HALF_STOREY_METRES = HALF_STORY_METERS;
+/** Quarter-story (0.75 m = 3 steps) for Rust-style LowWall / parapet / railing. */
+export const QUARTER_STORY: Exact = steps(MODULE_STEPS / 4);
+export const QUARTER_STORY_METERS = stepsToFloat(MODULE_STEPS / 4);
+/** @deprecated Use `QUARTER_STORY`. */
+export const QUARTER_STOREY: Exact = QUARTER_STORY;
+/** @deprecated Use `QUARTER_STORY_METERS`. */
+export const QUARTER_STOREY_METRES = QUARTER_STORY_METERS;
 
 export interface PiecePose {
     pos: ExactVec3;

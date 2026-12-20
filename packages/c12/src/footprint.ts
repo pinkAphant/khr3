@@ -10,6 +10,8 @@ export interface Building {
     pose: PiecePose;
     width: number;
     depth: number;
+    stories: number;
+    /** @deprecated Use `stories`. */
     storeys: number;
     stairCellIndex: number | null;
     doorPose: PiecePose;
@@ -18,10 +20,10 @@ export interface Building {
 
 const exactKey = (v: ExactVec3): string => `${v.x.a}/${v.x.b}/${v.x.k}|${v.y.a}/${v.y.b}/${v.y.k}|${v.z.a}/${v.z.b}/${v.z.k}`;
 
-/** Build one `w x d` square-module building at an exact pose, `storeys` tall. */
-export function buildFootprint(id: string, rawPose: PiecePose, w: number, d: number, storeys: number): Building {
-    if (!Number.isSafeInteger(w) || w < 1 || !Number.isSafeInteger(d) || d < 1 || !Number.isSafeInteger(storeys) || storeys < 1) {
-        throw new RangeError(`buildFootprint: w, d, storeys must be positive integers, got ${w}x${d}x${storeys}`);
+/** Build one `w x d` square-module building at an exact pose, `stories` tall. */
+export function buildFootprint(id: string, rawPose: PiecePose, w: number, d: number, stories: number): Building {
+    if (!Number.isSafeInteger(w) || w < 1 || !Number.isSafeInteger(d) || d < 1 || !Number.isSafeInteger(stories) || stories < 1) {
+        throw new RangeError(`buildFootprint: w, d, stories must be positive integers, got ${w}x${d}x${stories}`);
     }
     const yaw = wrapYaw(rawPose.yaw);
     const pose: PiecePose = { pos: rawPose.pos, yaw };
@@ -42,10 +44,10 @@ export function buildFootprint(id: string, rawPose: PiecePose, w: number, d: num
     const baseOuter = baseEdges.filter((e) => edgeCounts.get(exactKey(e.mid)) === 1);
     const frontOuter = baseOuter.filter((e) => e.yaw === yaw);
     const doorBase = frontOuter[Math.floor(frontOuter.length / 2)];
-    const stairCellIndex = storeys > 1 ? 0 : null;
+    const stairCellIndex = stories > 1 ? 0 : null;
     const baseStairYaw = d === 1 && w >= 2 ? wrapYaw(yaw + 3) : yaw;
     let doorPose = pose;
-    for (let k = 0; k < storeys; k++) {
+    for (let k = 0; k < stories; k++) {
         const lift = vec(steps(0), steps(k * MODULE_STEPS), steps(0));
         for (let idx = 0; idx < cells.length; idx++) {
             if (k === 0)
@@ -64,14 +66,14 @@ export function buildFootprint(id: string, rawPose: PiecePose, w: number, d: num
                 add("Wall", edgePose);
             }
         }
-        if (stairCellIndex !== null && k < storeys - 1) {
+        if (stairCellIndex !== null && k < stories - 1) {
             const flightYaw = k % 2 === 1 ? wrapYaw(baseStairYaw + 6) : baseStairYaw;
             add("Stairs", { pos: vAdd(cells[stairCellIndex].pos, lift), yaw: flightYaw });
         }
     }
-    const roofLift = vec(steps(0), steps(storeys * MODULE_STEPS), steps(0));
+    const roofLift = vec(steps(0), steps(stories * MODULE_STEPS), steps(0));
     for (let idx = 0; idx < cells.length; idx++) {
         add("Roof", { pos: vAdd(cells[idx].pos, roofLift), yaw });
     }
-    return { id, pose, width: w, depth: d, storeys, stairCellIndex, doorPose, pieces };
+    return { id, pose, width: w, depth: d, stories, storeys: stories, stairCellIndex, doorPose, pieces };
 }

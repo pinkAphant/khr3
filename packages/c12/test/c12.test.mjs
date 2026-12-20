@@ -5,8 +5,8 @@ import {
   ZERO,
   ONE,
   ROOT3,
-  HALF_STOREY,
-  STOREY,
+  HALF_STORY,
+  STORY,
   exact,
   toFloat,
   vec,
@@ -14,7 +14,7 @@ import {
   compose,
   turtleMove,
   tEq,
-  metres,
+  meters,
   rotY,
   isProperRotation,
   createPlacementIndex,
@@ -54,7 +54,7 @@ test("1. Exact Z[1/2, sqrt(3)] arithmetic and opposite-sign cancellation in toFl
 
 test("2. 12-turn symmetric C12 turtle ring closes with zero drift", () => {
   let t = T_IDENTITY;
-  const step = turtleMove(1, metres(3));
+  const step = turtleMove(1, meters(3));
   for (let i = 0; i < 12; i++) {
     t = compose(t, step);
   }
@@ -81,7 +81,7 @@ test("3. Six-triangle foundation ring closes onto starting edge socket exactly",
   assert.equal(poseEq(overlap.pose, p0), true);
 });
 
-test("4. Multi-storey footprint blueprint, JSON pose round-trip, cascading support removal, and instancing", () => {
+test("4. Multi-story footprint blueprint, JSON pose round-trip, cascading support removal, and instancing", () => {
   const index = createPlacementIndex();
   const basePose = latticePose(4, -8, 2);
   const saved = poseFromJSON(JSON.parse(JSON.stringify(poseToJSON(basePose))));
@@ -133,7 +133,7 @@ test("5. Rust HalfWall vertical stacking, split-level 1.5 m shelf, edge-span ove
   assert.equal(previewPlacement(index, "Wall", edge0, 0).ok, false);
 
   // Split-level Floor shelf at y = 1.5 m supported by hw0's top edge
-  const halfShelfPose = { pos: vec(ZERO, HALF_STOREY, ZERO), yaw: 0 };
+  const halfShelfPose = { pos: vec(ZERO, HALF_STORY, ZERO), yaw: 0 };
   assert.equal(placePiece(index, { id: "shelf", kind: "Floor", pose: halfShelfPose }).ok, true);
 
   // Upper HalfWall [1.5 m, 3.0 m) stacked onto hw0's upper socket
@@ -200,7 +200,7 @@ test("6. Interchangeable WindowWall/WindowLeaf, WallFrame/GarageDoor/DoubleDoor,
   const ff = previewPlacement(index, "FloorFrame", sqTop, 0);
   assert.equal(ff.ok, true);
   placePiece(index, { id: "ff0", kind: "FloorFrame", pose: ff.pose });
-  const ffHatchSock = worldSockets("FloorFrame", ff.pose).find(s => s.kind === "top" && Ex.eq(s.mid.y, STOREY));
+  const ffHatchSock = worldSockets("FloorFrame", ff.pose).find(s => s.kind === "top" && Ex.eq(s.mid.y, STORY));
   assert.ok(ffHatchSock);
   const lh = previewPlacement(index, "LadderHatch", ffHatchSock, 1);
   assert.equal(lh.ok, true);
@@ -210,7 +210,7 @@ test("6. Interchangeable WindowWall/WindowLeaf, WallFrame/GarageDoor/DoubleDoor,
   const ftf = previewPlacement(index, "FloorTriangleFrame", triTop, 0);
   assert.equal(ftf.ok, true);
   placePiece(index, { id: "ftf0", kind: "FloorTriangleFrame", pose: ftf.pose });
-  const ftfHatchSock = worldSockets("FloorTriangleFrame", ftf.pose).find(s => s.kind === "top" && Ex.eq(s.mid.y, STOREY));
+  const ftfHatchSock = worldSockets("FloorTriangleFrame", ftf.pose).find(s => s.kind === "top" && Ex.eq(s.mid.y, STORY));
   assert.ok(ftfHatchSock);
   const lht = previewPlacement(index, "LadderHatchTriangle", ftfHatchSock, 1);
   assert.equal(lht.ok, true);
@@ -259,7 +259,7 @@ test("7. Continuous SE(3)-rooted C12Site: plant at 17 degrees anywhere, zero-dri
 
 test("8. snapRay magnetic cursor picker, camera-side wall facing, hysteresis lock, and deep-skirt terrain check", () => {
   const site = createSite();
-  // Mild hillside z * 0.12 (12% grade): 3 m pad has 0.36 m relief — well within 2.65 m deep skirt, zero heightfield chopping
+  // Mild hillside z * 0.12 (12% grade): 3 m pad has 0.36 m relief — well within [yMin, yMin + 3.0] deep skirt, zero heightfield chopping
   const hillTerrain = (_x, z) => z * 0.12;
 
   // Free-plant FoundationSquare via snapRay on open terrain at 23 degrees continuous player heading
@@ -315,10 +315,22 @@ test("8. snapRay magnetic cursor picker, camera-side wall facing, hysteresis loc
   const nudgedDir = [rayDir[0] + 0.18, rayDir[1], rayDir[2]];
   const lockedSnap = snapRay(site, camOrigin, nudgedDir, "Wall", {
     lockedSocketKey: wallSnap.socketKey,
-    hysteresisMetres: 0.35,
+    hysteresisMeters: 0.35,
   });
   assert.equal(lockedSnap.mode, "socket");
   if (lockedSnap.mode === "socket") {
     assert.equal(lockedSnap.socketKey, wallSnap.socketKey);
+  }
+
+  // Pitching camera up past freePlantReach lifts root foundation deckY cleanly within [yMin, yMin + 3.0]
+  const pitchedSite = createSite();
+  const pitchedFree = snapRay(pitchedSite, [0, 1.8, -4.5], [0, 0.25, 0.968], "FoundationSquare", {
+    sampleTerrainHeight: () => 0.0,
+    freePlantReach: 4.5,
+  });
+  assert.equal(pitchedFree.mode, "free");
+  assert.equal(pitchedFree.ok, true);
+  if (pitchedFree.mode === "free") {
+    assert.ok(pitchedFree.origin[1] > 1.8 && pitchedFree.origin[1] <= 3.0);
   }
 });

@@ -1,6 +1,6 @@
 # @khr3/world terrain reference
 
-Use `npm install @khr3/world` and import from `@khr3/world`. Coordinates are in metres, with Y up. The package returns arrays that work without a renderer or physics engine.
+Use `npm install @khr3/world` and import from `@khr3/world`. Coordinates are in meters, with Y up. The package returns arrays that work without a renderer or physics engine.
 
 ## Generate a tile and sample a point
 
@@ -26,7 +26,7 @@ The example spans X = 100…108 and Z = −20…−16. Five vertices make four c
 
 `terrainSurface(tile, x, z)` returns `{ height, normal }`. The two shorter queries above return the corresponding field. All three include the far boundary and throw `RangeError` outside it.
 
-Each cell splits from its +X corner to its +Z corner. For local cell fractions u and v, the first triangle contains the origin corner and includes u + v = 1. The second contains the opposite corner. This matters on a ridge. If only the opposite corner is raised, the centre still lies on the flat diagonal. Normals can change abruptly across it.
+Each cell splits from its +X corner to its +Z corner. For local cell fractions u and v, the first triangle contains the origin corner and includes u + v = 1. The second contains the opposite corner. This matters on a ridge. If only the opposite corner is raised, the center still lies on the flat diagonal. Normals can change abruptly across it.
 
 ## Check the entire footprint
 
@@ -47,7 +47,7 @@ console.log(fits()); // false, even though all four corners are level
 Use a simple polygon of at least three XZ pairs. Concave outlines work. Leave off the repeated closing vertex. The check clips the footprint against terrain triangles and tests both limits in `TerrainConstraints` across the covered area.
 
 - `maxSlope` ranges from 0 to π/2 radians from horizontal.
-- `maxElevationDifference` is the nonnegative difference allowed between the lowest and highest covered points, in metres.
+- `maxElevationDifference` is the nonnegative difference allowed between the lowest and highest covered points, in meters.
 
 A site outside the grid or above either limit returns `false`. Invalid limits, self-intersections and zero-area outlines can raise `RangeError`.
 
@@ -78,7 +78,7 @@ export function surfaces(tile: Heightfield) {
 }
 ```
 
-Mesh vertices already use world coordinates. Keep the mesh at the origin. Rapier centres its grid, so the translation belongs on the collider. `sampleRapierHeightfield` copies elevations into column-major order at `column * rows + row`. Pass cell counts to Rapier, with rows first.
+Mesh vertices already use world coordinates. Keep the mesh at the origin. Rapier centers its grid, so the translation belongs on the collider. `sampleRapierHeightfield` copies elevations into column-major order at `column * rows + row`. Pass cell counts to Rapier, with rows first.
 
 `terrainMesh` returns Float32 XYZ positions, Uint32 triangle indices and Float32 `faceNormals`. Triangle i uses three indices and one XYZ normal, both starting at offset 3i. Use the face normal for contact and the computed vertex normals above for smooth shading. If adjacent positions collapse at Float32 precision, move the grid closer to the origin or increase spacing.
 

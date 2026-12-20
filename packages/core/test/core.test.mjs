@@ -453,6 +453,10 @@ test("core 7: parseGlbJson accepts non-zero byteOffset Buffer slices and extract
   assert.ok(validateGlbHeader(slice) > 0);
   const doc = parseGlbJson(slice);
   assert.equal(doc.asset?.version, "2.0");
+  const dvSlice = new DataView(padded.buffer, 12, raw.byteLength);
+  assert.equal(validateKhrGlb(dvSlice).valid, true);
+  const loadedSlice = await loadKhrGlb(dvSlice);
+  assert.ok(loadedSlice.bodies.length > 0);
 
   // Build a mirrored (-1, 1, 1) mesh node with a trimesh collider and verify outward normal does not flip inside-out
   const scene = new THREE.Scene();

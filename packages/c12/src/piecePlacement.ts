@@ -461,7 +461,7 @@ export function canPlaceWithIndex(index: PlacementIndex, kind: PieceKind, rawPos
         if ((kind === "Floor" || kind === "FloorFrame") && (stairAtCell || stairOneBelow))
             return { ok: false, reason: `a ${kind} cannot cap or occupy a stairwell cell` };
         if (kind === "Roof" && stairOneBelow)
-            return { ok: false, reason: "a flat Roof cannot directly cap an open stairwell one storey below" };
+            return { ok: false, reason: "a flat Roof cannot directly cap an open stairwell one story below" };
         const below = index.sqTopBases.get(poseKey) ?? (!isRoofSlab(kind) ? index.sqHalfTopBases.get(poseKey) : undefined);
         if (below) {
             if (wrapYaw(pose.yaw - below.pose.yaw) % 3 !== 0)
@@ -481,7 +481,7 @@ export function canPlaceWithIndex(index: PlacementIndex, kind: PieceKind, rawPos
                     return { ok: false, reason: `${kind} yaw must align in 90° steps with stairwell below` };
                 return hasSupportingWallTop(false, pose) || hasAdjSlab(kind, pose)
                     ? { ok: true, reason: "" }
-                    : { ok: false, reason: `a ${kind} above a stairwell needs a supporting wall at the storey below` };
+                    : { ok: false, reason: `a ${kind} above a stairwell needs a supporting wall at the story below` };
             }
         }
         return { ok: false, reason: `a ${kind} needs a square foundation, floor, or stairwell below it` };

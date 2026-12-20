@@ -13,9 +13,8 @@ import {
     type PiecePose,
     type PlacedPiece,
     type Socket,
-    HALF_STOREY_METRES,
-    SIDE_METRES,
-    STOREY_METRES,
+    HALF_STORY_METERS,
+    STORY_METERS,
     edgeSpan,
     latticePose,
     socketFor,
@@ -43,7 +42,7 @@ export interface WorldPoseFloat {
 
 export interface BuildingRoot {
     readonly id: string;
-    /** World-space origin [x, y, z] in metres corresponding to local C12 (0, 0, 0). */
+    /** World-space origin [x, y, z] in meters corresponding to local C12 (0, 0, 0). */
     readonly origin: [number, number, number];
     /** Continuous world yaw in radians about +Y (0 faces +Z, +pi/2 faces +X). */
     readonly yawRad: number;
@@ -59,7 +58,7 @@ export function createSite(): C12Site {
     return { buildings: new Map() };
 }
 
-/** Transform a local building-frame point (metres) to world space. */
+/** Transform a local building-frame point (meters) to world space. */
 export function localToWorldPoint(root: Pick<BuildingRoot, "origin" | "yawRad">, local: Vec3Float): [number, number, number] {
     const c = Math.cos(root.yawRad);
     const s = Math.sin(root.yawRad);
@@ -70,7 +69,7 @@ export function localToWorldPoint(root: Pick<BuildingRoot, "origin" | "yawRad">,
     ];
 }
 
-/** Transform a world-space point (metres) into a building's local frame. */
+/** Transform a world-space point (meters) into a building's local frame. */
 export function worldToLocalPoint(root: Pick<BuildingRoot, "origin" | "yawRad">, world: Vec3Float): [number, number, number] {
     const dx = world[0] - root.origin[0];
     const dy = world[1] - root.origin[1];
@@ -183,7 +182,7 @@ export function checkCrossBuildingOverlap(
             const dx = otherWorld[0] - worldPose.position[0];
             const dz = otherWorld[2] - worldPose.position[2];
             if (dx * dx + dz * dz >= maxHorizDistSq) continue;
-            const band = candGround && slab.groundPad ? STOREY_METRES : 0.50;
+            const band = candGround && slab.groundPad ? STORY_METERS : 0.50;
             if (Math.abs(otherWorld[1] - worldPose.position[1]) >= band - POLY_EPS) continue;
             const polyB = slabWorldPolygonXZ(other, slab.kind, slab.pose);
             if (polygonsOverlap2DFloat(polyA, polyB)) {
@@ -195,7 +194,7 @@ export function checkCrossBuildingOverlap(
 }
 
 export interface FoundationSkirtOptions {
-    /** Full vertical height of the foundation skirt in meters (default `STOREY_METRES` = `3.0`). */
+    /** Full vertical height of the foundation skirt in meters (default `STORY_METERS` = `3.0`). */
     skirtDepth?: number;
 }
 
@@ -210,7 +209,7 @@ export function checkFoundationSkirtTerrain(
     sampleTerrainHeight: (x: number, z: number) => number,
     options: FoundationSkirtOptions = {},
 ): { ok: boolean; reason: string; minReveal: number; maxReveal: number } {
-    const skirtDepth = options.skirtDepth ?? STOREY_METRES;
+    const skirtDepth = options.skirtDepth ?? STORY_METERS;
     if (polyXZ.length < 3) throw new RangeError("Expected at least 3 foundation corners");
     if (!Number.isFinite(skirtDepth) || skirtDepth <= 0)
         throw new RangeError("Expected positive finite skirtDepth");
@@ -253,7 +252,7 @@ export function solveFoundationDeckY(
     options: FoundationSkirtOptions = {},
 ): number {
     if (!sampleTerrainHeight) return aimDeckY;
-    const skirtDepth = options.skirtDepth ?? STOREY_METRES;
+    const skirtDepth = options.skirtDepth ?? STORY_METERS;
     let yMin = Infinity;
     let cx = 0, cz = 0;
     for (let i = 0; i < polyXZ.length; i++) {
@@ -403,13 +402,15 @@ export function siteInstanceBatches(site: C12Site): InstanceBatch[] {
 export interface SnapRayOptions {
     /** Player scroll-wheel / rotate turn index (integer, default `0`). */
     turn?: number;
-    /** Maximum camera-to-socket reach in metres (default `8.0`). */
+    /** Maximum camera-to-socket reach in meters (default `8.0`). */
     maxReach?: number;
-    /** Maximum perpendicular magnetic capture radius around a socket in metres (default `1.45`). */
+    /** Maximum perpendicular magnetic capture radius around a socket in meters (default `1.45`). */
     snapRadius?: number;
     /** Previously locked `socketKey` for hysteresis anti-flicker stability. */
     lockedSocketKey?: string | null;
-    /** Distance bonus in metres granted to `lockedSocketKey` so edges never flicker at seam midpoints (default `0.25`). */
+    /** Distance bonus in meters granted to `lockedSocketKey` so edges never flicker at seam midpoints (default `0.25`). */
+    hysteresisMeters?: number;
+    /** @deprecated Use `hysteresisMeters`. */
     hysteresisMetres?: number;
     /** Optional ground raycast hit `[x, y, z]` used for free-planting a new foundation when no socket is within `snapRadius`. */
     groundHit?: Vec3Float | null;
@@ -542,7 +543,7 @@ export function snapRay(
     if (!Number.isSafeInteger(turn)) throw new RangeError("Expected integer turn");
     const maxReach = options.maxReach ?? 8.0;
     const snapRadius = options.snapRadius ?? 1.45;
-    const hysteresis = options.hysteresisMetres ?? 0.25;
+    const hysteresis = options.hysteresisMeters ?? options.hysteresisMetres ?? 0.25;
     const lockedKey = options.lockedSocketKey ?? null;
 
     const dirLen = Math.hypot(rayDir[0], rayDir[1], rayDir[2]);
@@ -579,7 +580,7 @@ export function snapRay(
                     const [a, b] = edgeSpan(sock);
                     // Vertical center bias for tall wall/frame targets so aiming mid-wall captures its base socket cleanly
                     const yLift = kind === "DoorLeaf" || kind === "WindowLeaf" || kind === "DoubleDoor" || kind === "GarageDoor"
-                        ? HALF_STOREY_METRES
+                        ? HALF_STORY_METERS
                         : 0;
                     const seg = rayToSegmentDistance(
                         localRayOrigin[0], localRayOrigin[1], localRayOrigin[2],

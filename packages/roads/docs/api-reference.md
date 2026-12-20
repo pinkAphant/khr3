@@ -1,10 +1,10 @@
 # @khr3/roads API reference
 
-Install with `npm install @khr3/roads`. Use `connectRoad` for fixed entrances, branches and junctions. Use `roadFromPoints` or `growRoad` for a centreline you want to sample along a path.
+Install with `npm install @khr3/roads`. Use `connectRoad` for fixed entrances, branches and junctions. Use `roadFromPoints` or `growRoad` for a centerline you want to sample along a path.
 
 ## Route between two spans
 
-A `Point` is an XYZ tuple in metres with Y up. A `Span` is a pair of points ordered from right to left in the direction of travel. Facing +Z, left is +X. Both spans follow the same direction. The midpoint sets the centre, the horizontal separation sets the width and the height difference sets the bank.
+A `Point` is an XYZ tuple in meters with Y up. A `Span` is a pair of points ordered from right to left in the direction of travel. Facing +Z, left is +X. Both spans follow the same direction. The midpoint sets the center, the horizontal separation sets the width and the height difference sets the bank.
 
 ```ts
 import { connectRoad } from "@khr3/roads";
@@ -17,22 +17,22 @@ const road = connectRoad(
 const section = road.at(25);
 console.log(section.edges[1]);             // left edge at station 25
 console.log(road.closestPoint(9, 50).s);   // 50
-console.log(road.distanceToEdge(9, 50));   // 6 metres outside
+console.log(road.distanceToEdge(9, 50));   // 6 meters outside
 ```
 
-`connectRoad(start, end, options?)` returns a `RoutedRoad`. Station `s` measures horizontal centreline distance from the start. `at(s)` clamps to the road ends. `closestPoint(x, z)` finds a centreline section. Each `Section` includes `s`, centre `pos`, horizontal unit vectors `tangent` and `left`, signed `grade`, `bank`, `halfWidth` and both `edges`. The `samples` array includes both terminals.
+`connectRoad(start, end, options?)` returns a `RoutedRoad`. Station `s` measures horizontal centerline distance from the start. `at(s)` clamps to the road ends. `closestPoint(x, z)` finds a centerline section. Each `Section` includes `s`, center `pos`, horizontal unit vectors `tangent` and `left`, signed `grade`, `bank`, `halfWidth` and both `edges`. The `samples` array includes both terminals.
 
 ### RouteOptions
 
 | Option | Meaning |
 | --- | --- |
-| `seed`, `wander` | Seed and lateral displacement budget in metres. Both default to zero. |
+| `seed`, `wander` | Seed and lateral displacement budget in meters. Both default to zero. |
 | `controlSpacing` | Positive horizontal spacing of route controls, default 40 m. |
 | `step` | Positive maximum sample spacing, default 1 m. The router caps it at 1 m. |
-| `minRadius` | Additional lower bound on the horizontal turn radius in metres. |
+| `minRadius` | Additional lower bound on the horizontal turn radius in meters. |
 | `maxGrade` | Absolute rise divided by horizontal run. The default 0.08 means 8%. Allow room for level joins at the ends. |
 | `sampleHeight(x, z)` | Preferred terrain elevation between the fixed ends. Supply a finite height wherever the route can travel. |
-| `width(t)` | Full horizontal width in metres. It must be positive and match each terminal. |
+| `width(t)` | Full horizontal width in meters. It must be positive and match each terminal. |
 | `bank(t)` | Extra roll in radians added to the interpolated bank. Return zero at both ends. |
 
 For width and bank, t runs from 0 to 1 along the route. A positive bank raises the left edge. If routing throws `RangeError` with “No viable route”, check span order, rise, run and the space available to turn. A wide road on a tight bend can fold across its inside edge.
@@ -76,7 +76,7 @@ console.log(layers.reachable(north).has(bridge)); // false
 
 ## Use the finished network
 
-`buildRoadNetwork(roads, connections?, options?)` returns Float32 XYZ `positions` and Uint32 triangle `indices`. Use the same arrays for indexed render geometry and static triangle collision. Each entry in `junctions` records its centre, link and trimmed sections in `seams`.
+`buildRoadNetwork(roads, connections?, options?)` returns Float32 XYZ `positions` and Uint32 triangle `indices`. Use the same arrays for indexed render geometry and static triangle collision. Each entry in `junctions` records its center, link and trimmed sections in `seams`.
 
 | Query | Result |
 | --- | --- |
@@ -85,7 +85,7 @@ console.log(layers.reachable(north).has(bridge)); // false
 | `heightsAt(x, z)` | Distinct pavement heights in ascending order, or an empty array off the surface. |
 | `contains(x, z)` | Whether pavement covers this XZ point at any height. |
 | `distanceToEdge(x, z)` | Signed distance to the edge. Negative inside, zero on the boundary, positive outside. |
-| `clearance(polygon)` | Horizontal gap to pavement in metres, zero on contact or overlap. |
+| `clearance(polygon)` | Horizontal gap to pavement in meters, zero on contact or overlap. |
 | `intersects(polygon, setback?)` | Whether pavement is within the nonnegative setback, which defaults to zero. |
 
 A lot polygon needs at least three finite `[x, z]` pairs. Clearance is horizontal, so a bridge can block a lot even if its deck is high above it. Use `heightsAt` to inspect the levels at a point.
@@ -99,4 +99,4 @@ const path = roadFromPoints([[0, 0, 0], [0, 1, 30], [10, 1, 60]], 3, 0.5);
 console.log(path.at(path.length / 2).tangent, maxGrade(path));
 ```
 
-The spline `Road` takes a half-width in metres. Repeat the first point at the end for a closed path. Stations wrap on closed paths and clamp on open ones. `growRoad(seed, options)` generates a path from length, halfWidth, controlSpacing, maxTurn, maxGrade and hilliness. Use `seedFrom` to convert a name to a seed and `childSeed` for independent random streams.
+The spline `Road` takes a half-width in meters. Repeat the first point at the end for a closed path. Stations wrap on closed paths and clamp on open ones. `growRoad(seed, options)` generates a path from length, halfWidth, controlSpacing, maxTurn, maxGrade and hilliness. Use `seedFrom` to convert a name to a seed and `childSeed` for independent random streams.

@@ -1,6 +1,6 @@
 {
   "name": "@khr3/r3f",
-  "version": "0.16.1",
+  "version": "0.17.0",
   "description": "glTF KHR_physics_rigid_bodies and KHR_implicit_shapes for React Three Fiber and React Three Rapier",
   "license": "MIT",
   "type": "module",
@@ -37,7 +37,7 @@
     "prepack": "npm run build"
   },
   "dependencies": {
-    "@khr3/core": "^0.16.1"
+    "@khr3/core": "^0.17.0"
   },
   "peerDependencies": {
     "@dimforge/rapier3d-compat": "^0.19.2",

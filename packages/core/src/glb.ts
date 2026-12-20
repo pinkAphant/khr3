@@ -102,7 +102,7 @@ export interface KhrGlbValidationResult {
     gltf: RawGltfJson;
 }
 
-function asBufferSlice(
+export function asBufferSlice(
     source: ArrayBuffer | ArrayBufferView,
     byteOffset?: number,
     byteLength?: number,
@@ -576,11 +576,9 @@ export function decodeMotion(
     return result;
 }
 
-function readGlbChunks(source: ArrayBuffer | Uint8Array) {
-    const buf = source instanceof ArrayBuffer ? source : source.buffer;
-    const byteOffset = source instanceof ArrayBuffer ? 0 : source.byteOffset;
-    const byteLength = source.byteLength;
-    const jsonLen = validateGlbHeader(buf as ArrayBuffer, byteOffset, byteLength);
+function readGlbChunks(source: ArrayBuffer | ArrayBufferView) {
+    const { buf, off: byteOffset, len: byteLength } = asBufferSlice(source);
+    const jsonLen = validateGlbHeader(buf, byteOffset, byteLength);
     const chunks = scanGlbChunks(source, jsonLen);
     let gltf: RawGltfJson;
     try {
@@ -598,9 +596,9 @@ function readGlbChunks(source: ArrayBuffer | Uint8Array) {
     return { gltf, ...chunks };
 }
 
-export function scanGlbChunks(source: ArrayBuffer | Uint8Array, jsonLen: number) {
-    const dv = source instanceof ArrayBuffer ? new DataView(source) :
-        new DataView(source.buffer, source.byteOffset, source.byteLength);
+export function scanGlbChunks(source: ArrayBuffer | ArrayBufferView, jsonLen: number) {
+    const { buf, off, len } = asBufferSlice(source);
+    const dv = new DataView(buf, off, len);
     const byteLength = dv.byteLength;
     const issues: string[] = [];
     let offset = 20 + jsonLen;
@@ -632,7 +630,7 @@ export function scanGlbChunks(source: ArrayBuffer | Uint8Array, jsonLen: number)
 }
 
 /** Validates GLB header, chunk alignment/framing, and KHR JSON payload structure. */
-export function validateKhrGlb(source: ArrayBuffer | Uint8Array): KhrGlbValidationResult {
+export function validateKhrGlb(source: ArrayBuffer | ArrayBufferView): KhrGlbValidationResult {
     const { gltf, issues, binChunkLength } = readGlbChunks(source);
     return validateDocument(gltf, binChunkLength, issues);
 }
@@ -1050,10 +1048,8 @@ export function packJsonToGlb(gltf: Record<string, unknown>): ArrayBuffer {
     return out;
 }
 
-export function patchGlbJsonChunk(source: ArrayBuffer | Uint8Array, mutator: (gltf: MutableGltfJson) => void): ArrayBuffer {
-    const buf = source instanceof ArrayBuffer ? source : source.buffer;
-    const byteOffset = source instanceof ArrayBuffer ? 0 : source.byteOffset;
-    const byteLength = source.byteLength;
+export function patchGlbJsonChunk(source: ArrayBuffer | ArrayBufferView, mutator: (gltf: MutableGltfJson) => void): ArrayBuffer {
+    const { buf, off: byteOffset, len: byteLength } = asBufferSlice(source);
     const { gltf, issues, trailingOffset } = readGlbChunks(source);
     if (issues.length) throw new KhrValidationError(issues.join("; "));
     mutator(gltf as MutableGltfJson);

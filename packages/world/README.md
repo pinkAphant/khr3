@@ -8,7 +8,7 @@ npm install @khr3/world
 
 ## Lower one vertex and check a building site
 
-This 65 × 65 grid covers 64 × 64 metres. Lower the vertex at (8, 12) by 2 m and test a 3 m square around it. The footprint check sees the depression even when all four corners are level.
+This 65 × 65 grid covers 64 × 64 meters. Lower the vertex at (8, 12) by 2 m and test a 3 m square around it. The footprint check sees the depression even when all four corners are level.
 
 ```ts
 import { makeTerrain, height, terrainMesh, terrainSurface, canPlaceOnTerrain, sampleRapierHeightfield } from "@khr3/world";
@@ -29,9 +29,9 @@ const buildable = canPlaceOnTerrain(tile, [[6, 10], [9, 10], [9, 13], [6, 13]], 
 
 ## Sampling and editing
 
-`tile.heights[row * columns + column]` is the vertex elevation in metres. Columns advance along X and rows along Z. Each cell splits along the diagonal from (column + 1, row) to (column, row + 1). `height` and `terrainSurface` intersect that triangle at the supplied world XZ. `terrainNormal` returns its upward unit normal. Queries outside the tile throw a RangeError.
+`tile.heights[row * columns + column]` is the vertex elevation in meters. Columns advance along X and rows along Z. Each cell splits along the diagonal from (column + 1, row) to (column, row + 1). `height` and `terrainSurface` intersect that triangle at the supplied world XZ. `terrainNormal` returns its upward unit normal. Queries outside the tile throw a RangeError.
 
-`canPlaceOnTerrain` clips a simple XZ polygon against every covered triangle, including those entirely inside the footprint. It accepts concave polygons. Omit the repeated closing vertex. Slope is measured in radians from horizontal and elevation difference in metres across the whole footprint. A footprint extending outside the tile returns false.
+`canPlaceOnTerrain` clips a simple XZ polygon against every covered triangle, including those entirely inside the footprint. It accepts concave polygons. Omit the repeated closing vertex. Slope is measured in radians from horizontal and elevation difference in meters across the whole footprint. A footprint extending outside the tile returns false.
 
 ## Rendering and collision
 

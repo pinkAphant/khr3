@@ -655,7 +655,7 @@ export function createKhrGltfPlugin(): (parser: GLTFParser) => GLTFLoaderPlugin 
     };
 }
 
-export async function loadKhrGlb(source: ArrayBuffer | Uint8Array, options?: LoadKhrGlbOptions): Promise<KhrAssetBundle> {
+export async function loadKhrGlb(source: ArrayBuffer | ArrayBufferView, options?: LoadKhrGlbOptions): Promise<KhrAssetBundle> {
     const buf = source instanceof ArrayBuffer
         ? source
         : (source.byteOffset === 0 && source.byteLength === source.buffer.byteLength && source.buffer instanceof ArrayBuffer

@@ -33,12 +33,12 @@ Use `poseToJSON` before stringifying a pose. It converts the bigint coefficients
 
 ## Coordinate Conventions
 
-- Right-handed SI metres (`+Y` up).
+- Right-handed SI meters (`+Y` up).
 - `yaw` is an integer in `0..11` representing `30°` (`Math.PI / 6`) steps about `+Y`.
 - `yaw = 0` faces `+Z` with left toward `+X` and right toward `-X`.
 - Positive yaw rotates `+Z` toward `+X` (counter-clockwise seen from above).
 - Building grid step: `STEP = 0.25 m` (`exact(1, 0, 2)`).
-- Module size: `MODULE_STEPS = 12` (`MODULE = 3 m`, `SIDE = STOREY = MODULE`, `SIDE_METRES = STOREY_METRES = 3`).
+- Module size: `MODULE_STEPS = 12` (`MODULE = 3 m`, `SIDE = STORY = MODULE`, `SIDE_METERS = STORY_METERS = 3`).
 
 ## Exact Cyclotomic Scalars (`Ex` / `scalar`)
 
@@ -126,16 +126,16 @@ export interface ExactTransformJSON {
 
 | Export | Signature / Value | Description |
 | --- | --- | --- |
-| `STEP`, `STEP_METRES` | `exact(1, 0, 2)` / `0.25` | Building grid increment (`0.25 m`) |
-| `MODULE_STEPS`, `MODULE`, `MODULE_METRES` | `12` / `scale(STEP, 12)` / `3` | One foundation edge / storey height (`3 m`) |
-| `steps`, `metres` | `(n: number) => Exact` | Exact length constructors |
+| `STEP`, `STEP_METERS` | `exact(1, 0, 2)` / `0.25` | Building grid increment (`0.25 m`) |
+| `MODULE_STEPS`, `MODULE`, `MODULE_METERS` | `12` / `scale(STEP, 12)` / `3` | One foundation edge / story height (`3 m`) |
+| `steps`, `meters` | `(n: number) => Exact` | Exact length constructors |
 | `T_IDENTITY` | `ExactTransform` | Identity transform |
 | `transform`, `translation`, `yawTransform`, `placement` | constructors | Build `ExactTransform` |
 | `compose`, `invert`, `applyPoint`, `applyDirection`, `tEq`, `relative` | ops | Exact rigid transform algebra |
 | `tToFloat` | `(t: ExactTransform) => { position, quaternion }` | Final float pose for Three.js / Rapier |
 | `tToJSON`, `tFromJSON` | `(t: ExactTransform) => ExactTransformJSON` / `(j: ExactTransformJSON) => ExactTransform` | Exact transform JSON serialization |
 | `latticePoint`, `alongYaw`, `acrossYaw`, `turtleMove` | lattice builders | Exact step movement |
-| `stepsToFloat`, `latticeToFloat`, `floatToSteps`, `floatToExact` | conversions | Step/metre conversions (`floatToExact` quantizes to `2^-20 m`) |
+| `stepsToFloat`, `latticeToFloat`, `floatToSteps`, `floatToExact` | conversions | Step/meter conversions (`floatToExact` quantizes to `2^-20 m`) |
 | `nearestYaw`, `yawToFloat`, `yawToQuaternion`, `yawStepToQuaternion`, `slopeToFloat`, `tiltToFloat` | helpers | Angle, `0..11` yaw-step quaternion, and slope helpers |
 
 ## Pieces & Socket Snapping (`pieces` & `piecePlacement`)
@@ -182,10 +182,10 @@ export interface PlacedPiece {
 
 | Export | Value | Description |
 | --- | --- | --- |
-| `SIDE`, `SIDE_METRES` | `MODULE` / `3` | Foundation side length (`3 m`) |
-| `STOREY`, `STOREY_METRES` | `MODULE` / `3` | Full storey height (`3 m`) |
-| `HALF_STOREY`, `HALF_STOREY_METRES` | `steps(6)` / `1.5` | Half-storey height (`1.5 m`) for `HalfWall`, `RoofSlope`, and `RoofGable` |
-| `QUARTER_STOREY`, `QUARTER_STOREY_METRES` | `steps(3)` / `0.75` | Quarter-storey height (`0.75 m`) for `LowWall` |
+| `SIDE`, `SIDE_METERS` | `MODULE` / `3` | Foundation side length (`3 m`) |
+| `STORY`, `STORY_METERS` | `MODULE` / `3` | Full story height (`3 m`) |
+| `HALF_STORY`, `HALF_STORY_METERS` | `steps(6)` / `1.5` | Half-story height (`1.5 m`) for `HalfWall`, `RoofSlope`, and `RoofGable` |
+| `QUARTER_STORY`, `QUARTER_STORY_METERS` | `steps(3)` / `0.75` | Quarter-story height (`0.75 m`) for `LowWall` |
 | `TRI_EDGE_YAWS` | `[6, 2, 10]` | Equilateral triangle edge socket yaws |
 | `TRI_CORNER_YAWS` | `[0, 4, 8]` | Equilateral triangle corner yaws |
 
@@ -193,8 +193,8 @@ export interface PlacedPiece {
 
 | Export | Signature | Description |
 | --- | --- | --- |
-| `triangleCorners`, `squareCorners` | `() => [number, number, number][]` | Triangle and square foundation corners in metres |
-| `edgePieceHeight` | `(kind: PieceKind) => Exact` | Vertical span occupied by an edge-mounted structural piece (`STOREY`, `HALF_STOREY`, `QUARTER_STOREY`, or `ZERO`) |
+| `triangleCorners`, `squareCorners` | `() => [number, number, number][]` | Triangle and square foundation corners in meters |
+| `edgePieceHeight` | `(kind: PieceKind) => Exact` | Vertical span occupied by an edge-mounted structural piece (`STORY`, `HALF_STORY`, `QUARTER_STORY`, or `ZERO`) |
 | `localSockets` | `(kind: PieceKind) => Socket[]` | Local `"edge"`, `"top"`, `"cell"` sockets (`HalfWall` emits a `1.5 m` upper `"edge"` socket for split-level floors and vertical stacking; `FloorFrame` / `FloorTriangleFrame` emit bay-level `"top"` sockets for hatches) |
 | `worldSocket`, `worldSockets` | `(pose, socket) => Socket` / `(kind, pose) => Socket[]` | Transform sockets to building frame |
 | `socketFor` | `(kind: PieceKind) => SocketKind` | Required socket kind for placement |
@@ -222,11 +222,11 @@ Blueprints return `{ ok: true }` or `{ ok: false, step, id, reason }`. Step indi
 
 `Street` occupies a square module with four edge sockets. It is independently supported. Placing the next pad uses the same exact edge alignment as a square foundation. A pad has no upper floor or wall support.
 
-`edgeSpan(socket, inward = false)` takes an edge socket from `worldSockets` and returns two XYZ tuples in metres. Both corners use exact arithmetic until conversion. The default order faces out of the piece. Use `true` at the receiving edge. The endpoints can feed any geometry consumer that takes an ordered cross section. Keep the original pose for subsequent placement and serialization.
+`edgeSpan(socket, inward = false)` takes an edge socket from `worldSockets` and returns two XYZ tuples in meters. Both corners use exact arithmetic until conversion. The default order faces out of the piece. Use `true` at the receiving edge. The endpoints can feed any geometry consumer that takes an ordered cross section. Keep the original pose for subsequent placement and serialization.
 
 ## Individual footprints
 
-`buildFootprint(id, pose, width, depth, storeys)` generates one rectangular building. Supply positive integer counts of modules and storeys. Validate its ordered `pieces` against the destination index before committing.
+`buildFootprint(id, pose, width, depth, stories)` generates one rectangular building. Supply positive integer counts of modules and stories. Validate its ordered `pieces` against the destination index before committing.
 
 ## Instancing (`instancing`)
 
@@ -287,9 +287,9 @@ const batches = siteInstanceBatches(site);
 | `plantBuilding` | `(site, buildingId, pieceId, kind, origin, yawRad, sampleTerrainHeight?, skirtOptions?) => { ok: true; building: BuildingRoot } \| { ok: false; reason: string }` | Plant Foundation #1 in a continuous `SE(3)` root frame with deep-skirt terrain and cross-building 2D SAT checks |
 | `placeInSite` | `(site, buildingId, piece, sampleTerrainHeight?, skirtOptions?) => { ok: boolean; reason: string }` | Place a snapped piece into an existing building, enforcing exact C12 support, cross-building SAT, and foundation skirt bounds |
 | `removeFromSite` | `(site, buildingId, pieceId) => ...` | Remove a piece, cascade unsupported dependents, and prune empty buildings |
-| `snapRay` | `(site, rayOrigin, rayDir, kind, options?) => SnapRayResult` | Project a 3D cursor/camera ray against all site sockets (3D edge segments + horizontal bays), auto-orient walls toward camera, apply `lockedSocketKey` hysteresis, and fall back to free-ground foundation planting |
-| `checkFoundationSkirtTerrain` | `(polyXZ, deckY, sampleTerrainHeight, options?) => { ok: boolean; reason: string; minReveal: number; maxReveal: number }` | Validate deck clearance (`minDeckClearance`, default `0.08 m`) and maximum exposed skirt depth (`maxSkirtReveal`, default `2.65 m`) without heightfield carving |
-| `solveFoundationDeckY` | `(polyXZ, aimGroundY, sampleTerrainHeight?, options?) => number` | Solve clean root foundation deck elevation over sloped terrain |
+| `snapRay` | `(site, rayOrigin, rayDir, kind, options?) => SnapRayResult` | Project a 3D cursor/camera ray against all site sockets (3D edge segments + horizontal bays), auto-orient walls toward camera, apply `lockedSocketKey` hysteresis (`hysteresisMeters`), and fall back to free-ground foundation planting with ray-pitch lift (`freePlantReach`, default `4.5 m`) |
+| `checkFoundationSkirtTerrain` | `(polyXZ, deckY, sampleTerrainHeight, options?) => { ok: boolean; reason: string; minReveal: number; maxReveal: number }` | Enforce exact `3 m` foundation burial window `yMin <= deckY <= yMin + skirtDepth` (`skirtDepth` default `3.0 m`, zero artificial offsets): top deck is at least partially exposed (`deckY >= yMin`, `0.000 m` flush on flat ground) and every corner of the bottom sits at or below terrain (`deckY - skirtDepth <= yMin`) |
+| `solveFoundationDeckY` | `(polyXZ, aimDeckY, sampleTerrainHeight?, options?) => number` | Clamp desired `aimDeckY` into the exact `[yMin, yMin + skirtDepth]` foundation burial window over static terrain |
 | `pieceWorldPose` | `(root, pose) => WorldPoseFloat` | Compose exact local `PiecePose` with building `(origin, yawRad)` into world `{ position, yaw, quaternion }` |
 | `slabWorldPolygonXZ` | `(root, kind, pose) => [number, number][]` | World XZ polygon corners for square or triangle slabs |
 | `checkCrossBuildingOverlap` | `(site, targetBuildingId, root, kind, pose) => { ok: boolean; reason: string }` | 2D SAT + vertical band overlap check across independent building frames |
