@@ -1,4 +1,4 @@
-import { segmentsIntersect2, triangleNormal3, triangulatePolygon2, type Vec2, type Vec3 } from "./math.js";
+import { pointToPolygonSignedDist2, segmentsIntersect2, triangleNormal3, triangulatePolygon2, type Vec2, type Vec3 } from "./math.js";
 import type { Heightfield } from "./index.js";
 
 export interface TerrainConstraints {
@@ -180,6 +180,14 @@ export interface RoadLike {
     closestPoint(x: number, z: number): RoadSectionLike;
 }
 
+export interface RiverChannelLike {
+    distanceToEdge(x: number, z: number): number;
+    closestPoint(x: number, z: number): {
+        readonly pos: readonly [number, number, number];
+        readonly halfWidth: number;
+    };
+}
+
 export interface RoadGradeOptions {
     /** Minimum transition width in meters outside the flat roadbed apron (default `6`). */
     shoulderWidth?: number;
@@ -189,6 +197,10 @@ export interface RoadGradeOptions {
     maxEmbankmentSlope?: number;
     /** Extend flat roadbed by one grid-cell diagonal (`spacing * sqrt(2)`) so straddling cell triangles never tilt up into the pavement (default `true`). */
     padCellDiagonal?: boolean;
+    /** Rivers that flow underneath this road as bridges/culverts: road grading will not fill dirt into their wet channels. */
+    rivers?: readonly RiverChannelLike[];
+    /** Bank abutment transition width in meters outside each river's water edge (default `2.5`). */
+    bridgeAbutmentWidth?: number;
 }
 
 const quinticSmoothstep = (t: number): number => t * t * t * (t * (t * 6 - 15) + 10);
@@ -211,10 +223,13 @@ export function gradeTerrainAlongRoad(
     const clearance = options.clearance ?? 0.05;
     const maxSlope = options.maxEmbankmentSlope ?? 0.5;
     const cellPad = options.padCellDiagonal === false ? 0 : m.spacing * Math.SQRT2;
+    const rivers = options.rivers ?? [];
+    const abutmentWidth = options.bridgeAbutmentWidth ?? 2.5;
     if (
         !Number.isFinite(shoulder) || shoulder < 0 ||
         !Number.isFinite(clearance) ||
-        !Number.isFinite(maxSlope) || maxSlope < 0
+        !Number.isFinite(maxSlope) || maxSlope < 0 ||
+        !Number.isFinite(abutmentWidth) || abutmentWidth < 0
     ) {
         throw new RangeError("Invalid road grading options");
     }
@@ -224,6 +239,21 @@ export function gradeTerrainAlongRoad(
         const z = coordinate(m.originZ, m.spacing, row);
         for (let col = 0; col < m.columns; col++) {
             const x = coordinate(m.originX, m.spacing, col);
+
+            // Preserve open river channels underneath road bridge crossings (never dump fill into wet riverbeds).
+            let riverMask = 1;
+            if (rivers.length > 0) {
+                let minRiverEdgeDist = Infinity;
+                for (const rv of rivers) {
+                    const d = rv.distanceToEdge(x, z) - cellPad;
+                    if (d < minRiverEdgeDist) minRiverEdgeDist = d;
+                }
+                if (minRiverEdgeDist <= 0) continue;
+                if (abutmentWidth > 0 && minRiverEdgeDist < abutmentWidth) {
+                    riverMask = quinticSmoothstep(minRiverEdgeDist / abutmentWidth);
+                }
+            }
+
             const sec = road.closestPoint(x, z);
             const bank = sec.bank ?? 0;
             if (!Number.isFinite(bank) || Math.abs(bank) >= Math.PI / 2 - 1e-4)
@@ -242,17 +272,55 @@ export function gradeTerrainAlongRoad(
             const outer = edge + dynamicRun;
             if (dist >= outer) continue;
 
+            let targetY: number;
             if (dist <= edge || dynamicRun === 0) {
-                m.heights[idx] = roadY;
+                targetY = roadY;
             } else {
                 const t = (dist - edge) / dynamicRun;
                 const blend = quinticSmoothstep(t);
-                m.heights[idx] = roadY + (curY - roadY) * blend;
+                targetY = roadY + (curY - roadY) * blend;
             }
+            m.heights[idx] = curY + (targetY - curY) * riverMask;
             touched++;
         }
     }
     return touched;
+}
+
+/**
+ * Preferred elevation sampler for `@khr3/roads` `connectRoad(..., { sampleHeight })` when crossing rivers:
+ * returns natural terrain elevation on dry land and projects a grade-feasible bridge approach ramp
+ * (`approachGrade`, default `0.06` <= default `maxGrade = 0.08`) up to `waterY + bridgeClearance` across
+ * river channels so routed roads crest at full clearance over flowing water at any crossing angle.
+ */
+export function roadHeightOverWater(
+    m: Heightfield,
+    rivers: readonly RiverChannelLike[],
+    x: number,
+    z: number,
+    bridgeClearance = 2.5,
+    approachGrade = 0.06,
+): number {
+    if (!Number.isFinite(bridgeClearance) || bridgeClearance < 0 || !Number.isFinite(approachGrade) || approachGrade <= 0) {
+        throw new RangeError("Invalid bridgeClearance or approachGrade");
+    }
+    const minX = Math.fround(m.originX);
+    const minZ = Math.fround(m.originZ);
+    const maxX = coordinate(m.originX, m.spacing, m.columns - 1);
+    const maxZ = coordinate(m.originZ, m.spacing, m.rows - 1);
+    const cx = Math.max(minX, Math.min(maxX, x));
+    const cz = Math.max(minZ, Math.min(maxZ, z));
+    let y = terrainSurface(m, cx, cz).height;
+    for (const rv of rivers) {
+        const sec = rv.closestPoint(x, z);
+        const bridgeDeckY = sec.pos[1] + bridgeClearance;
+        const d = Math.max(0, rv.distanceToEdge(x, z));
+        const rampY = bridgeDeckY - d * approachGrade;
+        if (rampY > y) {
+            y = rampY;
+        }
+    }
+    return y;
 }
 
 export interface FootprintGradeOptions {
@@ -262,27 +330,6 @@ export interface FootprintGradeOptions {
     maxEmbankmentSlope?: number;
     /** Extra flat apron margin beyond the required `spacing * sqrt(2)` cell-diagonal guarantee (default `0`). */
     apronMargin?: number;
-}
-
-function pointToPolygonSignedDistXZ(px: number, pz: number, poly: readonly (readonly [number, number])[]): number {
-    let insidePoly = false;
-    let minDistSq = Infinity;
-    for (let i = 0, j = poly.length - 1; i < poly.length; j = i++) {
-        const ax = poly[j]![0], az = poly[j]![1];
-        const bx = poly[i]![0], bz = poly[i]![1];
-        if ((az > pz) !== (bz > pz) && px < ((bx - ax) * (pz - az)) / (bz - az) + ax) {
-            insidePoly = !insidePoly;
-        }
-        const ux = bx - ax, uz = bz - az;
-        const lenSq = ux * ux + uz * uz;
-        const t = lenSq > 1e-12 ? Math.max(0, Math.min(1, ((px - ax) * ux + (pz - az) * uz) / lenSq)) : 0;
-        const dx = px - (ax + ux * t);
-        const dz = pz - (az + uz * t);
-        const dSq = dx * dx + dz * dz;
-        if (dSq < minDistSq) minDistSq = dSq;
-    }
-    const d = Math.sqrt(minDistSq);
-    return insidePoly ? -d : d;
 }
 
 /**
@@ -321,7 +368,7 @@ export function gradeTerrainUnderFootprint(
             const x = coordinate(m.originX, m.spacing, col);
             const idx = row * m.columns + col;
             const curY = m.heights[idx]!;
-            const distOut = Math.max(0, pointToPolygonSignedDistXZ(x, z, footprint));
+            const distOut = Math.max(0, pointToPolygonSignedDist2(x, z, footprint));
             const dynamicRun = maxSlope > 0 ? shoulder + Math.abs(curY - padY) / maxSlope : shoulder;
             if (distOut >= flatRadius + dynamicRun) continue;
 

@@ -1,25 +1,39 @@
 /**
- * Batch placed pieces into per-kind instance matrices: one `THREE.InstancedMesh` (one draw call) per piece kind.
+ * Batch placed pieces (and derived conditional pieces) into per-kind instance matrices:
+ * one `THREE.InstancedMesh` (one draw call) per piece kind.
  * Matrices are column-major 4x4, the exact layout of `THREE.Matrix4.elements` / `InstancedMesh.instanceMatrix.array`.
  */
-import { type PieceKind, type PlacedPiece } from "./pieces.js";
+import {
+    type C12Scale,
+    type ConditionalPiece,
+    type PlacedPiece,
+    type RenderPieceKind,
+    isStructuralPieceKind,
+    resolveC12Scale,
+} from "./pieces.js";
 import { toFloat } from "./scalar.js";
 import { yawCos, yawSin } from "./rotation.js";
 
 export interface InstanceBatch {
-    kind: PieceKind;
+    kind: RenderPieceKind;
     count: number;
     /** `count * 16` floats, column-major. Pass to `new THREE.InstancedBufferAttribute(matrices, 16)`. */
     matrices: Float32Array;
 }
 
-/** Write an exact yaw-and-translate matrix for one piece at `out[offset..offset+16]` with zero temporary allocations. */
-export function writePieceMatrix(p: PlacedPiece, out: Float32Array, offset: number): void {
+/** Write a yaw-and-translate matrix for one piece at `out[offset..offset+16]` under uniform N x N `scale` (default `3 m`). */
+export function writePieceMatrix(
+    p: Pick<PlacedPiece | ConditionalPiece, "pose">,
+    out: Float32Array,
+    offset: number,
+    scale?: C12Scale,
+): void {
     if (!Number.isSafeInteger(offset) || offset < 0 || offset + 16 > out.length)
         throw new RangeError("writePieceMatrix needs space for 16 floats at an integer offset");
-    const x = toFloat(p.pose.pos.x);
-    const y = toFloat(p.pose.pos.y);
-    const z = toFloat(p.pose.pos.z);
+    const { scaleFactor } = resolveC12Scale(scale);
+    const x = toFloat(p.pose.pos.x) * scaleFactor;
+    const y = toFloat(p.pose.pos.y) * scaleFactor;
+    const z = toFloat(p.pose.pos.z) * scaleFactor;
     const c = toFloat(yawCos(p.pose.yaw));
     const s = toFloat(yawSin(p.pose.yaw));
     out[offset] = c;
@@ -40,9 +54,13 @@ export function writePieceMatrix(p: PlacedPiece, out: Float32Array, offset: numb
     out[offset + 15] = 1;
 }
 
-/** Group pieces by kind into instance batches (stable order: first appearance). */
-export function instanceBatches(pieces: readonly PlacedPiece[]): InstanceBatch[] {
-    const groups = new Map<PieceKind, PlacedPiece[]>();
+/** Group pieces (including optional derived conditional pieces) by kind into instance batches under `scale` (default `3 m`). */
+export function instanceBatches(
+    pieces: readonly (PlacedPiece | ConditionalPiece)[],
+    scale?: C12Scale,
+): InstanceBatch[] {
+    const resolved = resolveC12Scale(scale);
+    const groups = new Map<RenderPieceKind, Array<PlacedPiece | ConditionalPiece>>();
     for (const p of pieces) {
         let list = groups.get(p.kind);
         if (!list) {
@@ -54,14 +72,22 @@ export function instanceBatches(pieces: readonly PlacedPiece[]): InstanceBatch[]
     return [...groups].map(([kind, list]) => {
         const matrices = new Float32Array(list.length * 16);
         for (let i = 0; i < list.length; i++)
-            writePieceMatrix(list[i], matrices, i * 16);
+            writePieceMatrix(list[i]!, matrices, i * 16, resolved);
         return { kind, count: list.length, matrices };
     });
 }
 
+/** Group ONLY static structural shell pieces (and conditional roof fills/gables) into instance batches. */
+export function structuralInstanceBatches(
+    pieces: readonly (PlacedPiece | ConditionalPiece)[],
+    scale?: C12Scale,
+): InstanceBatch[] {
+    return instanceBatches(pieces.filter((p) => isStructuralPieceKind(p.kind)), scale);
+}
+
 /** Instance matrices for one kind across chunks, for streaming worlds (concatenate chunk batches). */
 export function mergeBatches(batches: readonly InstanceBatch[]): InstanceBatch[] {
-    const byKind = new Map<PieceKind, InstanceBatch[]>();
+    const byKind = new Map<RenderPieceKind, InstanceBatch[]>();
     for (const b of batches) {
         let list = byKind.get(b.kind);
         if (!list) {

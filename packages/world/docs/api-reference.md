@@ -116,3 +116,28 @@ gradeTerrainUnderFootprint(terrain, pad, 4.0, {
 });
 console.log(canPlaceOnTerrain(terrain, pad, { maxSlope: 1e-6, maxElevationDifference: 1e-5 })); // true
 ```
+
+## Hydrological rivers and channel carving
+
+`traceRiver`, `riverFromPoints`, `carveRiverBed`, and `carveRiver` route downhill water ribbons and carve parabolic channel beds into `tile.heights` in place:
+
+- **Monotonic downhill flow:** `waterY(s)` is recessed below natural bank terrain (`freeboard`, default `0.35 m`) and guaranteed non-increasing downstream (`d(waterY)/ds <= 0`).
+- **Zero dry triangle poke-through:** `carveRiverBed` pads the submerged shoreline across one grid-cell diagonal (`spacing * Math.SQRT2`) and feathers dry riverbanks with $C^2$ quintic smoothstep + angle-of-repose run (`maxBankSlope`) without raising artificial floodplain levees.
+- **Water mesh & queries:** Each `River` exposes `{ positions, indices, uvs, flow }` (`+Y` counter-clockwise water ribbon), `waterAt(x, z)` (`{ waterY, bedY, depth, flow, s, lateral }`), `submersionAt(x, y, z)`, and corridor methods (`at`, `closestPoint`, `contains`, `distanceToEdge`, `intersects`).
+- **Road-over-river bridges & underpasses:** Pass `roadHeightOverWater(tile, [river], x, z, bridgeClearance)` as `sampleHeight` to `@khr3/roads` `connectRoad` so road splines arch over rivers, and pass `{ rivers: [river] }` to `gradeTerrainAlongRoad` so road embankment fill never dams the wet river channel. Conversely, if roads are routed first, pass `{ overpasses: [road], underpassClearance }` to `traceRiver` / `riverFromPoints` / `carveRiver` so `waterY` and the carved riverbed pass cleanly underneath the road deck.
+
+```ts
+import { carveRiver, makeTerrain } from "@khr3/world";
+
+const valley = makeTerrain(12, { originX: -120, originZ: -120, columns: 121, rows: 121, spacing: 2, amplitude: 18, wavelength: 96 });
+const river = carveRiver(valley, { seed: 12, initialHalfWidth: 2.5, wideningRate: 0.015, initialDepth: 1.4 });
+console.log(river.waterAt(river.samples[5].pos[0], river.samples[5].pos[2])?.depth);
+```
+
+## Engine-agnostic corridor zoning, zero-floating spawns, and respawn queries
+
+`populateWorld(terrain, schema)` and `groundTerrainPose(terrain, x, z, yawRad, spec, scale?)` accept an engine-provided `sampleBiome(x, z)` callback and named `corridors` (`@khr3/roads` `RoadNetwork` / `Road`, `@khr3/world` `River`, or custom segments):
+
+1. **Corridor parcel zoning (`zones` → `lots`):** Subdivides parcels along any named corridor (`"road"`, `"river"`, etc.), snaps `buildPad` dimensions to `moduleSnap` (e.g. `3` for `@khr3/c12`), solves `buildPad.origin = [x, deckY, z]` and road-facing `yawRad` ready for `C12Site.plantBuilding`, and blocks Stage 2 spawns inside `lotPolygon`.
+2. **Zero-floating grounded spawns (`archetypes` → `slots`):** Supports `mode: "wilderness"` (hectare density) and `mode: "corridor"` (`100 m` corridor density, including negative `edgeBand` offsets for shallow-water riverside spawns). `GroundingSpec` (`baseRadius`, `skirtDepth`, `alignToNormal`, scalar-uniform `scaleRange`) enforces `yPlace >= minY` and `yPlace - skirtDepth * scale <= minY` across perimeter and interior grid vertices so `KHR_physics_rigid_bodies` rocks, ore nodes, and trees never float on slopes.
+3. **Pre-grounded reserve pool & dynamic respawn (`canRespawnSlot`, `selectRespawns`):** Pre-validates reserve slots (`reserveMultiplier`, default `2.5`) and checks live `activeSlotIds` plus `DynamicExclusions` (`polygons` from `C12Site` player bases and `circles` for build-privilege / player anti-pop-in radii) so mined nodes rotate cleanly to clear reserve slots when a base is built over an old node.

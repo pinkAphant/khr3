@@ -9,10 +9,10 @@ import {
     type PieceKind,
     type PiecePose,
     type PlacedPiece,
-    HALF_STOREY,
+    HALF_STORY,
     PIECE_KINDS,
     SIDE,
-    STOREY,
+    STORY,
     TRI_CORNER_YAWS,
     TRI_EDGE_YAWS,
     edgePieceHeight,
@@ -21,8 +21,8 @@ import {
 
 const HALF_SIDE = half(SIDE);
 const NEG_HALF_SIDE = neg(HALF_SIDE);
-const SLAB_CLEARANCE: Exact = steps(2); // 0.50 m minimum vertical clearance between overlapping slabs
-const MAX_SPAN = steps(17); // 4.25 m bounds the square diagonal.
+const SLAB_CLEARANCE: Exact = steps(2); // 1/6 module minimum vertical clearance between overlapping slabs
+const MAX_SPAN = steps(17); // 17/12 module bounds the square diagonal (sqrt(2) ≈ 1.4142 < 1.4167).
 
 const SQ_CORNERS: ExactVec3[] = [
     vec(NEG_HALF_SIDE, ZERO, NEG_HALF_SIDE), vec(HALF_SIDE, ZERO, NEG_HALF_SIDE),
@@ -30,18 +30,21 @@ const SQ_CORNERS: ExactVec3[] = [
 ];
 const TRI_CORNERS: ExactVec3[] = TRI_CORNER_YAWS.map((y) => mApply(rotY(y), vec(ZERO, ZERO, ROOT3)));
 
-const exactScalarKey = (s: Exact): string => `${s.a}/${s.b}/${s.k}`;
-const exactVecKey = (v: ExactVec3): string => `${exactScalarKey(v.x)}|${exactScalarKey(v.y)}|${exactScalarKey(v.z)}`;
+export const exactScalarKey = (s: Exact): string => `${s.a}/${s.b}/${s.k}`;
+export const exactVecKey = (v: ExactVec3): string => `${exactScalarKey(v.x)}|${exactScalarKey(v.y)}|${exactScalarKey(v.z)}`;
 
 const isTriangleSlab = (k: PieceKind): boolean =>
-    k === "FoundationTriangle" || k === "FloorTriangle" || k === "FloorTriangleFrame" || k === "RoofTriangle";
+    k === "FoundationTriangle" || k === "FloorTriangle" || k === "FloorTriangleFrame" ||
+    k === "RoofTriangle" || k === "RoofTriangleSlope";
 const isGroundPad = (k: PieceKind): boolean =>
     k === "FoundationSquare" || k === "FoundationTriangle" || k === "Street";
 const isUpperSlab = (k: PieceKind): boolean =>
     k === "Floor" || k === "FloorTriangle" || k === "FloorFrame" || k === "FloorTriangleFrame" ||
-    k === "Roof" || k === "RoofTriangle" || k === "RoofSlope";
+    k === "Roof" || k === "RoofTriangle" || k === "RoofSlope" || k === "RoofTriangleSlope";
 const isSlab = (k: PieceKind): boolean => isGroundPad(k) || isUpperSlab(k);
-const isRoofSlab = (k: PieceKind): boolean => k === "Roof" || k === "RoofTriangle" || k === "RoofSlope";
+const isRoofSlab = (k: PieceKind): boolean =>
+    k === "Roof" || k === "RoofTriangle" || k === "RoofSlope" || k === "RoofTriangleSlope";
+const isSlopedRoof = (k: PieceKind): boolean => k === "RoofSlope" || k === "RoofTriangleSlope";
 const isFloorBaseSlab = (k: PieceKind): boolean =>
     k === "FoundationSquare" || k === "FoundationTriangle" ||
     k === "Floor" || k === "FloorTriangle" || k === "FloorFrame" || k === "FloorTriangleFrame";
@@ -67,16 +70,29 @@ function canonicalEdgeXZKey(mid: ExactVec3, yaw: Yaw): string {
 }
 
 function slabPeerGroup(k: PieceKind): string {
-    if (k === "Floor" || k === "FloorFrame") return "SqFloor";
-    if (k === "FloorTriangle" || k === "FloorTriangleFrame") return "TriFloor";
-    if (k === "Roof" || k === "RoofSlope") return "SqRoof";
+    if (k === "Floor" || k === "FloorFrame" || k === "FloorTriangle" || k === "FloorTriangleFrame") return "Floor";
+    if (k === "Roof" || k === "RoofTriangle" || k === "RoofSlope" || k === "RoofTriangleSlope") return "Roof";
     return k;
+}
+
+/** Edges at base elevation `pose.pos.y` where a slab can transfer horizontal peer-slab support. */
+function peerSupportEdgeKeys(kind: PieceKind, pose: PiecePose): string[] {
+    const tmpl: PieceKind = isTriangleSlab(kind) ? "FoundationTriangle" : "FoundationSquare";
+    const edges = worldSockets(tmpl, pose).filter((s) => s.kind === "edge");
+    if (kind === "RoofSlope") {
+        // Exclude the high ridge edge (+Z at y + STORY); only eave (-Z) and slanted side edges meet at base y.
+        const ridgeYaw = wrapYaw(pose.yaw);
+        return edges
+            .filter((e) => wrapYaw(e.yaw) !== ridgeYaw)
+            .map((e) => canonicalEdgeKey(e.mid, e.yaw));
+    }
+    return edges.map((e) => canonicalEdgeKey(e.mid, e.yaw));
 }
 
 /** Exact contact points delimit the component to revisit. Placement rules decide support. */
 function contacts({ kind, pose }: PlacedPiece) {
-    const up = vec(ZERO, STOREY, ZERO);
-    const halfUp = vec(ZERO, HALF_STOREY, ZERO);
+    const up = vec(ZERO, STORY, ZERO);
+    const halfUp = vec(ZERO, HALF_STORY, ZERO);
     if (isStructuralEdgePiece(kind) || isEdgeInsertPiece(kind)) {
         const keys = [canonicalEdgeKey(pose.pos, pose.yaw)];
         if (isLoadBearingEdgePiece(kind)) {
@@ -97,6 +113,11 @@ function contacts({ kind, pose }: PlacedPiece) {
             keys.push(exactVecKey(s.mid));
             keys.push(exactVecKey(vAdd(pose.pos, halfUp)));
             if (kind === "Stairs") keys.push(exactVecKey(vAdd(s.mid, up)));
+        }
+    }
+    if (kind === "RoofSlope") {
+        for (const s of worldSockets("RoofSlope", pose)) {
+            if (s.kind === "edge") keys.push(canonicalEdgeKey(s.mid, s.yaw));
         }
     }
     return keys;
@@ -199,6 +220,7 @@ export interface PlacementIndex {
     readonly sqCellBases: Map<string, PlacedPiece>;
     readonly stairByPos: Map<string, PlacedPiece>;
     readonly solidFloorOrRoofKeys: Set<string>;
+    readonly roofSlopeByPos: Map<string, PlacedPiece>;
 }
 
 /** Indexes a single placed piece into `index` in O(1) exact cyclotomic key operations. */
@@ -245,8 +267,17 @@ export function addPieceToPlacementIndex(index: PlacementIndex, p: PlacedPiece):
         index.hatchByPos.set(exactVecKey(pPose.pos), p.kind);
     }
 
-    if (p.kind === "Floor" || p.kind === "Roof" || p.kind === "RoofSlope") {
+    if (p.kind === "Floor" || p.kind === "Roof") {
         index.solidFloorOrRoofKeys.add(exactVecKey(pPose.pos));
+    }
+    if (p.kind === "RoofSlope") {
+        index.roofSlopeByPos.set(exactVecKey(pPose.pos), normalized);
+        // High ridge edge at y + STORY supports continuing multi-tier pitched roofs or ridge walls.
+        for (const s of worldSockets("RoofSlope", pPose)) {
+            if (s.kind === "edge") {
+                index.wallTopEdgeKeys.add(canonicalEdgeKey(s.mid, s.yaw));
+            }
+        }
     }
     if (p.kind === "FloorFrame") {
         index.sqFrameByPos.set(exactVecKey(pPose.pos), normalized);
@@ -260,12 +291,8 @@ export function addPieceToPlacementIndex(index: PlacementIndex, p: PlacedPiece):
         }
     }
     if (isUpperSlab(p.kind)) {
-        const tmpl: PieceKind = isTriangleSlab(p.kind) ? "FoundationTriangle" : "FoundationSquare";
-        const edges = new Set<string>();
-        for (const s of worldSockets(tmpl, pPose)) {
-            if (s.kind === "edge")
-                edges.add(canonicalEdgeKey(s.mid, s.yaw));
-        }
+        const peerKeys = peerSupportEdgeKeys(p.kind, pPose);
+        const edges = new Set<string>(peerKeys);
         let list = index.slabEdgesByKind.get(p.kind);
         if (!list) {
             list = [];
@@ -287,7 +314,7 @@ export function addPieceToPlacementIndex(index: PlacementIndex, p: PlacedPiece):
                 index.sqCellBases.set(exactVecKey(s.mid), normalized);
             }
         }
-        const halfTopPos = vAdd(pPose.pos, vec(ZERO, HALF_STOREY, ZERO));
+        const halfTopPos = vAdd(pPose.pos, vec(ZERO, HALF_STORY, ZERO));
         (tri ? index.triHalfTopBases : index.sqHalfTopBases).set(exactVecKey(halfTopPos), normalized);
     }
 }
@@ -322,6 +349,7 @@ export function createPlacementIndex(existing: readonly PlacedPiece[] = []): Pla
         sqCellBases: new Map<string, PlacedPiece>(),
         stairByPos: new Map<string, PlacedPiece>(),
         solidFloorOrRoofKeys: new Set<string>(),
+        roofSlopeByPos: new Map<string, PlacedPiece>(),
     };
     for (const p of existing) {
         addPieceToPlacementIndex(index, p);
@@ -343,7 +371,7 @@ export function canPlaceWithIndex(index: PlacementIndex, kind: PieceKind, rawPos
     if (slab) {
         for (const cell of nearbyCells(index.cells, pose.pos)) for (const s of cell) {
             if (!isSlab(s.kind)) continue;
-            const band = groundPad && isGroundPad(s.kind) ? STOREY : SLAB_CLEARANCE;
+            const band = groundPad && isGroundPad(s.kind) ? STORY : SLAB_CLEARANCE;
             if (cmp(abs(sub(s.pose.pos.y, pose.pos.y)), band) < 0 && slabsOverlap2D(s.kind, s.pose, kind, pose)) {
                 return { ok: false, reason: `a ${s.kind} already stands there` };
             }
@@ -419,7 +447,7 @@ export function canPlaceWithIndex(index: PlacementIndex, kind: PieceKind, rawPos
             : { ok: false, reason: "LadderHatchTriangle yaw must align in 120° steps with FloorTriangleFrame" };
     }
 
-    const oneStoreyUp = vec(ZERO, STOREY, ZERO);
+    const oneStoryUp = vec(ZERO, STORY, ZERO);
     if (isStructuralEdgePiece(kind)) {
         const hereEdgeKey = canonicalEdgeKey(pose.pos, pose.yaw);
         const heldByBase = index.baseEdgeKeys.has(hereEdgeKey);
@@ -429,76 +457,90 @@ export function canPlaceWithIndex(index: PlacementIndex, kind: PieceKind, rawPos
             : { ok: false, reason: `a ${kind} needs a foundation, floor, or wall below` };
     }
 
-    // Checks whether any load-bearing wall top reaches the slab's elevation along one of its perimeter edges.
-    const hasSupportingWallTop = (slabTri: boolean, slabPose: PiecePose): boolean => {
-        const tmpl: PieceKind = slabTri ? "FoundationTriangle" : "FoundationSquare";
-        return worldSockets(tmpl, slabPose).some(
-            (e) => e.kind === "edge" && index.wallTopEdgeKeys.has(canonicalEdgeKey(e.mid, e.yaw)),
-        );
+    // Checks whether any load-bearing wall top (or lower RoofSlope ridge) reaches the slab's elevation along one of its base edges.
+    const hasSupportingWallTop = (slabKind: PieceKind, slabPose: PiecePose): boolean => {
+        return peerSupportEdgeKeys(slabKind, slabPose).some((k) => index.wallTopEdgeKeys.has(k));
     };
 
     const hasAdjSlab = (slabKind: PieceKind, slabPose: PiecePose): boolean => {
-        const template = isTriangleSlab(slabKind) ? "FoundationTriangle" : "FoundationSquare";
         const group = slabPeerGroup(slabKind);
-        return worldSockets(template, slabPose).some(e => e.kind === "edge" &&
-            index.slabEdgeKeys.has(group + canonicalEdgeKey(e.mid, e.yaw)));
+        return peerSupportEdgeKeys(slabKind, slabPose).some((k) => index.slabEdgeKeys.has(group + k));
     };
 
-    if (kind === "FloorTriangle" || kind === "FloorTriangleFrame" || kind === "RoofTriangle") {
+    if (kind === "FloorTriangle" || kind === "FloorTriangleFrame" || kind === "RoofTriangle" || kind === "RoofTriangleSlope") {
         const below = index.triTopBases.get(poseKey) ?? (!isRoofSlab(kind) ? index.triHalfTopBases.get(poseKey) : undefined);
-        if (!below)
-            return { ok: false, reason: `a ${kind} needs a triangle foundation or triangle floor below it` };
-        if (wrapYaw(pose.yaw - below.pose.yaw) % 4 !== 0)
-            return { ok: false, reason: `${kind} yaw must align in 120° steps with triangle support below` };
-        return hasSupportingWallTop(true, pose) || hasAdjSlab(kind, pose)
-            ? { ok: true, reason: "" }
-            : { ok: false, reason: `a ${kind} needs a wall under one of its edges` };
+        if (below) {
+            if (wrapYaw(pose.yaw - below.pose.yaw) % 4 !== 0)
+                return { ok: false, reason: `${kind} yaw must align in 120° steps with triangle support below` };
+            return hasSupportingWallTop(kind, pose) || hasAdjSlab(kind, pose)
+                ? { ok: true, reason: "" }
+                : { ok: false, reason: `a ${kind} needs a wall or adjacent slab under one of its edges` };
+        }
+        // Multi-tier RoofTriangleSlope / RoofTriangle can span off an upper wall top or ridge edge directly.
+        if (isRoofSlab(kind) && (hasSupportingWallTop(kind, pose) || hasAdjSlab(kind, pose))) {
+            return { ok: true, reason: "" };
+        }
+        return { ok: false, reason: `a ${kind} needs a triangle foundation, floor, or wall/ridge support` };
     }
 
     if (kind === "Floor" || kind === "FloorFrame" || kind === "Roof" || kind === "RoofSlope") {
         const stairAtCell = index.stairByPos.has(poseKey);
-        const stairOneBelow = index.stairByPos.get(exactVecKey(vSub(pose.pos, oneStoreyUp)));
+        const stairOneBelow = index.stairByPos.get(exactVecKey(vSub(pose.pos, oneStoryUp)));
         if ((kind === "Floor" || kind === "FloorFrame") && (stairAtCell || stairOneBelow))
             return { ok: false, reason: `a ${kind} cannot cap or occupy a stairwell cell` };
         if (kind === "Roof" && stairOneBelow)
             return { ok: false, reason: "a flat Roof cannot directly cap an open stairwell one story below" };
+        // Commutative Stairs + RoofSlope law: a full-story RoofSlope directly above Stairs gives full
+        // story headroom along the entire flight iff its rise yaw matches the stairs' rise yaw.
+        if (kind === "RoofSlope" && stairOneBelow && wrapYaw(pose.yaw) !== wrapYaw(stairOneBelow.pose.yaw))
+            return { ok: false, reason: "a RoofSlope directly above Stairs must align with the stairs' rise direction" };
+
         const below = index.sqTopBases.get(poseKey) ?? (!isRoofSlab(kind) ? index.sqHalfTopBases.get(poseKey) : undefined);
         if (below) {
             if (wrapYaw(pose.yaw - below.pose.yaw) % 3 !== 0)
                 return { ok: false, reason: `${kind} yaw must align in 90° steps with support below` };
-            return hasSupportingWallTop(false, pose) || hasAdjSlab(kind, pose)
+            return hasSupportingWallTop(kind, pose) || hasAdjSlab(kind, pose)
                 ? { ok: true, reason: "" }
-                : { ok: false, reason: `a ${kind} needs a wall under one of its edges` };
+                : { ok: false, reason: `a ${kind} needs a wall or adjacent slab under one of its edges` };
         }
         if (kind === "Roof" || kind === "RoofSlope") {
-            const twoStoreysDownPos = vSub(vSub(pose.pos, oneStoreyUp), oneStoreyUp);
-            const candidateStair = !stairAtCell ? index.stairByPos.get(exactVecKey(twoStoreysDownPos)) : undefined;
-            const stairBelow = candidateStair && !index.stairByPos.has(exactVecKey(vAdd(candidateStair.pose.pos, oneStoreyUp)))
+            const twoStoriesDownPos = vSub(vSub(pose.pos, oneStoryUp), oneStoryUp);
+            const candidateStair = !stairAtCell ? index.stairByPos.get(exactVecKey(twoStoriesDownPos)) : undefined;
+            const stairBelow = candidateStair && !index.stairByPos.has(exactVecKey(vAdd(candidateStair.pose.pos, oneStoryUp)))
                 ? candidateStair
                 : undefined;
             if (stairBelow) {
                 if (wrapYaw(pose.yaw - stairBelow.pose.yaw) % 3 !== 0)
                     return { ok: false, reason: `${kind} yaw must align in 90° steps with stairwell below` };
-                return hasSupportingWallTop(false, pose) || hasAdjSlab(kind, pose)
+                return hasSupportingWallTop(kind, pose) || hasAdjSlab(kind, pose)
                     ? { ok: true, reason: "" }
                     : { ok: false, reason: `a ${kind} above a stairwell needs a supporting wall at the story below` };
             }
+            // Multi-tier pitched roofs (e.g. w = 4, 6) stack directly off a lower RoofSlope ridge or upper wall top.
+            if (isSlopedRoof(kind) && (hasSupportingWallTop(kind, pose) || hasAdjSlab(kind, pose))) {
+                return { ok: true, reason: "" };
+            }
         }
-        return { ok: false, reason: `a ${kind} needs a square foundation, floor, or stairwell below it` };
+        return { ok: false, reason: `a ${kind} needs a square foundation, floor, ridge, or stairwell below it` };
     }
 
     // Stairs
-    const topPos = vAdd(pose.pos, oneStoreyUp);
-    if (index.solidFloorOrRoofKeys.has(exactVecKey(topPos)))
+    const topPos = vAdd(pose.pos, oneStoryUp);
+    const topKey = exactVecKey(topPos);
+    if (index.solidFloorOrRoofKeys.has(topKey))
         return { ok: false, reason: "stairs cannot rise into a solid floor or roof above" };
+    const roofSlopeAbove = index.roofSlopeByPos.get(topKey);
+    if (roofSlopeAbove && wrapYaw(roofSlopeAbove.pose.yaw) !== wrapYaw(pose.yaw))
+        return { ok: false, reason: "stairs directly under a RoofSlope must align with the slope's rise direction" };
+
     const baseCell = index.sqCellBases.get(poseKey);
     if (baseCell)
         return wrapYaw(pose.yaw - baseCell.pose.yaw) % 3 === 0 ? { ok: true, reason: "" } : { ok: false, reason: "stairs yaw must align in 90° steps with base below" };
-    const stairUnder = index.stairByPos.get(exactVecKey(vSub(pose.pos, oneStoreyUp)));
+    const stairUnder = index.stairByPos.get(exactVecKey(vSub(pose.pos, oneStoryUp)));
     if (stairUnder) {
         if (wrapYaw(pose.yaw - stairUnder.pose.yaw) % 3 !== 0)
             return { ok: false, reason: "stairs yaw must align in 90° steps with stairs below" };
-        return hasSupportingWallTop(false, pose) || hasAdjSlab("Floor", pose)
+        return hasSupportingWallTop("Floor", pose) || hasAdjSlab("Floor", pose)
             ? { ok: true, reason: "" }
             : { ok: false, reason: "upper stairs need a wall or adjacent floor" };
     }

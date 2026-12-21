@@ -1,6 +1,6 @@
 # @khr3/world
 
-Generate a terrain tile from a seed, edit its elevations and check whether a building fits the slope. The same grid supplies render geometry and Rapier collision data.
+Generate a terrain tile from a seed, carve downhill rivers and roadbeds, subdivide corridor lots, and populate zero-floating wilderness or corridor spawn slots with runtime respawn queries. The same grid supplies render geometry and Rapier collision data with zero runtime dependencies.
 
 ```sh
 npm install @khr3/world

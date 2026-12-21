@@ -1,9 +1,21 @@
 import { terrainSurface, validDimensions } from "./surface.js";
 import { createPerlin2d, fbm } from "./math.js";
 export {
-    terrainSurface, terrainNormal, terrainMesh, canPlaceOnTerrain, gradeTerrainAlongRoad, gradeTerrainUnderFootprint,
-    type TerrainConstraints, type RoadLike, type RoadSectionLike, type RoadGradeOptions, type FootprintGradeOptions,
+    terrainSurface, terrainNormal, terrainMesh, canPlaceOnTerrain, gradeTerrainAlongRoad, gradeTerrainUnderFootprint, roadHeightOverWater,
+    type TerrainConstraints, type RoadLike, type RoadSectionLike, type RiverChannelLike, type RoadGradeOptions, type FootprintGradeOptions,
 } from "./surface.js";
+export {
+    riverFromPoints, traceRiver, carveRiverBed, carveRiver,
+    type River, type RiverMesh, type RiverSection, type RiverWaterSample,
+    type RiverProfileOptions, type TraceRiverOptions, type RiverCarveOptions,
+} from "./river.js";
+export {
+    groundTerrainPose, populateWorld,
+    type BiomeSpawnRule, type CorridorInput, type CorridorJunctionLike, type CorridorSampleLike, type CorridorSegmentLike,
+    type DynamicExclusions, type GroundedPose, type GroundingSpec, type PlacementDomain,
+    type SelectRespawnsRequest, type SpawnArchetype, type SpawnSlot,
+    type WorldGenSchema, type WorldPopulation, type ZonedLot, type ZoneRule,
+} from "./populate.js";
 
 export interface Grid {
     columns: number;

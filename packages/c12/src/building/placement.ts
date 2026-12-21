@@ -21,7 +21,8 @@ const isTriTopKind = (k: PieceKind): boolean =>
     k === "FloorTriangle" ||
     k === "FloorTriangleFrame" ||
     k === "LadderHatchTriangle" ||
-    k === "RoofTriangle";
+    k === "RoofTriangle" ||
+    k === "RoofTriangleSlope";
 
 export function previewPlacement(index: PlacementIndex, kind: PieceKind, target: Socket, turn = 0) {
     if (!Number.isSafeInteger(turn)) throw new RangeError("Expected integer turns");

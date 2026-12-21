@@ -4,7 +4,7 @@ export type Vec3 = [number, number, number];
 const fade = (t: number) => t * t * t * (t * (t * 6 - 15) + 10);
 const lerp = (a: number, b: number, t: number) => a + (b - a) * t;
 
-function createMulberry32(seed: number): () => number {
+export function createMulberry32(seed: number): () => number {
     let a = seed >>> 0;
     return () => {
         a = (a + 0x6d2b79f5) >>> 0;
@@ -162,4 +162,77 @@ export function triangulatePolygon2(outIds: number[], flat: readonly number[], n
         }
     }
     return count;
+}
+
+/** Mix an integer seed and string tag into an independent 32-bit unsigned seed. */
+export function deriveSeed(seed: number, tag: string): number {
+    let h = (0x811c9dc5 ^ (seed >>> 0)) >>> 0;
+    for (let i = 0; i < tag.length; i++) {
+        h ^= tag.charCodeAt(i);
+        h = Math.imul(h, 0x01000193) >>> 0;
+    }
+    h ^= h >>> 16;
+    h = Math.imul(h, 0x85ebca6b) >>> 0;
+    h ^= h >>> 13;
+    return (Math.imul(h, 0xc2b2ae35) ^ (h >>> 16)) >>> 0;
+}
+
+/** Signed 2D distance from point (px, pz) to a simple XZ polygon: negative inside, positive outside. */
+export function pointToPolygonSignedDist2(
+    px: number,
+    pz: number,
+    poly: readonly (readonly [number, number])[],
+): number {
+    let inside = false;
+    let minDistSq = Infinity;
+    for (let i = 0, j = poly.length - 1; i < poly.length; j = i++) {
+        const ax = poly[j]![0], az = poly[j]![1];
+        const bx = poly[i]![0], bz = poly[i]![1];
+        if ((az > pz) !== (bz > pz) && px < ((bx - ax) * (pz - az)) / (bz - az) + ax) {
+            inside = !inside;
+        }
+        const ux = bx - ax, uz = bz - az;
+        const lenSq = ux * ux + uz * uz;
+        const t = lenSq > 1e-12 ? Math.max(0, Math.min(1, ((px - ax) * ux + (pz - az) * uz) / lenSq)) : 0;
+        const dx = px - (ax + ux * t);
+        const dz = pz - (az + uz * t);
+        const dSq = dx * dx + dz * dz;
+        if (dSq < minDistSq) minDistSq = dSq;
+    }
+    const d = Math.sqrt(minDistSq);
+    return inside ? -d : d;
+}
+
+function pointToSegmentDistSq2(px: number, pz: number, ax: number, az: number, bx: number, bz: number): number {
+    const ux = bx - ax, uz = bz - az;
+    const lenSq = ux * ux + uz * uz;
+    const t = lenSq > 1e-12 ? Math.max(0, Math.min(1, ((px - ax) * ux + (pz - az) * uz) / lenSq)) : 0;
+    const dx = px - (ax + ux * t);
+    const dz = pz - (az + uz * t);
+    return dx * dx + dz * dz;
+}
+
+/** Minimum horizontal clearance in meters between two simple XZ polygons (0 if touching or overlapping). */
+export function polygonsClearance2(
+    a: readonly (readonly [number, number])[],
+    b: readonly (readonly [number, number])[],
+): number {
+    if (pointToPolygonSignedDist2(a[0]![0], a[0]![1], b) <= 0) return 0;
+    if (pointToPolygonSignedDist2(b[0]![0], b[0]![1], a) <= 0) return 0;
+    let minSq = Infinity;
+    for (let i = 0; i < a.length; i++) {
+        const a0 = a[i]!, a1 = a[(i + 1) % a.length]!;
+        for (let j = 0; j < b.length; j++) {
+            const b0 = b[j]!, b1 = b[(j + 1) % b.length]!;
+            if (segmentsIntersect2([a0[0], a0[1]], [a1[0], a1[1]], [b0[0], b0[1]], [b1[0], b1[1]])) {
+                return 0;
+            }
+            minSq = Math.min(
+                minSq,
+                pointToSegmentDistSq2(a0[0], a0[1], b0[0], b0[1], b1[0], b1[1]),
+                pointToSegmentDistSq2(b0[0], b0[1], a0[0], a0[1], a1[0], a1[1]),
+            );
+        }
+    }
+    return Math.sqrt(minSq);
 }

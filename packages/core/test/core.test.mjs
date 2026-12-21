@@ -6,6 +6,7 @@ import { fileURLToPath } from "node:url";
 import * as THREE from "three";
 import { GLTFLoader } from "three/examples/jsm/loaders/GLTFLoader.js";
 import {
+  bakeKhrClearance,
   createHeadlessTexturePlugin,
   decomposeTaperedCapsule,
   ensureHeadlessFileReader,
@@ -493,4 +494,206 @@ test("core 7: parseGlbJson accepts non-zero byteOffset Buffer slices and extract
     const mx = (ax + bx + cx) / 3, my = (ay + by + cy) / 3, mz = (az + bz + cz) / 3;
     assert.ok(mx * nx + my * ny + mz * nz > 0, `Triangle ${i / 3} inverted under mirrored negative scale`);
   }
+});
+
+test("core 8: bakeKhrClearance extracts resting solid and swept clearance envelopes directly from a KHR_physics_rigid_bodies GLB", async () => {
+  // Base body: y in [0, 1.36] (center y = 0.68, height = 1.36)
+  // Hinged top lid: y in [1.36, 1.44] (resting closed height = 1.44 m), hinged at back-bottom (y = 1.36, z = -dz/2).
+  // With dz = sqrt(0.24^2 - 0.08^2) ≈ 0.226274 m, radial corner distance R = 0.24 m => max swept top Y = 1.36 + 0.24 = 1.60 m.
+  const scene = new THREE.Scene();
+  const base = new THREE.Group();
+  base.name = "CabinetBase";
+  base.position.set(0, 0.68, 0);
+  scene.add(base);
+
+  const lid = new THREE.Group();
+  lid.name = "HingedTop";
+  lid.position.set(0, 1.40, 0);
+  scene.add(lid);
+
+  const dz = Math.sqrt(0.24 * 0.24 - 0.08 * 0.08);
+  const glb = await exportKhrGlb(scene, [
+    {
+      nodeName: "CabinetBase",
+      collider: { shape: { type: "box", size: [0.60, 1.36, 0.50] } },
+    },
+    {
+      nodeName: "HingedTop",
+      motion: { mass: 2 },
+      collider: { shape: { type: "box", size: [0.60, 0.08, dz] } },
+      joint: {
+        connectedNodeName: "CabinetBase",
+        kind: "revolute",
+        axis: [-1, 0, 0],
+        frame: { translation: [0, -0.04, -dz * 0.5] },
+        limits: [0, 1.35],
+      },
+    },
+  ]);
+
+  const bundle = await loadKhrGlb(glb);
+  const baked = bakeKhrClearance(bundle);
+  assert.equal(baked.solid.length, 2);
+  assert.ok(baked.clearance.length >= 4);
+
+  const maxBoxTopY = (boxes) => {
+    let maxY = -Infinity;
+    for (const b of boxes) {
+      const q = b.rotation ? new THREE.Quaternion(...b.rotation) : new THREE.Quaternion();
+      const ax0 = new THREE.Vector3(1, 0, 0).applyQuaternion(q);
+      const ax1 = new THREE.Vector3(0, 1, 0).applyQuaternion(q);
+      const ax2 = new THREE.Vector3(0, 0, 1).applyQuaternion(q);
+      const ry = 0.5 * (b.size[0] * Math.abs(ax0.y) + b.size[1] * Math.abs(ax1.y) + b.size[2] * Math.abs(ax2.y));
+      maxY = Math.max(maxY, b.center[1] + ry);
+    }
+    return maxY;
+  };
+
+  const restingTop = maxBoxTopY(baked.solid);
+  const sweptTop = maxBoxTopY(baked.clearance);
+  assert.ok(Math.abs(restingTop - 1.44) < 1e-4, `Expected 1.44 m resting height, got ${restingTop}`);
+  assert.ok(sweptTop >= 1.599 && sweptTop <= 1.608, `Expected ~1.60 m swept height, got ${sweptTop}`);
+});
+
+test("core 9: bakeKhrClearance guards unbounded limits, avoids s^2 double-scaling, and guarantees zero-gap revolute & prismatic sweeps", async () => {
+  const pointInClearanceBox = (pt, box) => {
+    const q = box.rotation ? new THREE.Quaternion(...box.rotation) : new THREE.Quaternion();
+    const rel = pt.clone().sub(new THREE.Vector3(...box.center)).applyQuaternion(q.clone().invert());
+    return (
+      Math.abs(rel.x) <= box.size[0] * 0.5 + 1e-5 &&
+      Math.abs(rel.y) <= box.size[1] * 0.5 + 1e-5 &&
+      Math.abs(rel.z) <= box.size[2] * 0.5 + 1e-5
+    );
+  };
+
+  // 1. Uniformly scaled node (scale = 2) must scale size once (2x), never double-scale (4x)
+  const scaledScene = new THREE.Scene();
+  const scaledNode = new THREE.Group();
+  scaledNode.name = "ScaledBlock";
+  scaledNode.scale.set(2, 2, 2);
+  scaledScene.add(scaledNode);
+  const scaledGlb = await exportKhrGlb(scaledScene, [
+    { nodeName: "ScaledBlock", collider: { shape: { type: "box", size: [0.5, 0.5, 0.5] } } },
+  ]);
+  const scaledBundle = await loadKhrGlb(scaledGlb);
+  const scaledBaked = bakeKhrClearance(scaledBundle);
+  assert.equal(scaledBaked.solid.length, 1);
+  assert.ok(Math.abs(scaledBaked.solid[0].size[0] - 1.0) < 1e-4, `Expected 1.0 m (2x), got ${scaledBaked.solid[0].size[0]}`);
+
+  // 2. Thin 0.04 m x 1.0 m hinged door leaf: every point on the swept arc [0, pi/2] lies inside baked clearance (zero gaps!)
+  const doorScene = new THREE.Scene();
+  const frame = new THREE.Group();
+  frame.name = "DoorFrame";
+  doorScene.add(frame);
+  const leaf = new THREE.Group();
+  leaf.name = "ThinDoorLeaf";
+  leaf.position.set(0.5, 1.0, 0);
+  doorScene.add(leaf);
+  const doorGlb = await exportKhrGlb(doorScene, [
+    { nodeName: "DoorFrame", collider: { shape: { type: "box", size: [0.1, 2.0, 0.1] } } },
+    {
+      nodeName: "ThinDoorLeaf",
+      motion: { mass: 5 },
+      collider: { shape: { type: "box", size: [1.0, 2.0, 0.04] } },
+      joint: {
+        connectedNodeName: "DoorFrame",
+        kind: "revolute",
+        axis: [0, 1, 0],
+        frame: { translation: [-0.5, 0, 0] },
+        limits: [0, Math.PI / 2],
+      },
+    },
+  ]);
+  const doorBundle = await loadKhrGlb(doorGlb);
+  const doorBaked = bakeKhrClearance(doorBundle, { maxAngleStepRad: Math.PI / 12 });
+  for (let i = 0; i <= 40; i++) {
+    const q = (Math.PI / 2) * (i / 40);
+    // Outer edge tip at radius R = 1.0 m from hinge (0, 1, 0) rotated around +Y by q: (cos q, 1, -sin q)
+    const tip = new THREE.Vector3(Math.cos(q), 1.0, -Math.sin(q));
+    assert.ok(
+      doorBaked.clearance.some((b) => pointInClearanceBox(tip, b)),
+      `Swept gap detected at angle q = ${q.toFixed(3)} rad`,
+    );
+  }
+
+  // 3. Thin 0.04 m prismatic drawer front sliding 0.60 m has ZERO gaps even with coarse 0.5 m slide steps
+  const drawerScene = new THREE.Scene();
+  const body = new THREE.Group();
+  body.name = "Cabinet";
+  drawerScene.add(body);
+  const front = new THREE.Group();
+  front.name = "DrawerFront";
+  front.position.set(0, 0.5, 0);
+  drawerScene.add(front);
+  const drawerGlb = await exportKhrGlb(drawerScene, [
+    { nodeName: "Cabinet", collider: { shape: { type: "box", size: [0.6, 0.8, 0.5] } } },
+    {
+      nodeName: "DrawerFront",
+      motion: { mass: 2 },
+      collider: { shape: { type: "box", size: [0.56, 0.20, 0.04] } },
+      joint: {
+        connectedNodeName: "Cabinet",
+        kind: "prismatic",
+        axis: [0, 0, 1],
+        limits: [0, 0.60],
+      },
+    },
+  ]);
+  const drawerBundle = await loadKhrGlb(drawerGlb);
+  const drawerBaked = bakeKhrClearance(drawerBundle, { maxSlideStepMeters: 0.5 });
+  for (let i = 0; i <= 24; i++) {
+    const z = 0.60 * (i / 24);
+    const pt = new THREE.Vector3(0, 0.5, z);
+    assert.ok(
+      drawerBaked.clearance.some((b) => pointInClearanceBox(pt, b)),
+      `Prismatic gap detected at z = ${z.toFixed(3)} m`,
+    );
+  }
+
+  // 4. Unbounded / one-sided limit [0, Infinity] does not hang or throw
+  const infBundle = {
+    ...drawerBundle,
+    bodies: drawerBundle.bodies.map((b) =>
+      b.joint ? { ...b, joint: { ...b.joint, limits: [0, Infinity] } } : b,
+    ),
+    joints: (drawerBundle.joints ?? []).map((j) => ({ ...j, limits: [0, Infinity] })),
+  };
+  const infBaked = bakeKhrClearance(infBundle);
+  assert.equal(infBaked.solid.length, 2);
+  assert.equal(infBaked.clearance.length, 0);
+
+  // 5. Reversed joint authored on static base pointing to dynamic child is handled via tree-oriented body.joint
+  const revScene = new THREE.Scene();
+  const revBase = new THREE.Group();
+  revBase.name = "RevBase";
+  revScene.add(revBase);
+  const revArm = new THREE.Group();
+  revArm.name = "RevArm";
+  revArm.position.set(0.5, 0, 0);
+  revScene.add(revArm);
+  // Author joint on RevBase (static) connected to RevArm (dynamic) -> orientTree flips it onto RevArm.joint!
+  const revGlb = await exportKhrGlb(revScene, [
+    {
+      nodeName: "RevBase",
+      collider: { shape: { type: "box", size: [0.1, 0.1, 0.1] } },
+      joint: {
+        connectedNodeName: "RevArm",
+        kind: "revolute",
+        axis: [0, 1, 0],
+        frame: { translation: [0, 0, 0] },
+        limits: [0, Math.PI / 2],
+      },
+    },
+    {
+      nodeName: "RevArm",
+      motion: { mass: 1 },
+      collider: { shape: { type: "box", size: [1.0, 0.1, 0.1] } },
+    },
+  ]);
+  const revBundle = await loadKhrGlb(revGlb);
+  const revBaked = bakeKhrClearance(revBundle);
+  assert.ok(revBaked.clearance.length >= 6);
+  // Swept arm must move from +X toward +Z (since joint axis on parent->child was reversed by orientTree)
+  const sweptZ = revBaked.clearance.map((b) => Math.abs(b.center[2]));
+  assert.ok(Math.max(...sweptZ) > 0.35, `Expected reversed joint arm to sweep into Z, got max |z| = ${Math.max(...sweptZ)}`);
 });

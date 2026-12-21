@@ -1,22 +1,29 @@
 /**
  * Rust-style continuous SE(3)-rooted C12 building sites, deep-skirt terrain fit
- * (zero heightfield potato-chopping), cross-building 2D SAT collision, and
- * magnetic ray-to-socket cursor snapping with hysteresis.
+ * (zero heightfield potato-chopping), cross-building 2D SAT collision, external
+ * world/road footprint validation (`validateFootprint`), and magnetic ray-to-socket
+ * cursor snapping with hysteresis and red/blue ghost socket priority.
  *
  * Zero runtime dependencies: pure exact C12 ring inside each building, float
  * world transforms only at the building-root boundary.
  */
-import { vToFloat, wrapYaw } from "./rotation.js";
 import { yawToFloat } from "./transform.js";
 import {
+    type AperturePieceKind,
+    type C12Scale,
+    type ConditionalPiece,
     type PieceKind,
     type PiecePose,
     type PlacedPiece,
+    type RenderPieceKind,
+    type ResolvedC12Scale,
     type Socket,
-    HALF_STORY_METERS,
-    STORY_METERS,
+    c12ToMeters,
     edgeSpan,
+    isAperturePieceKind,
+    isStructuralPieceKind,
     latticePose,
+    resolveC12Scale,
     socketFor,
     squareCorners,
     triangleCorners,
@@ -27,6 +34,7 @@ import {
     canonicalEdgeKey,
     createPlacementIndex,
 } from "./piecePlacement.js";
+import { type ConditionalDelta, previewConditionalDelta, resolveConditionalPieces } from "./conditional.js";
 import { placePiece, previewPlacement } from "./building/placement.js";
 import { removePiece } from "./building/support.js";
 import type { InstanceBatch } from "./instancing.js";
@@ -40,22 +48,44 @@ export interface WorldPoseFloat {
     readonly quaternion: [number, number, number, number];
 }
 
+export interface FootprintValidationQuery {
+    readonly kind: PieceKind;
+    readonly polyXZ: readonly [number, number][];
+    readonly worldPose: WorldPoseFloat;
+}
+
+/**
+ * Dependency-inversion callback allowing callers to enforce external `@khr3/roads`, `@khr3/world`,
+ * monument, or build-privilege exclusions inside `snapRay`, `plantBuilding`, and `placeInSite`
+ * without coupling `@khr3/c12` to other packages.
+ */
+export type FootprintValidator = (
+    query: FootprintValidationQuery,
+) => { readonly ok: boolean; readonly reason?: string } | null | undefined | void;
+
 export interface BuildingRoot {
     readonly id: string;
     /** World-space origin [x, y, z] in meters corresponding to local C12 (0, 0, 0). */
     readonly origin: [number, number, number];
     /** Continuous world yaw in radians about +Y (0 faces +Z, +pi/2 faces +X). */
     readonly yawRad: number;
+    /** Uniform N x N module meter scale for this building (defaults to `site.scale`, default `3 m`). */
+    readonly scale?: C12Scale;
     /** Authoritative exact C12 placement index in this building's local frame. */
     readonly index: PlacementIndex;
 }
 
 export interface C12Site {
+    readonly scale: ResolvedC12Scale;
     readonly buildings: Map<string, BuildingRoot>;
 }
 
-export function createSite(): C12Site {
-    return { buildings: new Map() };
+export function createSite(scale?: C12Scale): C12Site {
+    return { scale: resolveC12Scale(scale), buildings: new Map() };
+}
+
+function effectiveBuildingScale(site: C12Site, root: Pick<BuildingRoot, "scale">): ResolvedC12Scale {
+    return root.scale !== undefined ? resolveC12Scale(root.scale) : site.scale;
 }
 
 /** Transform a local building-frame point (meters) to world space. */
@@ -87,8 +117,8 @@ export function worldToLocalDir(root: Pick<BuildingRoot, "yawRad">, dir: Vec3Flo
 }
 
 /** Convert a piece's exact local C12 pose to its composed continuous world float pose. */
-export function pieceWorldPose(root: Pick<BuildingRoot, "origin" | "yawRad">, pose: PiecePose): WorldPoseFloat {
-    const localPos = vToFloat(pose.pos);
+export function pieceWorldPose(root: Pick<BuildingRoot, "origin" | "yawRad" | "scale">, pose: PiecePose): WorldPoseFloat {
+    const localPos = c12ToMeters(pose.pos, root.scale);
     const position = localToWorldPoint(root, localPos);
     const yaw = root.yawRad + yawToFloat(pose.yaw);
     const halfYaw = yaw * 0.5;
@@ -100,7 +130,8 @@ export function pieceWorldPose(root: Pick<BuildingRoot, "origin" | "yawRad">, po
 }
 
 const isTriangleKind = (k: PieceKind): boolean =>
-    k === "FoundationTriangle" || k === "FloorTriangle" || k === "FloorTriangleFrame" || k === "RoofTriangle";
+    k === "FoundationTriangle" || k === "FloorTriangle" || k === "FloorTriangleFrame" ||
+    k === "RoofTriangle" || k === "RoofTriangleSlope";
 
 const isGroundPadKind = (k: PieceKind): boolean =>
     k === "FoundationSquare" || k === "FoundationTriangle" || k === "Street";
@@ -108,16 +139,16 @@ const isGroundPadKind = (k: PieceKind): boolean =>
 const isSlabKind = (k: PieceKind): boolean =>
     isGroundPadKind(k) ||
     k === "Floor" || k === "FloorTriangle" || k === "FloorFrame" || k === "FloorTriangleFrame" ||
-    k === "Roof" || k === "RoofTriangle" || k === "RoofSlope";
+    k === "Roof" || k === "RoofTriangle" || k === "RoofSlope" || k === "RoofTriangleSlope";
 
 /** World-space XZ polygon vertices for any slab piece. */
 export function slabWorldPolygonXZ(
-    root: Pick<BuildingRoot, "origin" | "yawRad">,
+    root: Pick<BuildingRoot, "origin" | "yawRad" | "scale">,
     kind: PieceKind,
     pose: PiecePose,
 ): [number, number][] {
-    const corners = isTriangleKind(kind) ? triangleCorners() : squareCorners();
-    const piecePos = vToFloat(pose.pos);
+    const corners = isTriangleKind(kind) ? triangleCorners(root.scale) : squareCorners(root.scale);
+    const piecePos = c12ToMeters(pose.pos, root.scale);
     const totalYaw = root.yawRad + yawToFloat(pose.yaw);
     const cp = Math.cos(totalYaw);
     const sp = Math.sin(totalYaw);
@@ -165,26 +196,33 @@ function polygonsOverlap2DFloat(polyA: readonly Vec2Float[], polyB: readonly Vec
 export function checkCrossBuildingOverlap(
     site: C12Site,
     targetBuildingId: string | null,
-    root: Pick<BuildingRoot, "origin" | "yawRad">,
+    root: Pick<BuildingRoot, "origin" | "yawRad" | "scale">,
     kind: PieceKind,
     pose: PiecePose,
 ): { ok: boolean; reason: string } {
     if (!isSlabKind(kind)) return { ok: true, reason: "" };
-    const worldPose = pieceWorldPose(root, pose);
-    const polyA = slabWorldPolygonXZ(root, kind, pose);
+    const rootScale = effectiveBuildingScale(site, root);
+    const scaledRoot = { ...root, scale: rootScale };
+    const worldPose = pieceWorldPose(scaledRoot, pose);
+    const polyA = slabWorldPolygonXZ(scaledRoot, kind, pose);
     const candGround = isGroundPadKind(kind);
-    const maxHorizDistSq = (4.35) * (4.35);
 
     for (const [otherId, other] of site.buildings) {
         if (otherId === targetBuildingId) continue;
+        const otherScale = effectiveBuildingScale(site, other);
+        const scaledOther = { ...other, scale: otherScale };
+        const maxSpan = (rootScale.moduleMeters + otherScale.moduleMeters) * 0.75;
+        const maxHorizDistSq = maxSpan * maxSpan;
+        const maxStory = Math.max(rootScale.moduleMeters, otherScale.moduleMeters);
+
         for (const slab of other.index.slabs) {
-            const otherWorld = localToWorldPoint(other, vToFloat(slab.pose.pos));
+            const otherWorld = localToWorldPoint(other, c12ToMeters(slab.pose.pos, otherScale));
             const dx = otherWorld[0] - worldPose.position[0];
             const dz = otherWorld[2] - worldPose.position[2];
             if (dx * dx + dz * dz >= maxHorizDistSq) continue;
-            const band = candGround && slab.groundPad ? STORY_METERS : 0.50;
+            const band = candGround && slab.groundPad ? maxStory : maxStory / 6;
             if (Math.abs(otherWorld[1] - worldPose.position[1]) >= band - POLY_EPS) continue;
-            const polyB = slabWorldPolygonXZ(other, slab.kind, slab.pose);
+            const polyB = slabWorldPolygonXZ(scaledOther, slab.kind, slab.pose);
             if (polygonsOverlap2DFloat(polyA, polyB)) {
                 return { ok: false, reason: `overlaps ${slab.kind} in building ${otherId}` };
             }
@@ -194,14 +232,18 @@ export function checkCrossBuildingOverlap(
 }
 
 export interface FoundationSkirtOptions {
-    /** Full vertical height of the foundation skirt in meters (default `STORY_METERS` = `3.0`). */
+    /** Full vertical height of the foundation skirt in meters (defaults to `scale.moduleMeters`, default `3.0`). */
     skirtDepth?: number;
+    /** Optional per-building uniform N x N module scale override. */
+    scale?: C12Scale;
+    /** Optional external world/road/river/zone footprint validator callback. */
+    validateFootprint?: FootprintValidator;
 }
 
 /**
- * Pure two-rule 3 m foundation clipping check (zero heightfield carving, zero magic offsets):
+ * Pure two-rule N m foundation clipping check (zero heightfield carving, zero magic offsets):
  * 1. The top of the foundation cannot be completely buried (`deckY >= yMin`).
- * 2. No part of the bottom of the 3 m foundation can stick out above ground (`deckY - skirtDepth <= yMin`).
+ * 2. No part of the bottom of the N m foundation can stick out above ground (`deckY - skirtDepth <= yMin`).
  */
 export function checkFoundationSkirtTerrain(
     polyXZ: readonly Vec2Float[],
@@ -209,7 +251,7 @@ export function checkFoundationSkirtTerrain(
     sampleTerrainHeight: (x: number, z: number) => number,
     options: FoundationSkirtOptions = {},
 ): { ok: boolean; reason: string; minReveal: number; maxReveal: number } {
-    const skirtDepth = options.skirtDepth ?? STORY_METERS;
+    const skirtDepth = options.skirtDepth ?? resolveC12Scale(options.scale).moduleMeters;
     if (polyXZ.length < 3) throw new RangeError("Expected at least 3 foundation corners");
     if (!Number.isFinite(skirtDepth) || skirtDepth <= 0)
         throw new RangeError("Expected positive finite skirtDepth");
@@ -225,19 +267,17 @@ export function checkFoundationSkirtTerrain(
     }
     samples.push([cx / polyXZ.length, cz / polyXZ.length]);
 
-    let minRev = Infinity;  // deckY - yMax (negative when uphill dirt laps onto part of the floor)
-    let maxRev = -Infinity; // deckY - yMin (highest exposed top-deck reveal above downhill ground)
+    let minRev = Infinity;
+    let maxRev = -Infinity;
     for (const [sx, sz] of samples) {
         const groundY = sampleTerrainHeight(sx, sz);
         const reveal = deckY - groundY;
         if (reveal < minRev) minRev = reveal;
         if (reveal > maxRev) maxRev = reveal;
     }
-    // Rule 1: All of the top cannot be buried -> at least one point has deckY >= groundY (maxRev >= 0).
     if (maxRev < -1e-6) {
         return { ok: false, reason: "foundation top is completely buried underground", minReveal: minRev, maxReveal: maxRev };
     }
-    // Rule 2: No part of the bottom (deckY - skirtDepth) can stick out of the ground -> maxRev <= skirtDepth.
     if (maxRev > skirtDepth + 1e-6) {
         return { ok: false, reason: "foundation bottom sticks out above terrain", minReveal: minRev, maxReveal: maxRev };
     }
@@ -252,7 +292,7 @@ export function solveFoundationDeckY(
     options: FoundationSkirtOptions = {},
 ): number {
     if (!sampleTerrainHeight) return aimDeckY;
-    const skirtDepth = options.skirtDepth ?? STORY_METERS;
+    const skirtDepth = options.skirtDepth ?? resolveC12Scale(options.scale).moduleMeters;
     let yMin = Infinity;
     let cx = 0, cz = 0;
     for (let i = 0; i < polyXZ.length; i++) {
@@ -265,6 +305,22 @@ export function solveFoundationDeckY(
     }
     yMin = Math.min(yMin, sampleTerrainHeight(cx / polyXZ.length, cz / polyXZ.length));
     return Math.min(yMin + skirtDepth, Math.max(yMin, aimDeckY));
+}
+
+function runExternalFootprintValidator(
+    validator: FootprintValidator | undefined,
+    kind: PieceKind,
+    root: Pick<BuildingRoot, "origin" | "yawRad" | "scale">,
+    pose: PiecePose,
+): { ok: boolean; reason: string } {
+    if (!validator || !isSlabKind(kind)) return { ok: true, reason: "" };
+    const polyXZ = slabWorldPolygonXZ(root, kind, pose);
+    const worldPose = pieceWorldPose(root, pose);
+    const res = validator({ kind, polyXZ, worldPose });
+    if (res && !res.ok) {
+        return { ok: false, reason: res.reason ?? "Blocked by external world constraint" };
+    }
+    return { ok: true, reason: "" };
 }
 
 /** Plants a brand-new building root with Foundation #1 at `(0, 0, 0)` yaw `0` in its own continuous SE(3) frame. */
@@ -283,19 +339,27 @@ export function plantBuilding(
     if (!origin.every(Number.isFinite) || !Number.isFinite(yawRad))
         return { ok: false, reason: "Expected finite world origin and yawRad" };
 
+    const rootScale = resolveC12Scale(skirtOptions?.scale ?? site.scale);
     const draftRoot: BuildingRoot = {
         id: buildingId,
         origin: [origin[0], origin[1], origin[2]],
         yawRad,
+        scale: rootScale,
         index: createPlacementIndex(),
     };
     const rootPose = latticePose(0, 0, 0, 0);
 
     if (sampleTerrainHeight) {
         const poly = slabWorldPolygonXZ(draftRoot, kind, rootPose);
-        const skirt = checkFoundationSkirtTerrain(poly, origin[1], sampleTerrainHeight, skirtOptions);
+        const skirt = checkFoundationSkirtTerrain(poly, origin[1], sampleTerrainHeight, {
+            skirtDepth: skirtOptions?.skirtDepth ?? rootScale.moduleMeters,
+            scale: rootScale,
+        });
         if (!skirt.ok) return { ok: false, reason: skirt.reason };
     }
+
+    const ext = runExternalFootprintValidator(skirtOptions?.validateFootprint, kind, draftRoot, rootPose);
+    if (!ext.ok) return { ok: false, reason: ext.reason };
 
     const cross = checkCrossBuildingOverlap(site, null, draftRoot, kind, rootPose);
     if (!cross.ok) return { ok: false, reason: cross.reason };
@@ -307,7 +371,7 @@ export function plantBuilding(
     return { ok: true, building: draftRoot };
 }
 
-/** Places a snapped piece into an existing building in `site`, enforcing exact C12 support, cross-building SAT, and terrain skirt depth. */
+/** Places a snapped piece into an existing building in `site`, enforcing exact C12 support, cross-building SAT, terrain skirt, and external validators. */
 export function placeInSite(
     site: C12Site,
     buildingId: string,
@@ -318,14 +382,23 @@ export function placeInSite(
     const building = site.buildings.get(buildingId);
     if (!building) return { ok: false, reason: `Unknown building id: ${buildingId}` };
 
+    const bScale = effectiveBuildingScale(site, building);
+    const scaledBuilding = { ...building, scale: bScale };
+
     if (sampleTerrainHeight && isGroundPadKind(piece.kind)) {
-        const poly = slabWorldPolygonXZ(building, piece.kind, piece.pose);
-        const worldPos = pieceWorldPose(building, piece.pose).position;
-        const skirt = checkFoundationSkirtTerrain(poly, worldPos[1], sampleTerrainHeight, skirtOptions);
+        const poly = slabWorldPolygonXZ(scaledBuilding, piece.kind, piece.pose);
+        const worldPos = pieceWorldPose(scaledBuilding, piece.pose).position;
+        const skirt = checkFoundationSkirtTerrain(poly, worldPos[1], sampleTerrainHeight, {
+            skirtDepth: skirtOptions?.skirtDepth ?? bScale.moduleMeters,
+            scale: bScale,
+        });
         if (!skirt.ok) return { ok: false, reason: skirt.reason };
     }
 
-    const cross = checkCrossBuildingOverlap(site, buildingId, building, piece.kind, piece.pose);
+    const ext = runExternalFootprintValidator(skirtOptions?.validateFootprint, piece.kind, scaledBuilding, piece.pose);
+    if (!ext.ok) return ext;
+
+    const cross = checkCrossBuildingOverlap(site, buildingId, scaledBuilding, piece.kind, piece.pose);
     if (!cross.ok) return cross;
 
     return placePiece(building.index, piece);
@@ -344,8 +417,8 @@ export function removeFromSite(site: C12Site, buildingId: string, pieceId: strin
 
 /** Write a composed world-space 4x4 column-major instance matrix for one piece in `root`. */
 export function writeWorldPieceMatrix(
-    root: Pick<BuildingRoot, "origin" | "yawRad">,
-    p: PlacedPiece,
+    root: Pick<BuildingRoot, "origin" | "yawRad" | "scale">,
+    p: Pick<PlacedPiece | ConditionalPiece, "pose">,
     out: Float32Array,
     offset: number,
 ): void {
@@ -374,15 +447,16 @@ export function writeWorldPieceMatrix(
 
 /** Batch all placed pieces across every building in `site` into world-space per-kind `InstancedMesh` matrices. */
 export function siteInstanceBatches(site: C12Site): InstanceBatch[] {
-    const groups = new Map<PieceKind, Array<{ root: BuildingRoot; piece: PlacedPiece }>>();
+    const groups = new Map<RenderPieceKind, Array<{ root: Pick<BuildingRoot, "origin" | "yawRad" | "scale">; piece: PlacedPiece }>>();
     for (const root of site.buildings.values()) {
+        const scaledRoot = { origin: root.origin, yawRad: root.yawRad, scale: effectiveBuildingScale(site, root) };
         for (const piece of root.index.pieces) {
             let list = groups.get(piece.kind);
             if (!list) {
                 list = [];
                 groups.set(piece.kind, list);
             }
-            list.push({ root, piece });
+            list.push({ root: scaledRoot, piece });
         }
     }
     return [...groups].map(([kind, list]) => {
@@ -395,6 +469,79 @@ export function siteInstanceBatches(site: C12Site): InstanceBatch[] {
     });
 }
 
+/**
+ * Batch ONLY static structural shell pieces across `site` (never merges `DoorLeaf` or operable leaves into house `InstancedMesh`es).
+ * Automatically includes derived conditional roof fillers (`RoofTriangleInverted`, `RoofSideLeft`, `RoofSideRight`) unless `includeConditional: false`.
+ */
+export function siteStructuralBatches(
+    site: C12Site,
+    options: { includeConditional?: boolean } = {},
+): InstanceBatch[] {
+    const includeConditional = options.includeConditional ?? true;
+    const groups = new Map<RenderPieceKind, Array<{ root: Pick<BuildingRoot, "origin" | "yawRad" | "scale">; piece: PlacedPiece | ConditionalPiece }>>();
+    for (const root of site.buildings.values()) {
+        const scaledRoot = { origin: root.origin, yawRad: root.yawRad, scale: effectiveBuildingScale(site, root) };
+        for (const piece of root.index.pieces) {
+            if (!isStructuralPieceKind(piece.kind)) continue;
+            let list = groups.get(piece.kind);
+            if (!list) {
+                list = [];
+                groups.set(piece.kind, list);
+            }
+            list.push({ root: scaledRoot, piece });
+        }
+        if (includeConditional) {
+            for (const cond of resolveConditionalPieces(root.index)) {
+                let list = groups.get(cond.kind);
+                if (!list) {
+                    list = [];
+                    groups.set(cond.kind, list);
+                }
+                list.push({ root: scaledRoot, piece: cond });
+            }
+        }
+    }
+    return [...groups].map(([kind, list]) => {
+        const matrices = new Float32Array(list.length * 16);
+        for (let i = 0; i < list.length; i++) {
+            const entry = list[i]!;
+            writeWorldPieceMatrix(entry.root, entry.piece, matrices, i * 16);
+        }
+        return { kind, count: list.length, matrices };
+    });
+}
+
+export interface SiteApertureEntity {
+    readonly buildingId: string;
+    readonly id: string;
+    readonly kind: AperturePieceKind;
+    readonly localPose: PiecePose;
+    readonly worldPose: {
+        readonly position: Vec3Float;
+        readonly yaw: number;
+        readonly quaternion: [number, number, number, number];
+    };
+}
+
+/** Extract all operable aperture leaves (`DoorLeaf`, `WindowLeaf`, `DoubleDoor`, `GarageDoor`, `LadderHatch`) placed in `site` as separate world-posed entities. */
+export function siteApertureEntities(site: C12Site): SiteApertureEntity[] {
+    const out: SiteApertureEntity[] = [];
+    for (const root of site.buildings.values()) {
+        const scaledRoot = { origin: root.origin, yawRad: root.yawRad, scale: effectiveBuildingScale(site, root) };
+        for (const piece of root.index.pieces) {
+            if (!isAperturePieceKind(piece.kind)) continue;
+            out.push({
+                buildingId: root.id,
+                id: piece.id,
+                kind: piece.kind,
+                localPose: piece.pose,
+                worldPose: pieceWorldPose(scaledRoot, piece.pose),
+            });
+        }
+    }
+    return out;
+}
+
 // ---------------------------------------------------------------------------
 // Interactive Magnetic Ray -> Socket & Free-Plant Snapper
 // ---------------------------------------------------------------------------
@@ -402,13 +549,13 @@ export function siteInstanceBatches(site: C12Site): InstanceBatch[] {
 export interface SnapRayOptions {
     /** Player scroll-wheel / rotate turn index (integer, default `0`). */
     turn?: number;
-    /** Maximum camera-to-socket reach in meters (default `8.0`). */
+    /** Maximum camera-to-socket reach in meters (default `max(8.0, moduleMeters * 8/3)`). */
     maxReach?: number;
-    /** Maximum perpendicular magnetic capture radius around a socket in meters (default `1.45`). */
+    /** Maximum perpendicular magnetic capture radius around a socket in meters (default `moduleMeters * 1.45/3`). */
     snapRadius?: number;
     /** Previously locked `socketKey` for hysteresis anti-flicker stability. */
     lockedSocketKey?: string | null;
-    /** Distance bonus in meters granted to `lockedSocketKey` so edges never flicker at seam midpoints (default `0.25`). */
+    /** Distance bonus in meters granted to `lockedSocketKey` so edges never flicker at seam midpoints (default `moduleMeters * 0.25/3`). */
     hysteresisMeters?: number;
     /** @deprecated Use `hysteresisMeters`. */
     hysteresisMetres?: number;
@@ -416,10 +563,12 @@ export interface SnapRayOptions {
     groundHit?: Vec3Float | null;
     /** Continuous player/camera heading in radians for free-planted foundations (defaults to `atan2(rayDir.x, rayDir.z)`). */
     playerYawRad?: number;
-    /** Optional horizontal reach distance in meters for pitching a free-planted foundation up out of the dirt (default `4.5`). */
+    /** Optional horizontal reach distance in meters for pitching a free-planted foundation up out of the dirt (default `moduleMeters * 1.5`). */
     freePlantReach?: number;
     /** Optional terrain height sampler `(x, z) => y` for deep-skirt terrain validation. */
     sampleTerrainHeight?: (x: number, z: number) => number;
+    /** Optional external world/road/river/zone footprint validator callback. */
+    validateFootprint?: FootprintValidator;
     /** Optional foundation skirt parameters. */
     skirtOptions?: FoundationSkirtOptions;
 }
@@ -435,6 +584,8 @@ export type SnapRayResult =
         readonly pose: PiecePose;
         readonly worldPose: WorldPoseFloat;
         readonly distance: number;
+        /** Derived conditional pieces (`RoofTriangleInverted`, `RoofSideLeft`, `RoofSideRight`) that would pop in/out on commit. */
+        readonly conditionalDelta?: ConditionalDelta;
     }
     | {
         readonly mode: "free";
@@ -457,8 +608,7 @@ const isDirectionalEdgeKind = (k: PieceKind): boolean =>
     k === "Wall" || k === "HalfWall" || k === "LowWall" ||
     k === "Doorway" || k === "DoorLeaf" ||
     k === "WindowWall" || k === "WindowLeaf" ||
-    k === "WallFrame" || k === "DoubleDoor" || k === "GarageDoor" ||
-    k === "RoofGable";
+    k === "WallFrame" || k === "DoubleDoor" || k === "GarageDoor";
 
 /** Closest distance between a ray `O + t*D` (`t in [0, maxT]`) and a 3D line segment `[A, B]`. */
 function rayToSegmentDistance(
@@ -470,7 +620,7 @@ function rayToSegmentDistance(
 ): { dist: number; tRay: number } {
     const ux = bx - ax, uy = by - ay, uz = bz - az;
     const wx = ox - ax, wy = oy - ay, wz = oz - az;
-    const a = dx * dx + dy * dy + dz * dz; // ~1
+    const a = dx * dx + dy * dy + dz * dz;
     const b = dx * ux + dy * uy + dz * uz;
     const c = ux * ux + uy * uy + uz * uz;
     const d = dx * wx + dy * wy + dz * wz;
@@ -508,7 +658,6 @@ function rayToHorizontalTargetDistance(
         if (tPlane >= 0.05 && tPlane <= maxT) {
             const hx = ox + dx * tPlane;
             const hz = oz + dz * tPlane;
-            // Weight horizontal planar offset lightly inside a 3 m cell so aiming anywhere in the bay captures cleanly
             return { dist: Math.hypot(hx - mx, hz - mz) * 0.65, tRay: tPlane };
         }
     }
@@ -529,8 +678,9 @@ function socketUniqueKey(buildingId: string, sock: Socket): string {
 
 /**
  * Projects a 3D player/cursor ray `(rayOrigin, rayDir)` against `site` to find the
- * best valid C12 snap pose for `kind`, with hysteresis anti-flicker, view-aware wall
- * orientation, and automatic fallback to Rust-style free foundation planting on terrain.
+ * best C12 snap pose for `kind`, with hysteresis anti-flicker, view-aware wall
+ * orientation, external `validateFootprint` checking, red/blue ghost socket priority,
+ * conditional roof delta preview, and fallback to Rust-style free foundation planting.
  */
 export function snapRay(
     site: C12Site,
@@ -541,10 +691,11 @@ export function snapRay(
 ): SnapRayResult {
     const turn = options.turn ?? 0;
     if (!Number.isSafeInteger(turn)) throw new RangeError("Expected integer turn");
-    const maxReach = options.maxReach ?? 8.0;
-    const snapRadius = options.snapRadius ?? 1.45;
-    const hysteresis = options.hysteresisMeters ?? options.hysteresisMetres ?? 0.25;
+    const maxReach = options.maxReach ?? Math.max(8.0, site.scale.moduleMeters * (8 / 3));
+    const snapRadius = options.snapRadius ?? site.scale.moduleMeters * (1.45 / 3);
+    const hysteresis = options.hysteresisMeters ?? options.hysteresisMetres ?? site.scale.moduleMeters * (0.25 / 3);
     const lockedKey = options.lockedSocketKey ?? null;
+    const validator = options.validateFootprint ?? options.skirtOptions?.validateFootprint;
 
     const dirLen = Math.hypot(rayDir[0], rayDir[1], rayDir[2]);
     if (dirLen < 1e-12) return { mode: "none", ok: false, reason: "Zero ray direction", socketKey: null };
@@ -554,10 +705,13 @@ export function snapRay(
 
     const targetSocketKind = socketFor(kind);
 
-    let bestValid: (Extract<SnapRayResult, { mode: "socket" }> & { score: number }) | null = null;
-    let bestInvalid: (Extract<SnapRayResult, { mode: "socket" }> & { score: number }) | null = null;
+    type ScoredSocket = Extract<SnapRayResult, { mode: "socket" }> & { score: number; root: BuildingRoot };
+    let bestValid: ScoredSocket | null = null;
+    let bestInvalid: ScoredSocket | null = null;
 
     for (const [buildingId, root] of site.buildings) {
+        const rootScale = effectiveBuildingScale(site, root);
+        const scaledRoot = { origin: root.origin, yawRad: root.yawRad, scale: rootScale };
         const localRayOrigin = worldToLocalPoint(root, rayOrigin);
         const localRayDir = worldToLocalDir(root, [dx, dy, dz]);
         const seenSockets = new Set<string>();
@@ -566,21 +720,18 @@ export function snapRay(
             for (const sock of worldSockets(placed.kind, placed.pose)) {
                 if (sock.kind !== targetSocketKind) continue;
                 const sKey = socketUniqueKey(buildingId, sock);
-                // For foundations/streets attaching onto an edge, outward yaw matters (`target.yaw`),
-                // so dedupe foundation edge targets by directed yaw while deduping walls/tops canonically.
                 const dedupeKey = isGroundPadKind(kind) ? `${sKey}@dir${sock.yaw}` : sKey;
                 if (seenSockets.has(dedupeKey)) continue;
                 seenSockets.add(dedupeKey);
 
-                const localMid = vToFloat(sock.mid);
+                const localMid = c12ToMeters(sock.mid, rootScale);
                 let dist: number;
                 let tRay: number;
 
                 if (sock.kind === "edge") {
-                    const [a, b] = edgeSpan(sock);
-                    // Vertical center bias for tall wall/frame targets so aiming mid-wall captures its base socket cleanly
+                    const [a, b] = edgeSpan(sock, false, rootScale);
                     const yLift = kind === "DoorLeaf" || kind === "WindowLeaf" || kind === "DoubleDoor" || kind === "GarageDoor"
-                        ? HALF_STORY_METERS
+                        ? rootScale.moduleMeters * 0.5
                         : 0;
                     const seg = rayToSegmentDistance(
                         localRayOrigin[0], localRayOrigin[1], localRayOrigin[2],
@@ -604,8 +755,6 @@ export function snapRay(
 
                 if (tRay < 0.05 || tRay > maxReach || dist > snapRadius) continue;
 
-                // Auto-orient directional edge pieces so their front (+Z in piece frame) faces the player camera,
-                // then apply user `turn` to flip 180 degrees cleanly.
                 let effectiveTurn = turn;
                 if (isDirectionalEdgeKind(kind)) {
                     const sockYawRad = yawToFloat(sock.yaw);
@@ -621,29 +770,38 @@ export function snapRay(
                 if (!("pose" in preview)) continue;
                 let ok = preview.ok;
                 let reason = preview.reason;
-                const worldPose = pieceWorldPose(root, preview.pose);
+                const worldPose = pieceWorldPose(scaledRoot, preview.pose);
 
                 if (ok) {
-                    const cross = checkCrossBuildingOverlap(site, buildingId, root, kind, preview.pose);
+                    const cross = checkCrossBuildingOverlap(site, buildingId, scaledRoot, kind, preview.pose);
                     if (!cross.ok) {
                         ok = false;
                         reason = cross.reason;
                     }
                 }
                 if (ok && options.sampleTerrainHeight && isGroundPadKind(kind)) {
-                    const poly = slabWorldPolygonXZ(root, kind, preview.pose);
-                    const skirt = checkFoundationSkirtTerrain(poly, worldPose.position[1], options.sampleTerrainHeight, options.skirtOptions);
+                    const poly = slabWorldPolygonXZ(scaledRoot, kind, preview.pose);
+                    const skirt = checkFoundationSkirtTerrain(poly, worldPose.position[1], options.sampleTerrainHeight, {
+                        skirtDepth: options.skirtOptions?.skirtDepth ?? rootScale.moduleMeters,
+                        scale: rootScale,
+                    });
                     if (!skirt.ok) {
                         ok = false;
                         reason = skirt.reason;
                     }
                 }
+                if (ok) {
+                    const ext = runExternalFootprintValidator(validator, kind, scaledRoot, preview.pose);
+                    if (!ext.ok) {
+                        ok = false;
+                        reason = ext.reason;
+                    }
+                }
 
-                // Score combines perpendicular ray accuracy + slight preference for nearer targets + hysteresis lock
                 const lockBonus = lockedKey !== null && sKey === lockedKey ? hysteresis : 0;
                 const score = dist + tRay * 0.035 - lockBonus;
 
-                const candidate: Extract<SnapRayResult, { mode: "socket" }> & { score: number } = {
+                const candidate: ScoredSocket = {
                     mode: "socket",
                     ok,
                     reason,
@@ -654,6 +812,7 @@ export function snapRay(
                     worldPose,
                     distance: dist,
                     score,
+                    root,
                 };
 
                 if (ok) {
@@ -666,13 +825,22 @@ export function snapRay(
     }
 
     if (bestValid) {
-        const { score: _s, ...clean } = bestValid;
+        const { score: _s, root, ...clean } = bestValid;
+        const conditionalDelta = previewConditionalDelta(root.index, kind, clean.pose);
+        return { ...clean, conditionalDelta };
+    }
+
+    // Red-ghost socket priority: when aiming directly at a blocked socket (e.g. clipped by a road, river, or cliff),
+    // return the invalid socket snap (`ok: false`) rather than jumping the ghost off onto open terrain.
+    if (bestInvalid && bestInvalid.distance <= snapRadius * 0.75) {
+        const { score: _s, root: _r, ...clean } = bestInvalid;
         return clean;
     }
 
     // Free-plant fallback on open terrain for root foundations / street pads
     if (isGroundPadKind(kind) && (options.groundHit || options.sampleTerrainHeight)) {
-        const plantReach = options.freePlantReach ?? 4.5;
+        const freeScale = resolveC12Scale(options.skirtOptions?.scale ?? site.scale);
+        const plantReach = options.freePlantReach ?? freeScale.moduleMeters * 1.5;
         const horizDir = Math.hypot(dx, dz);
         let plantX: number | null = null;
         let plantZ: number | null = null;
@@ -687,7 +855,6 @@ export function snapRay(
                 plantZ = gh[2];
                 aimY = gh[1];
             } else if (options.sampleTerrainHeight && horizDir > 1e-6) {
-                // Camera pitched up past ground reach: clamp horizontal anchor at plantReach and let ray pitch lift deckY
                 plantX = rayOrigin[0] + (dx / horizDir) * plantReach;
                 plantZ = rayOrigin[2] + (dz / horizDir) * plantReach;
                 aimY = rayOrigin[1] + (plantReach / horizDir) * dy;
@@ -706,19 +873,27 @@ export function snapRay(
             const baseYaw = options.playerYawRad ?? Math.atan2(dx, dz);
             const yawRad = baseYaw + turn * (Math.PI / 6);
             const rootPose = latticePose(0, 0, 0, 0);
-            const tempRoot = { origin: [plantX, aimY, plantZ] as [number, number, number], yawRad };
+            const tempRoot = { origin: [plantX, aimY, plantZ] as [number, number, number], yawRad, scale: freeScale };
             const poly = slabWorldPolygonXZ(tempRoot, kind, rootPose);
-            const deckY = solveFoundationDeckY(poly, aimY, options.sampleTerrainHeight, options.skirtOptions);
+            const skirtOpts = { skirtDepth: options.skirtOptions?.skirtDepth ?? freeScale.moduleMeters, scale: freeScale };
+            const deckY = solveFoundationDeckY(poly, aimY, options.sampleTerrainHeight, skirtOpts);
             const origin: [number, number, number] = [plantX, deckY, plantZ];
-            const plantedRoot = { origin, yawRad };
+            const plantedRoot = { origin, yawRad, scale: freeScale };
 
             let ok = true;
             let reason = "";
             if (options.sampleTerrainHeight) {
-                const skirt = checkFoundationSkirtTerrain(poly, deckY, options.sampleTerrainHeight, options.skirtOptions);
+                const skirt = checkFoundationSkirtTerrain(poly, deckY, options.sampleTerrainHeight, skirtOpts);
                 if (!skirt.ok) {
                     ok = false;
                     reason = skirt.reason;
+                }
+            }
+            if (ok) {
+                const ext = runExternalFootprintValidator(validator, kind, plantedRoot, rootPose);
+                if (!ext.ok) {
+                    ok = false;
+                    reason = ext.reason;
                 }
             }
             if (ok) {
@@ -743,7 +918,7 @@ export function snapRay(
     }
 
     if (bestInvalid) {
-        const { score: _s, ...clean } = bestInvalid;
+        const { score: _s, root: _r, ...clean } = bestInvalid;
         return clean;
     }
 

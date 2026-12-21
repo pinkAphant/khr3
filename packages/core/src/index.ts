@@ -116,3 +116,9 @@ export {
   isHeadlessTextureEnv,
   loadKhrGlb,
 } from "./loader.js";
+export {
+  bakeKhrClearance,
+  type BakeKhrClearanceOptions,
+  type KhrBakedClearance,
+  type KhrClearanceBox,
+} from "./clearance.js";
