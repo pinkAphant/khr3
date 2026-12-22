@@ -278,3 +278,47 @@ test("5. placeRoadBarriers tiles a straight road, opens junctions, and keeps inn
 
   assert.throws(() => placeRoadBarriers(road, { length: 2, boxHalfExtents: [0.2, 0.2, 2] }), RangeError);
 });
+
+test("6. banked straight ramps and curved turns triangulate with exact XZ mirror symmetry and +Y winding", () => {
+  const rise = 3 * Math.tan(0.35);
+
+  // Straight banked ramp (+bank vs -bank mirror twin across X -> -X)
+  const rampL = connectRoad([[-3, 0, 0], [3, 0, 0]], [[-3, -rise, 20], [3, rise, 20]]);
+  const rampR = connectRoad([[-3, 0, 0], [3, 0, 0]], [[-3, rise, 20], [3, -rise, 20]]);
+  const netL = buildRoadNetwork([rampL]);
+  const netR = buildRoadNetwork([rampR]);
+  for (let z = 0.5; z < 20; z += 1.0) {
+    for (const x of [-2.4, -1.2, 0, 1.2, 2.4]) {
+      const yL = netL.heightsAt(x, z)[0];
+      const yR = netR.heightsAt(-x, z)[0];
+      assert.ok(yL !== undefined && yR !== undefined);
+      assert.ok(Math.abs(yL - yR) < 1e-6, `straight mirror mismatch at (${x}, ${z}): ${yL} vs ${yR}`);
+    }
+  }
+
+  // Curved banked left turn vs X -> -X mirror-image right turn
+  const turnL = connectRoad([[-3, 0, 0], [3, 0, 0]], [[17, rise, 20], [23, -rise, 20]]);
+  const turnR = connectRoad([[-3, 0, 0], [3, 0, 0]], [[-23, -rise, 20], [-17, rise, 20]]);
+  const netTL = buildRoadNetwork([turnL]);
+  const netTR = buildRoadNetwork([turnR]);
+  for (let s = 0.5; s < turnL.length - 0.5; s += 1.0) {
+    const sec = turnL.at(s);
+    for (const off of [-2.2, -1.1, 0, 1.1, 2.2]) {
+      const qx = sec.pos[0] + sec.left[0] * off;
+      const qz = sec.pos[2] + sec.left[2] * off;
+      const yL = netTL.heightsAt(qx, qz)[0];
+      const yR = netTR.heightsAt(-qx, qz)[0];
+      assert.ok(yL !== undefined && yR !== undefined);
+      assert.ok(Math.abs(yL - yR) < 1e-6, `curved mirror mismatch at s=${s}, off=${off}: ${yL} vs ${yR}`);
+    }
+  }
+
+  for (const net of [netL, netR, netTL, netTR]) {
+    for (let i = 0; i < net.indices.length; i += 3) {
+      const a = net.indices[i] * 3, b = net.indices[i + 1] * 3, c = net.indices[i + 2] * 3;
+      const ax = net.positions[b] - net.positions[a], az = net.positions[b + 2] - net.positions[a + 2];
+      const bx = net.positions[c] - net.positions[a], bz = net.positions[c + 2] - net.positions[a + 2];
+      assert.ok(az * bx - ax * bz > 0);
+    }
+  }
+});

@@ -1,5 +1,10 @@
 import type { Point, Road, Section, XZ } from "./types.js";
-import { clamp, ConstraintError, mix, requireFinite } from "./math.js";
+import { clamp, ConstraintError, dist3, mix, requireFinite } from "./math.js";
+
+export function splitQuadAC(a: Point, b: Point, c: Point, d: Point): boolean {
+    const ac = dist3(a, c), bd = dist3(b, d);
+    return Math.abs(ac - bd) > 1e-9 ? ac < bd : a[1] + c[1] >= b[1] + d[1];
+}
 
 type Edge = { a: Point; b: Point; s0: number; s1: number };
 type Box = { x0: number; x1: number; z0: number; z1: number };
@@ -66,7 +71,9 @@ function pavement(tree: Tree, p: Point) {
     let hit: ReturnType<typeof triangle>;
     some(tree, bounds(p, p), eps, ({ start, end }) => {
         const [a, b] = start.edges, [d, c] = end.edges;
-        hit = triangle(p, a, b, c, start.s, start.s, end.s) ?? triangle(p, a, c, d, start.s, end.s, end.s);
+        hit = splitQuadAC(a, b, c, d)
+            ? (triangle(p, a, b, c, start.s, start.s, end.s) ?? triangle(p, a, c, d, start.s, end.s, end.s))
+            : (triangle(p, a, b, d, start.s, start.s, end.s) ?? triangle(p, b, c, d, start.s, end.s, end.s));
         return !!hit;
     });
     return hit;

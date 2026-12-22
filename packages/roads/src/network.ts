@@ -2,7 +2,7 @@ import {
     add, sub, norm, unit, mul, cross, dot, mix, left, ConstraintError, requireFinite,
     dist2, dist3, angle2, rotate2, intersectSegments2, polygonContainsPoint2, type Vec2,
 } from "./math.js";
-import { triangle, project, touch, bounds, union, index, some } from "./strip.js";
+import { triangle, project, touch, bounds, union, index, some, splitQuadAC } from "./strip.js";
 import type { Point, XZ, Road, RoadLink, Section } from "./types.js";
 
 const xz = (p: Point): Vec2 => [p[0],p[2]];
@@ -193,8 +193,13 @@ export function buildRoadNetwork(roads: readonly Road[], connections: readonly I
             parts.push(end);
             for (const s of parts) {
                 const [a,b]=current.edges,[d,c]=s.edges;
-                face(a,b,c);
-                face(a,c,d);
+                if (splitQuadAC(a,b,c,d)) {
+                    face(a,b,c);
+                    face(a,c,d);
+                } else {
+                    face(a,b,d);
+                    face(b,c,d);
+                }
                 current=s;
             }
         }
