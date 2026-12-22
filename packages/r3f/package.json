@@ -1,0 +1,58 @@
+{
+  "name": "@khr3/r3f",
+  "version": "0.18.0",
+  "description": "glTF KHR_physics_rigid_bodies and KHR_implicit_shapes for React Three Fiber and React Three Rapier",
+  "license": "MIT",
+  "type": "module",
+  "sideEffects": false,
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js"
+    },
+    "./package.json": "./package.json"
+  },
+  "files": [
+    "dist",
+    "LICENSE",
+    "README.md"
+  ],
+  "publishConfig": {
+    "access": "public"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/pinkAphant/khr3.git",
+    "directory": "packages/r3f"
+  },
+  "bugs": {
+    "url": "https://github.com/pinkAphant/khr3/issues"
+  },
+  "scripts": {
+    "typecheck": "tsc --noEmit",
+    "build": "node -e \"fs.rmSync('dist',{recursive:true,force:true})\" && tsc",
+    "test": "node --test test/*.test.mjs",
+    "prepack": "npm run build"
+  },
+  "dependencies": {
+    "@khr3/core": "^0.18.0"
+  },
+  "peerDependencies": {
+    "@dimforge/rapier3d-compat": "^0.19.2",
+    "@react-three/fiber": "^9.0.0",
+    "@react-three/rapier": "^2.2.0",
+    "react": "^19.0.0",
+    "react-dom": "^19.0.0",
+    "three": ">=0.159.0"
+  },
+  "keywords": [
+    "gltf",
+    "glb",
+    "khr_physics_rigid_bodies",
+    "khr_implicit_shapes",
+    "rapier",
+    "react-three-fiber"
+  ]
+}

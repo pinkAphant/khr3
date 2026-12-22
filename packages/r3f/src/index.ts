@@ -1,0 +1,3 @@
+export { KhrGlb, resolveCollisionGroups } from "./KhrGlb.js";
+export { readScene } from "@khr3/core";
+export type * from "./types.js";
