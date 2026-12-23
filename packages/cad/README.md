@@ -25,3 +25,5 @@ For adjacent solids, pass a shared indexed surface to `panelSolid(surface, tag, 
 `boxMassProperties` assumes a uniform box centered in its principal frame. `drivenAxis` provides normalized axis, limits and one motor. Supply body references and local anchors when assembling a joint. Export via @khr3/core. Save editable parameters separately from the GLB.
 
 Use `implicitCollider(spec)` to promote convex boxes and sampled circular primitives to KHR implicit shapes. It preserves the collider's local pose and material and returns uncertain cases unchanged. Circular fits require full rings at intervals no wider than 30 degrees. Keep low-sided prisms and irregular bodies as hulls.
+
+Pass a domain, registered archetype keys and optional JSON extras to `workstationSchema(schema, keys)`. It validates membership and copies the input so edits do not mutate menu defaults.

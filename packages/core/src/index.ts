@@ -122,3 +122,9 @@ export {
   type KhrBakedClearance,
   type KhrClearanceBox,
 } from "./clearance.js";
+// Scene hosts need the same resource and mount registries as the GLB loader.
+export {
+  captureSubtreeOrigins, claimBundleMount, cloneScene, registerBundleResources,
+  registerMountedSubtree, releaseBundleMount, restoreSubtreeOrigin, type SubtreeOrigin,
+} from "./clone.js";
+export { hasKtx2SupportDetection } from "./loader.js";

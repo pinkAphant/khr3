@@ -59,3 +59,20 @@ export function drivenAxis(spec: DrivenAxis) {
   const limits: [number, number] = [lo, hi];
   return { kind, axis, limits, drive, drives: [drive] };
 }
+
+/** Data-only workstation contract. Extras survive edits without reinterpretation. */
+export interface WorkstationSchema<Extras extends Record<string, unknown> = Record<string, unknown>> {
+  domain: string;
+  archetypes: readonly string[];
+  extras?: Extras;
+}
+
+/** Return an independent schema with verified keys, safe to persist with the recipe. */
+export function workstationSchema<T extends WorkstationSchema>(schema: T, registry: Iterable<string>): T {
+  const known = new Set(registry);
+  if (!schema.domain.trim() || !schema.archetypes.length || new Set(schema.archetypes).size !== schema.archetypes.length)
+    throw new RangeError('Expected a domain and distinct archetypes');
+  for (const key of schema.archetypes)
+    if (!known.has(key)) throw new RangeError('Unknown archetype ' + key);
+  return structuredClone(schema);
+}

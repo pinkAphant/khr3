@@ -49,3 +49,12 @@ test('implicit recognition preserves offsets, material and uncertain geometry',(
     [new CylinderGeometry(1,1,2,6),'convexHull']])
     assert.equal(implicitCollider(col(geo)).shape.type,type);
 });
+
+import {workstationSchema} from '../dist/index.js';
+test('workstation data preserves independent extras and rejects missing keys',()=>{
+  const input={domain:'marine',archetypes:['water/tug'],extras:{author:{label:'a'}}};
+  const copy=workstationSchema(input,['water/tug']);
+  copy.extras.author.label='b';
+  assert.equal(input.extras.author.label,'a');
+  assert.throws(()=>workstationSchema(input,[]));
+});
