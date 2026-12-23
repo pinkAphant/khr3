@@ -1,0 +1,48 @@
+{
+  "name": "@khr3/cad",
+  "version": "0.19.0",
+  "description": "Headless parametric geometry, shared panel topology, landmark editing and physics authoring for Three.js",
+  "license": "MIT",
+  "type": "module",
+  "sideEffects": false,
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js"
+    },
+    "./package.json": "./package.json"
+  },
+  "files": [
+    "dist",
+    "LICENSE",
+    "README.md"
+  ],
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/pinkAphant/khr3.git",
+    "directory": "packages/cad"
+  },
+  "scripts": {
+    "typecheck": "tsc --noEmit",
+    "build": "node -e \"fs.rmSync('dist',{recursive:true,force:true})\" && tsc",
+    "test": "node --test test/*.test.mjs",
+    "prepack": "npm run build"
+  },
+  "publishConfig": {
+    "access": "public"
+  },
+  "peerDependencies": {
+    "three": ">=0.159.0"
+  },
+  "keywords": [
+    "cad",
+    "threejs",
+    "gltf",
+    "physics"
+  ],
+  "dependencies": {
+    "@khr3/core": "^0.19.0"
+  }
+}
