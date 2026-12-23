@@ -647,7 +647,7 @@ export interface BuildingInterior<ItemId extends string = string> {
     readonly scale: ResolvedC12Scale;
     readonly rooms: readonly BuildingRoom[];
     readonly conditionalPieces: readonly ConditionalPiece[];
-    /** All rectangular structural OBBs (backwards-compatible view). */
+    /** All rectangular structural OBBs (backward-compatible view). */
     readonly structuralBoxes: readonly { readonly pieceId: string; readonly obb: WorldOBB }[];
     /** All exact 3D structural solids (OBBs + exact triangular/sloped prisms + conditional roofs/gables). */
     readonly structuralSolids: readonly StructuralSolid[];

@@ -140,7 +140,7 @@ export function c12ToMeters(v: ExactVec3, scale?: C12Scale): [number, number, nu
     return [toFloat(v.x) * scaleFactor, toFloat(v.y) * scaleFactor, toFloat(v.z) * scaleFactor];
 }
 
-/** A foundation's canonical ring side and story height (3 exact ring units = 12 steps, cancelling 1/3 in sqrt(3)/3). */
+/** A foundation's canonical ring side and story height (3 exact ring units = 12 steps, canceling 1/3 in sqrt(3)/3). */
 export const SIDE: Exact = MODULE;
 export const SIDE_METERS = stepsToFloat(MODULE_STEPS);
 export const STORY: Exact = MODULE;
