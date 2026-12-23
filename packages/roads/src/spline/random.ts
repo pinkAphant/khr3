@@ -40,7 +40,7 @@ export function valueNoise2(seed: number, x: number, z: number): number {
 }
 
 export interface FbmOptions {
-  /** Feature size of the first octave in metres. */
+  /** Feature size of the first octave in meters. */
   wavelength: number;
   octaves: number;
   /** Amplitude multiplier per octave. */
@@ -49,7 +49,7 @@ export interface FbmOptions {
   lacunarity: number;
 }
 
-/** Fractal value noise, normalised to roughly [-1, 1]. */
+/** Fractal value noise, normalized to roughly [-1, 1]. */
 export function fbm2(seed: number, x: number, z: number, o: FbmOptions): number {
   let amp = 1, freq = 1 / o.wavelength, sum = 0, norm = 0;
   for (let i = 0; i < o.octaves; i++) {

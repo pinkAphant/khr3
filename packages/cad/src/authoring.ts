@@ -5,7 +5,7 @@ export interface Landmark {
   id: string;
   label: string;
   position: Vector3Tuple;
-  /** Local displacement in metres per unit of the edited parameter. */
+  /** Local displacement in meters per unit of the edited parameter. */
   tangent: Vector3Tuple;
   value: number;
   min: number;
@@ -42,7 +42,7 @@ export interface DrivenAxis {
   velocityTarget?: number;
 }
 
-/** A hard stop and a motor are independent. Targets use metres or radians. */
+/** A hard stop and a motor are independent. Targets use meters or radians. */
 export function drivenAxis(spec: DrivenAxis) {
   const {kind, limits: [lo, hi], stiffness, damping, positionTarget = 0, velocityTarget = 0} = spec;
   const v = new Vector3(...spec.axis);

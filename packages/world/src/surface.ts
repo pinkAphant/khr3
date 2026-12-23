@@ -4,7 +4,7 @@ import type { Heightfield } from "./index.js";
 export interface TerrainConstraints {
     /** Angle from horizontal in radians. */
     maxSlope: number;
-    /** Metres between the highest and lowest points under the footprint. */
+    /** Meters between the highest and lowest points under the footprint. */
     maxElevationDifference: number;
 }
 
@@ -100,7 +100,7 @@ export function terrainMesh(m: Heightfield) {
 const side = (a: Vec2, b: Vec2, p: Vec2) =>
     (b[0]-a[0]) * (p[1]-a[1]) - (b[1]-a[1]) * (p[0]-a[0]);
 
-// Clip in local metres to keep the numerical scale independent of world origin.
+// Clip in local meters to keep the numerical scale independent of world origin.
 function clip(input: Vec2[], a: Vec2, b: Vec2) {
     const output: Vec2[] = [];
     let p = input.at(-1)!;

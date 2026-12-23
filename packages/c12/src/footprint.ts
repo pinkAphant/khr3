@@ -20,8 +20,6 @@ export interface Building {
     width: number;
     depth: number;
     stories: number;
-    /** @deprecated Use `stories`. */
-    storeys: number;
     stairCellIndex: number | null;
     doorPose: PiecePose;
     /** Static structural shell pieces ONLY (never includes `DoorLeaf` or other operable leaves). */
@@ -115,7 +113,7 @@ export function buildFootprint(id: string, rawPose: PiecePose, w: number, d: num
     for (let idx = 0; idx < cells.length; idx++) {
         add("Roof", { pos: vAdd(cells[idx]!.pos, roofLift), yaw });
     }
-    return { id, pose, width: w, depth: d, stories, storeys: stories, stairCellIndex, doorPose, pieces, apertures };
+    return { id, pose, width: w, depth: d, stories, stairCellIndex, doorPose, pieces, apertures };
 }
 
 /**
@@ -272,5 +270,5 @@ export function buildHouseBlueprint(
         }
     }
 
-    return { id, pose, width: w, depth: d, stories, storeys: stories, stairCellIndex, doorPose, pieces, apertures };
+    return { id, pose, width: w, depth: d, stories, stairCellIndex, doorPose, pieces, apertures };
 }

@@ -557,8 +557,6 @@ export interface SnapRayOptions {
     lockedSocketKey?: string | null;
     /** Distance bonus in meters granted to `lockedSocketKey` so edges never flicker at seam midpoints (default `moduleMeters * 0.25/3`). */
     hysteresisMeters?: number;
-    /** @deprecated Use `hysteresisMeters`. */
-    hysteresisMetres?: number;
     /** Optional ground raycast hit `[x, y, z]` used for free-planting a new foundation when no socket is within `snapRadius`. */
     groundHit?: Vec3Float | null;
     /** Continuous player/camera heading in radians for free-planted foundations (defaults to `atan2(rayDir.x, rayDir.z)`). */
@@ -693,7 +691,7 @@ export function snapRay(
     if (!Number.isSafeInteger(turn)) throw new RangeError("Expected integer turn");
     const maxReach = options.maxReach ?? Math.max(8.0, site.scale.moduleMeters * (8 / 3));
     const snapRadius = options.snapRadius ?? site.scale.moduleMeters * (1.45 / 3);
-    const hysteresis = options.hysteresisMeters ?? options.hysteresisMetres ?? site.scale.moduleMeters * (0.25 / 3);
+    const hysteresis = options.hysteresisMeters ?? site.scale.moduleMeters * (0.25 / 3);
     const lockedKey = options.lockedSocketKey ?? null;
     const validator = options.validateFootprint ?? options.skirtOptions?.validateFootprint;
 

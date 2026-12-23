@@ -66,7 +66,7 @@ function terrainProfile(plan: Plan, count: number, start: number, end: number,
 export function connectRoad(start: Span, end: Span, options: RouteOptions = {}): Road {
     const a = terminal(start), b = terminal(end);
     const distance = norm(sub(b.p, a.p));
-    if (!(distance > 0)) throw new RangeError("Coincident span centres");
+    if (!(distance > 0)) throw new RangeError("Coincident span centers");
     const { seed = 0, wander = 0, controlSpacing = 40, step = 1, minRadius = 0,
         maxGrade = 0.08, width, bank } = options;
     requireFinite("Route options", distance, seed, wander, controlSpacing, step, minRadius, maxGrade);

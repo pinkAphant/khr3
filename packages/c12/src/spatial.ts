@@ -18,7 +18,7 @@ function cell({ a, b, k }: Exact): bigint {
     return a >> (BigInt(k) + 3n);
 }
 
-// Eight metres exceeds the largest horizontal span (3√2 m) and
+// Eight meters exceeds the largest horizontal span (3√2 m) and
 // the longest direct support link (6 m from stair to roof).
 type Grid = Map<string, PlacedPiece[]>;
 

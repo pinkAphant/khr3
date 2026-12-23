@@ -143,28 +143,14 @@ export function c12ToMeters(v: ExactVec3, scale?: C12Scale): [number, number, nu
 /** A foundation's canonical ring side and story height (3 exact ring units = 12 steps, cancelling 1/3 in sqrt(3)/3). */
 export const SIDE: Exact = MODULE;
 export const SIDE_METERS = stepsToFloat(MODULE_STEPS);
-/** @deprecated Use `SIDE_METERS`. */
-export const SIDE_METRES = SIDE_METERS;
 export const STORY: Exact = MODULE;
 export const STORY_METERS = stepsToFloat(MODULE_STEPS);
-/** @deprecated Use `STORY`. */
-export const STOREY: Exact = STORY;
-/** @deprecated Use `STORY_METERS`. */
-export const STOREY_METRES = STORY_METERS;
 /** Half-story (1.5 canonical units = 6 steps) for Rust-style HalfWall and split-level floors. */
 export const HALF_STORY: Exact = steps(MODULE_STEPS / 2);
 export const HALF_STORY_METERS = stepsToFloat(MODULE_STEPS / 2);
-/** @deprecated Use `HALF_STORY`. */
-export const HALF_STOREY: Exact = HALF_STORY;
-/** @deprecated Use `HALF_STORY_METERS`. */
-export const HALF_STOREY_METRES = HALF_STORY_METERS;
 /** Quarter-story (0.75 canonical units = 3 steps) for Rust-style LowWall / parapet / railing. */
 export const QUARTER_STORY: Exact = steps(MODULE_STEPS / 4);
 export const QUARTER_STORY_METERS = stepsToFloat(MODULE_STEPS / 4);
-/** @deprecated Use `QUARTER_STORY`. */
-export const QUARTER_STOREY: Exact = QUARTER_STORY;
-/** @deprecated Use `QUARTER_STORY_METERS`. */
-export const QUARTER_STOREY_METRES = QUARTER_STORY_METERS;
 
 export interface PiecePose {
     pos: ExactVec3;

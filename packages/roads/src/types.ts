@@ -5,13 +5,13 @@ export type XZ = readonly [x: number, z: number];
 export interface RouteOptions {
     sampleHeight?: (x: number, z: number) => number; // preferred elevation between fixed terminals
     seed?: number;            // default 0
-    wander?: number;          // lateral displacement budget in metres, default 0
-    controlSpacing?: number;  // horizontal metres, default 40
-    step?: number;            // maximum sample spacing in metres, default 1
-    minRadius?: number;       // horizontal metres, additional constraint when supplied
+    wander?: number;          // lateral displacement budget in meters, default 0
+    controlSpacing?: number;  // horizontal meters, default 40
+    step?: number;            // maximum sample spacing in meters, default 1
+    minRadius?: number;       // horizontal meters, additional constraint when supplied
     maxGrade?: number;        // absolute rise/run, default 0.08
     bank?: (t: number) => number;  // extra roll in radians, zero at both ends
-    width?: (t: number) => number; // full horizontal width in metres, must match ends
+    width?: (t: number) => number; // full horizontal width in meters, must match ends
 }
 
 export interface Section {
@@ -27,7 +27,7 @@ export interface Section {
 
 export interface Road {
     readonly maxGrade?: number;
-    readonly length: number;  // horizontal centreline arc length in metres
+    readonly length: number;  // horizontal centerline arc length in meters
     readonly samples: readonly Section[];
     at(s: number): Section;
     closestPoint(x: number, z: number): Section;

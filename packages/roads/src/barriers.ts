@@ -3,7 +3,7 @@ import { clamp, dist3, requireFinite } from "./math.js";
 /**
  * Continuous walls and modular barriers along a routed or spline road.
  *
- * Profile coordinates are metres in the cross-section: +x outward from the
+ * Profile coordinates are meters in the cross-section: +x outward from the
  * pavement edge, +y up the banked surface normal. A closed profile wound
  * counter-clockwise produces outward-facing normals. Module frames use the
  * same axes as the road: local +X is road-left, +Y is up, +Z follows traffic.
@@ -48,20 +48,20 @@ export interface BarrierJunction {
 }
 
 export interface ExtrudeRoadWallOptions {
-    /** [outward, up] pairs in metres. Repeat the first point, or set `profileClosed`, to close a solid. */
+    /** [outward, up] pairs in meters. Repeat the first point, or set `profileClosed`, to close a solid. */
     readonly profile: readonly (readonly [number, number])[];
     readonly side?: BarrierSide | "both";
     /** Treat `profile` as a loop even when the first point is not repeated. */
     readonly profileClosed?: boolean;
-    /** Metres along the surface from the pavement edge out to the profile origin. Default 0. */
+    /** Meters along the surface from the pavement edge out to the profile origin. Default 0. */
     readonly outward?: number;
     /** Stations to leave open, for example a junction mouth. On a closed road, `to < from` wraps the seam. */
     readonly gaps?: readonly StationRange[];
     /** Junctions whose trimmed approaches on this road become gaps. */
     readonly junctions?: readonly BarrierJunction[];
-    /** Resample spacing in metres. Default: the road's own samples. */
+    /** Resample spacing in meters. Default: the road's own samples. */
     readonly step?: number;
-    /** Metres per UV unit along the road and around the profile. Default 1. */
+    /** Meters per UV unit along the road and around the profile. Default 1. */
     readonly uvScale?: number;
     /** Per-span vertex sets for Rapier convex hulls. Default true. */
     readonly hulls?: boolean;
@@ -90,7 +90,7 @@ export interface RoadWallGeometry {
 export interface PlaceRoadBarriersOptions {
     readonly side?: BarrierSide | "both";
     /**
-     * Module length along the road, metres. Centres are at least this far apart.
+     * Module length along the road, meters. Centers are at least this far apart.
      * Inner curves spread them further so the collision boxes do not overlap.
      */
     readonly length: number;
@@ -99,9 +99,9 @@ export interface PlaceRoadBarriersOptions {
      * +Y (up), +Z (forward). `2 * boxHalfExtents[2]` must not exceed `length`.
      */
     readonly boxHalfExtents: readonly [number, number, number];
-    /** Surface metres from the pavement edge to the box centre. Defaults to the lateral half-extent. */
+    /** Surface meters from the pavement edge to the box center. Defaults to the lateral half-extent. */
     readonly outward?: number;
-    /** Extra metres added between modules on top of the curvature gap. Default 0. */
+    /** Extra meters added between modules on top of the curvature gap. Default 0. */
     readonly spacing?: number;
     readonly gaps?: readonly StationRange[];
     readonly junctions?: readonly BarrierJunction[];
@@ -114,7 +114,7 @@ export interface RoadBarrierPlacement {
     readonly length: number;
     readonly boxHalfExtents: [number, number, number];
     readonly side: BarrierSide;
-    /** Station of the module centre. */
+    /** Station of the module center. */
     readonly s: number;
 }
 
@@ -200,7 +200,7 @@ function crossSection(road: BarrierRoadLike, sample: BarrierSample): SectionFram
     };
 }
 
-/** Pavement edge, then `outward` metres further out and `up` metres up the surface. */
+/** Pavement edge, then `outward` meters further out and `up` meters up the surface. */
 function sidePoint(road: BarrierRoadLike, sample: BarrierSample, side: BarrierSide, outward: number, up: number): Vec3 {
     const frame = crossSection(road, sample);
     const sign = side === "left" ? 1 : -1;
@@ -685,7 +685,7 @@ function boxArc(road: BarrierRoadLike, s: number, side: BarrierSide, outward: nu
     const sample = sampleAt(road, s);
     const frame = crossSection(road, sample);
     const sign = side === "left" ? 1 : -1;
-    // Horizontal offset of the box centre. Positive is road-left, toward a positive radius.
+    // Horizontal offset of the box center. Positive is road-left, toward a positive radius.
     const lat = sign * (frame.half + outward * frame.cos);
     const path = radius - lat;
     const inner = Math.abs(path) - halfLat * frame.cos;
@@ -731,7 +731,7 @@ function separated(a: readonly Vec2[], b: readonly Vec2[], axis: Vec2): boolean 
         b0 = Math.min(b0, d);
         b1 = Math.max(b1, d);
     }
-    // Touching counts as clear. A tenth of a millimetre of penetration does not.
+    // Touching counts as clear. A tenth of a millimeter of penetration does not.
     return a1 <= b0 + 1e-4 || b1 <= a0 + 1e-4;
 }
 

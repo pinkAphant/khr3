@@ -1,14 +1,14 @@
 import { clamp, lerp3 } from "../math.js";
 /**
  * Spline-first roads.
- * Frame: SI metres, +Y up, +Z forward. Heading 0 faces +Z; positive heading turns +Z toward +X.
+ * Frame: SI meters, +Y up, +Z forward. Heading 0 faces +Z; positive heading turns +Z toward +X.
  */
 import { childSeed, fbm2, mulberry32 } from "./random.js";
 
 export type V3 = [number, number, number];
 
 export interface RoadSample {
-  /** Arc length from the start (metres). */
+  /** Arc length from the start (meters). */
   s: number;
   pos: V3;
   /** Unit horizontal tangent [x, 0, z]. */
@@ -22,7 +22,7 @@ export interface Road {
   readonly length: number;
   /** True when the first and last control points coincide. */
   readonly closed: boolean;
-  /** Dense samples every `step` metres plus an exact terminal sample. */
+  /** Dense samples every `step` meters plus an exact terminal sample. */
   readonly samples: readonly RoadSample[];
   readonly step: number;
   /** Interpolated frame at arc length `s` (clamped when open, periodic when closed). */
@@ -30,7 +30,7 @@ export interface Road {
 }
 
 function catmull(p0: V3, p1: V3, p2: V3, p3: V3, t: number): V3 {
-  // Centripetal parameterisation (alpha = 0.5): no cusps or self-loops on sharp control polygons.
+  // Centripetal parameterization (alpha = 0.5): no cusps or self-loops on sharp control polygons.
   const d = (a: V3, b: V3) => Math.max(1e-6, Math.sqrt(Math.hypot(b[0] - a[0], b[1] - a[1], b[2] - a[2])));
   const t0 = 0, t1 = t0 + d(p0, p1), t2 = t1 + d(p1, p2), t3 = t2 + d(p2, p3);
   const u = t1 + (t2 - t1) * t;
@@ -135,13 +135,13 @@ export function roadFromPoints(points: readonly V3[], halfWidth: number, step = 
 export interface GrowRoadOptions {
   length: number;
   halfWidth: number;
-  /** Distance between control points (metres). */
+  /** Distance between control points (meters). */
   controlSpacing: number;
   /** Maximum heading change between control points (radians). */
   maxTurn: number;
   /** Maximum road grade (rise / run), e.g. 0.08 = 8 %. */
   maxGrade: number;
-  /** Height scale of the land the road climbs over (metres). */
+  /** Height scale of the land the road climbs over (meters). */
   hilliness: number;
   start?: V3;
   heading?: number;

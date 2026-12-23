@@ -39,14 +39,10 @@ import {
 export const STEP: Exact = exact(1, 0, 2);
 /** Float value of STEP in meters. */
 export const STEP_METERS = 0.25;
-/** @deprecated Use `STEP_METERS`. */
-export const STEP_METRES = STEP_METERS;
 /** MODULE is 12 steps, which is 3 m: one foundation edge. */
 export const MODULE_STEPS = 12;
 export const MODULE: Exact = scale(STEP, MODULE_STEPS);
 export const MODULE_METERS = 3;
-/** @deprecated Use `MODULE_METERS`. */
-export const MODULE_METRES = MODULE_METERS;
 
 /** n building steps (n × 0.25 m) as an exact length in meters. */
 export function steps(n: number): Exact {
@@ -58,8 +54,6 @@ export function meters(n: number): Exact {
     return fromInt(n);
 }
 
-/** @deprecated Use `meters`. */
-export const metres = meters;
 
 export interface ExactTransform {
     readonly rot: ExactMat3;
@@ -165,7 +159,7 @@ export function turtleMove(turn: number, length: Exact): ExactTransform {
 
 /**
  * The one place a building length in lattice steps becomes floating point: `n` steps, whole or a dyadic fraction of
- * a step down to a sixty-fourth (the middle of a wall, half the thickness of a slab), as metres. Every building
+ * a step down to a sixty-fourth (the middle of a wall, half the thickness of a slab), as meters. Every building
  * system (modular pieces and assemblies) converts here, or through `tToFloat` for a
  * full exact transform.
  */
@@ -177,21 +171,21 @@ export function stepsToFloat(n: number): number {
     return toFloat(exact(parts, 0, 8));
 }
 
-/** A lattice point in steps (x, level, z) as the metres Three.js and Rapier take. */
+/** A lattice point in steps (x, level, z) as the meters Three.js and Rapier take. */
 export function latticeToFloat(x: number, level: number, z: number): [number, number, number] {
     return [stepsToFloat(x), stepsToFloat(level), stepsToFloat(z)];
 }
 
-/** A length in metres as lattice steps: the way in, for a point a player aims at. */
-export function floatToSteps(metresVal: number): number {
-    return metresVal / STEP_METRES;
+/** A length in meters as lattice steps: the way in, for a point a player aims at. */
+export function floatToSteps(metersVal: number): number {
+    return metersVal / STEP_METERS;
 }
 
-/** Quantize a boundary float coordinate (such as a raycast hit, in metres) into an exact dyadic scalar at 2^-20 m resolution. */
-export function floatToExact(metresVal: number): Exact {
-    if (!Number.isFinite(metresVal))
-        throw new RangeError(`floatToExact: expected finite metres, got ${metresVal}`);
-    return exact(BigInt(Math.round(metresVal * 1048576)), 0n, 20);
+/** Quantize a boundary float coordinate (such as a raycast hit, in meters) into an exact dyadic scalar at 2^-20 m resolution. */
+export function floatToExact(metersVal: number): Exact {
+    if (!Number.isFinite(metersVal))
+        throw new RangeError(`floatToExact: expected finite meters, got ${metersVal}`);
+    return exact(BigInt(Math.round(metersVal * 1048576)), 0n, 20);
 }
 
 /** The nearest of the twelve yaws (0..11), in twelfths of a turn, to a ground direction (x, z). */
@@ -217,7 +211,7 @@ export function yawStepToQuaternion(yaw: Yaw): [number, number, number, number] 
     return mToQuaternion(rotY(yaw));
 }
 
-/** A slope that rises `rise` over a run of `run` (both in metres): how long it is, and its angle in radians. */
+/** A slope that rises `rise` over a run of `run` (both in meters): how long it is, and its angle in radians. */
 export function slopeToFloat(rise: number, run: number): { length: number; angle: number } {
     return { length: Math.hypot(rise, run), angle: Math.atan2(rise, run) };
 }
