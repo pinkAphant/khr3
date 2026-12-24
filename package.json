@@ -1,15 +1,15 @@
 {
   "name": "khr3",
-  "version": "0.20.0",
+  "version": "0.20.1",
   "private": true,
   "description": "Khronos KHR_physics_rigid_bodies & KHR_implicit_shapes for Three.js, React Three Fiber, and Rapier",
   "license": "MIT",
   "type": "module",
   "workspaces": [
     "packages/core",
+    "packages/c12",
     "packages/cad",
     "packages/r3f",
-    "packages/c12",
     "packages/roads",
     "packages/world"
   ],

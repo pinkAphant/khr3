@@ -1,6 +1,6 @@
 {
   "name": "@khr3/cad",
-  "version": "0.20.0",
+  "version": "0.20.1",
   "description": "Headless parametric geometry, shared panel topology, landmark editing and physics authoring for Three.js",
   "license": "MIT",
   "type": "module",
@@ -43,7 +43,7 @@
     "physics"
   ],
   "dependencies": {
-    "@khr3/c12": "^0.20.0",
-    "@khr3/core": "^0.20.0"
+    "@khr3/c12": "^0.20.1",
+    "@khr3/core": "^0.20.1"
   }
 }
