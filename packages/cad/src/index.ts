@@ -25,3 +25,4 @@ export * from './foils.js';
 export * from './authoring.js';
 export * from './panels.js';
 export * from './implicit.js';
+export * from './profileSolid.js';

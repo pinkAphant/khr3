@@ -51,3 +51,39 @@ export function panelSolid<Tag extends string>(hull: ControlSurface<Tag>, id: Ta
   }
   return { id, positions, triangles, sourceIds };
 }
+
+/** Split the outer skin into convex cells, keeping each sampled vertex with its inner twin.
+ * The caller groups only faces that may share a convex envelope (never across a hole). */
+export function panelCells(
+  solid: {
+    positions: readonly Triple[];
+    triangles: readonly Triple[];
+    sourceIds: readonly number[];
+  },
+  pivot: readonly number[],
+  group: (face: Triple[]) => string,
+): { name: string; vertices: Float32Array<ArrayBuffer> }[] {
+  const inner = new Map<number, Triple>();
+  solid.sourceIds.forEach((id, i) => {
+    if (id < 0) inner.set(-1 - id, solid.positions[i]!);
+  });
+  const cells = new Map<string, Set<number>>();
+  for (const face of solid.triangles) {
+    if (face.some((i) => solid.sourceIds[i]! < 0)) continue;
+    const name = group(face.map((i) => solid.positions[i]!));
+    const cell = cells.get(name) ?? new Set<number>();
+    cells.set(name, cell);
+    for (const i of face) cell.add(i);
+  }
+  return Array.from(cells, ([name, ids]) => {
+    const vertices = new Float32Array(ids.size * 6);
+    let index = 0;
+    for (const i of ids) {
+      const twin = inner.get(solid.sourceIds[i]!);
+      if (!twin) throw new RangeError('Panel vertex has no inner offset');
+      for (const point of [solid.positions[i]!, twin])
+        for (let axis = 0; axis < 3; axis++) vertices[index++] = point[axis]! - pivot[axis]!;
+    }
+    return { name, vertices };
+  });
+}

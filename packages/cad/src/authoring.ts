@@ -76,3 +76,37 @@ export function workstationSchema<T extends WorkstationSchema>(schema: T, regist
     if (!known.has(key)) throw new RangeError('Unknown archetype ' + key);
   return structuredClone(schema);
 }
+
+/** Coordinates and displacements are always in meters, even for a millimeter input. */
+export interface CadParamDescriptor extends Landmark {
+  quantity: 'length' | 'angle' | 'ratio' | 'count' | 'mass' | 'power' | 'density';
+  unit: 'mm' | 'deg' | 'ratio' | 'count' | 'kg' | 'hp' | 'kg/m³';
+  default: number;
+  step: number;
+  frame: 'asset' | 'body';
+  datum?: string;
+}
+
+export interface CadRecipeSchema {
+  key: string;
+  parameters: readonly CadParamDescriptor[];
+}
+
+/** Validate a typed edit without silently rounding user input or clamping invalid documents. */
+export function cadValue(p: CadParamDescriptor, value: number): number {
+  if (
+    ![value, p.min, p.max, p.step].every(Number.isFinite) ||
+    p.step <= 0 ||
+    value < p.min ||
+    value > p.max ||
+    ((p.unit === 'mm' || p.unit === 'count') && !Number.isSafeInteger(value))
+  )
+    throw new RangeError('Invalid ' + p.id + ' (' + p.unit + ')');
+  return value;
+}
+
+/** Only continuous gestures snap. The result follows the same validation path as typing. */
+export function dragCadParam(p: CadParamDescriptor, delta: Vector3Tuple): number {
+  const snapped = Math.round(dragLandmark(p, delta) / p.step) * p.step;
+  return cadValue(p, Math.max(p.min, Math.min(p.max, snapped)));
+}

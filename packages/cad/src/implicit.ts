@@ -1,5 +1,5 @@
 import type { KhrColliderSpec, KhrImplicitShape } from '@khr3/core';
-import { Box3, Quaternion, Vector3 } from 'three';
+import { Box3, type BufferGeometry, type Object3D, Quaternion, Vector3 } from 'three';
 
 /** Promote local convex primitives. Preserve the input on uncertainty, including concave meshes. */
 export function implicitCollider(input: KhrColliderSpec): KhrColliderSpec {
@@ -62,4 +62,75 @@ export function implicitCollider(input: KhrColliderSpec): KhrColliderSpec {
       : place({type:'capsule', radiusTop:r,radiusBottom:r,height:2*(h-r)},up);
   }
   return input;
+}
+
+type Primitive = Pick<KhrColliderSpec, 'localPosition' | 'localQuaternion'> & {
+  shape: KhrImplicitShape;
+};
+
+/** Keep analytic dimensions on the geometry, independent of object placement or reuse. */
+export function declarePrimitive(
+  geometry: BufferGeometry,
+  shape: KhrImplicitShape,
+  localPosition: Primitive['localPosition'] = [0, 0, 0],
+  localQuaternion: Primitive['localQuaternion'] = [0, 0, 0, 1],
+): void {
+  geometry.userData.cadPrimitive = { shape, localPosition, localQuaternion };
+}
+
+/** Read authored dimensions before trying to infer a primitive from sampled vertices. */
+export function primitiveCollider(
+  mesh: Object3D & { geometry: BufferGeometry },
+  body: Object3D,
+): KhrColliderSpec | undefined {
+  const g = mesh.geometry as BufferGeometry & { parameters?: Record<string, number | boolean> };
+  const p = g.parameters;
+  let shape: KhrImplicitShape | undefined;
+  if (p && g.type === 'BoxGeometry')
+    shape = { type: 'box', size: [p.width as number, p.height as number, p.depth as number] };
+  if (
+    p &&
+    g.type === 'SphereGeometry' &&
+    p.phiLength === Math.PI * 2 &&
+    p.thetaStart === 0 &&
+    p.thetaLength === Math.PI
+  )
+    shape = { type: 'sphere', radius: p.radius as number };
+  if (
+    p &&
+    g.type === 'CylinderGeometry' &&
+    p.thetaLength === Math.PI * 2 &&
+    !p.openEnded &&
+    p.radiusTop === p.radiusBottom
+  )
+    shape = {
+      type: 'cylinder',
+      radiusTop: p.radiusTop as number,
+      radiusBottom: p.radiusBottom as number,
+      height: p.height as number,
+    };
+  if (p && g.type === 'CapsuleGeometry')
+    shape = {
+      type: 'capsule',
+      radiusTop: p.radius as number,
+      radiusBottom: p.radius as number,
+      height: p.height as number,
+    };
+  const declared = g.userData.cadPrimitive as Primitive | undefined;
+  shape = declared?.shape ?? shape;
+  if (!shape) return;
+  body.updateWorldMatrix(true, false);
+  mesh.updateWorldMatrix(true, false);
+  const relative = body.matrixWorld.clone().invert().multiply(mesh.matrixWorld);
+  const pos = new Vector3(),
+    q = new Quaternion(),
+    scale = new Vector3();
+  relative.decompose(pos, q, scale);
+  if (scale.distanceToSquared(new Vector3(1, 1, 1)) > 1e-12)
+    throw new RangeError('Bake CAD scale before authoring colliders');
+  if (declared) {
+    pos.add(new Vector3(...declared.localPosition).applyQuaternion(q));
+    q.multiply(new Quaternion(...declared.localQuaternion));
+  }
+  return { shape: structuredClone(shape), localPosition: pos.toArray(), localQuaternion: q.toArray() };
 }

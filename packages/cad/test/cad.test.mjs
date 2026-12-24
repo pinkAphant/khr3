@@ -50,11 +50,42 @@ test('implicit recognition preserves offsets, material and uncertain geometry',(
     assert.equal(implicitCollider(col(geo)).shape.type,type);
 });
 
-import {workstationSchema} from '../dist/index.js';
+import {workstationSchema, cadValue, dragCadParam, declarePrimitive, primitiveCollider, panelCells, profileSolid, analyzeGeometry} from '../dist/index.js';
+import {Group, Mesh} from 'three';
 test('workstation data preserves independent extras and rejects missing keys',()=>{
   const input={domain:'marine',archetypes:['water/tug'],extras:{author:{label:'a'}}};
   const copy=workstationSchema(input,['water/tug']);
   copy.extras.author.label='b';
   assert.equal(input.extras.author.label,'a');
   assert.throws(()=>workstationSchema(input,[]));
+});
+
+test('cadValue, dragCadParam, primitiveCollider, panelCells and profileSolid uphold integer mm and open holes',()=>{
+  const param={id:'spanMm',label:'Span',position:[0,0,0],tangent:[0,0,.001],value:1200,min:800,max:2000,
+    quantity:'length',unit:'mm',default:1200,step:10,frame:'asset'};
+  assert.equal(cadValue(param,1250),1250);
+  assert.throws(()=>cadValue(param,1250.5));
+  assert.equal(dragCadParam(param,[0,0,.044]),1240);
+
+  const root=new Group(), g=new BoxGeometry(1,2,3);
+  declarePrimitive(g,{type:'box',size:[1,2,3]});
+  const m=new Mesh(g);
+  m.position.set(0,1,0);
+  root.add(m);
+  const prim=primitiveCollider(m,root);
+  assert.equal(prim.shape.type,'box');
+  assert.deepEqual(prim.localPosition,[0,1,0]);
+
+  const ring=profileSolid({name:'Ring',depthM:.08,densityKgM3:950,
+    profile:{kind:'annulus',diameterM:.48,boreM:.2,segments:12}});
+  assert.equal(ring.colliders.length,12);
+  assert.equal(ring.colliders.every(c=>c.shape.type==='convexHull'),true);
+  const diag=analyzeGeometry(ring.geometry);
+  assert.equal(diag.finite,true);
+  assert.ok(diag.signedVolume>0);
+
+  const disk=profileSolid({name:'Disk',depthM:.08,densityKgM3:950,
+    profile:{kind:'annulus',diameterM:.48,boreM:0,segments:12}});
+  assert.equal(disk.colliders.length,1);
+  assert.equal(disk.colliders[0].shape.type,'cylinder');
 });

@@ -1,3 +1,4 @@
+import { declarePrimitive } from './implicit.js';
 import * as THREE from 'three';
 import type { ShellFace, Vec2, Vec3 } from './types.js';
 import { finalizeGeometry } from './finalize.js';
@@ -53,6 +54,7 @@ export function boxPart(
     forceBoxUVs: true,
     uvTileM: 0.55,
   });
+  declarePrimitive(geo, { type: 'box', size: [...size] });
   const mesh = new THREE.Mesh(geo, material);
   mesh.name = name;
   mesh.position.set(pos[0], pos[1], pos[2]);
@@ -214,6 +216,17 @@ export function sweepPipe(
       uvTileM: 0.55,
     },
   });
+  if (points.length === 2) {
+    const axis = new THREE.Vector3(...points[1]!).sub(new THREE.Vector3(...points[0]!));
+    const height = axis.length();
+    if (height > 0)
+      declarePrimitive(
+        geo,
+        { type: 'cylinder', radiusTop: radius, radiusBottom: radius, height },
+        new THREE.Vector3(...points[0]!).addScaledVector(axis, 0.5).toArray(),
+        new THREE.Quaternion().setFromUnitVectors(new THREE.Vector3(0, 1, 0), axis.normalize()).toArray(),
+      );
+  }
   const mesh = new THREE.Mesh(geo, material);
   mesh.name = name;
   mesh.castShadow = true;
