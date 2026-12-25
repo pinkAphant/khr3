@@ -1,0 +1,296 @@
+import { Line, Matrix4, Mesh, Points, Quaternion, Vector3, type Object3D } from "three";
+import type { GLTF } from "three/examples/jsm/loaders/GLTFLoader.js";
+import { clone } from "three/examples/jsm/utils/SkeletonUtils.js";
+import type {
+  KhrLocalFrame,
+  KhrMeshBuffers,
+  KhrMotion,
+  KhrNodeJoint,
+  KhrNodePhysicsExt,
+  KhrParsedAsset,
+  KhrParsedBody,
+  KhrParsedCollider,
+  KhrParsedJoint,
+  KhrRootPhysicsExt,
+  KhrRootShapesExt,
+} from "./schema.js";
+
+function local<TBody>(body: KhrParsedBody<TBody>, node: Object3D): KhrLocalFrame {
+  const inverse = body.rotation.clone().invert();
+  return {
+    position: node.getWorldPosition(new Vector3()).sub(body.position).applyQuaternion(inverse),
+    quaternion: inverse.multiply(node.getWorldQuaternion(new Quaternion())),
+  };
+}
+
+export function readScene<TBody = unknown, TJoint = unknown>(
+  { parser, scene: sourceScene }: GLTF,
+  src: string,
+): KhrParsedAsset<TBody, TJoint> {
+  const warned = new Set<string>();
+  const label = src.startsWith("data:") ? "embedded glTF" : src.split(/[?#]/, 1)[0];
+  function warn(message: string) {
+    if (!warned.has(message)) {
+      warned.add(message);
+      console.warn(`[@khr3/core] ${label} — ${message}`);
+    }
+    return null;
+  }
+  sourceScene.updateMatrixWorld(true);
+  const scene = clone(sourceScene);
+  scene.updateMatrixWorld(true);
+  const physics: KhrRootPhysicsExt = parser.json.extensions?.KHR_physics_rigid_bodies ?? {};
+  const implicit: KhrRootShapesExt = parser.json.extensions?.KHR_implicit_shapes ?? {};
+  const nodes = new Map<number, { source: Object3D; node: Object3D; owner: KhrParsedBody<TBody> }>();
+  const meshes = new Map<number, Object3D>();
+  const bodies: KhrParsedBody<TBody>[] = [];
+  const links: { index: number; data: KhrNodeJoint }[] = [];
+  const compoundTriggers: {
+    index: number;
+    owner: KhrParsedBody<TBody>;
+    name: string;
+    childIndices: number[];
+    collisionFilter?: number;
+  }[] = [];
+  const claimedByCompound = new Set<number>();
+
+  const rawNodes: { mesh?: number; extensions?: { KHR_physics_rigid_bodies?: KhrNodePhysicsExt } }[] =
+    parser.json.nodes ?? [];
+  for (let idx = 0; idx < rawNodes.length; idx++) {
+    const trig = rawNodes[idx]?.extensions?.KHR_physics_rigid_bodies?.trigger;
+    if (trig && "nodes" in trig) {
+      for (const childIdx of trig.nodes) claimedByCompound.add(childIdx);
+    }
+  }
+
+  function body(object: Object3D, motion?: KhrMotion): KhrParsedBody<TBody> {
+    const b: KhrParsedBody<TBody> = {
+      object,
+      motion,
+      colliders: [],
+      ref: { current: null },
+      position: object.getWorldPosition(new Vector3()),
+      rotation: object.getWorldQuaternion(new Quaternion()),
+      scale: object.getWorldScale(new Vector3()),
+    };
+    bodies.push(b);
+    return b;
+  }
+
+  const fixed = body(scene);
+  function walk(source: Object3D, node: Object3D, owner: KhrParsedBody<TBody>) {
+    const assoc = parser.associations.get(source) as { nodes?: number; meshes?: number } | undefined;
+    if (assoc?.meshes !== undefined && !meshes.has(assoc.meshes)) {
+      meshes.set(assoc.meshes, source);
+    }
+    const index = assoc?.nodes;
+    if (index !== undefined) {
+      if (rawNodes[index]?.mesh !== undefined && !meshes.has(rawNodes[index].mesh!)) {
+        meshes.set(rawNodes[index].mesh!, source);
+      }
+      const ext: KhrNodePhysicsExt = rawNodes[index]?.extensions?.KHR_physics_rigid_bodies ?? {};
+      const trig = rawNodes[index]?.extensions?.KHR_physics_rigid_bodies?.trigger;
+      if (ext.motion || (trig && "nodes" in trig && owner === fixed)) owner = body(node, ext.motion);
+      nodes.set(index, { source, node, owner });
+      const { collider, trigger, joint } = ext;
+      if (trigger && "nodes" in trigger) {
+        compoundTriggers.push({
+          index,
+          owner,
+          name: node.name,
+          childIndices: trigger.nodes,
+          collisionFilter: trigger.collisionFilter,
+        });
+      }
+      const standaloneTrigger =
+        trigger && "geometry" in trigger && !claimedByCompound.has(index) ? trigger : undefined;
+      if (collider || standaloneTrigger) {
+        const scale = node.getWorldScale(new Vector3());
+        if (scale.lengthSq() > 0) {
+          const pose = { ...local(owner, node), scale, name: node.name, index };
+          if (collider) owner.colliders.push({ ...pose, data: collider, sensor: false });
+          if (standaloneTrigger) owner.colliders.push({ ...pose, data: standaloneTrigger, sensor: true });
+        }
+      }
+      if (joint) links.push({ index, data: joint });
+    }
+    source.children.forEach((child, i) => walk(child, node.children[i], owner));
+  }
+  walk(sourceScene, scene, fixed);
+
+  for (const compound of compoundTriggers) {
+    for (const childIdx of compound.childIndices) {
+      const entry = nodes.get(childIdx);
+      const childTrig = rawNodes[childIdx]?.extensions?.KHR_physics_rigid_bodies?.trigger;
+      if (!entry || !childTrig || !("geometry" in childTrig)) {
+        warn(`Node ${compound.index}: compound trigger child ${childIdx} has no geometry trigger`);
+        continue;
+      }
+      const scale = entry.node.getWorldScale(new Vector3());
+      if (scale.lengthSq() > 0) {
+        compound.owner.colliders.push({
+          ...local(compound.owner, entry.node),
+          scale,
+          name: compound.name || entry.node.name,
+          index: childIdx,
+          data: {
+            geometry: childTrig.geometry,
+            collisionFilter: compound.collisionFilter ?? childTrig.collisionFilter,
+          },
+          sensor: true,
+        });
+      }
+    }
+  }
+
+  const joints: KhrParsedJoint<TBody, TJoint>[] = links.flatMap(({ index, data }) => {
+    function skip(reason: string): never[] {
+      warn(`Node ${index}: skipped joint ${data.joint} — ${reason}`);
+      return [];
+    }
+    const a = nodes.get(index)!;
+    const b = nodes.get(data.connectedNode);
+    const definition = physics.physicsJoints?.[data.joint];
+    if (!b || a.owner === b.owner || !definition) return skip("invalid joint or connected node");
+    const free = new Set([0, 1, 2, 3, 4, 5]);
+    let bounds: [number, number] | undefined;
+    let boundedAxis: number | undefined;
+    for (const limit of definition.limits ?? []) {
+      const axes = limit.linearAxes ?? limit.angularAxes ?? [];
+      if (limit.stiffness !== undefined || (limit.damping ?? 0) !== 0) return skip("soft limits");
+      const offset = limit.angularAxes ? 3 : 0;
+      if (limit.max === 0 && (limit.min === 0 || (limit.min === undefined && axes.length > 1))) {
+        for (const i of axes) free.delete(i + offset);
+      } else {
+        if (axes.length !== 1 || bounds) return skip("coupled limits");
+        boundedAxis = axes[0] + offset;
+        bounds = [limit.min ?? -Infinity, limit.max ?? Infinity];
+      }
+    }
+    const axis = [...free][0];
+    const frameA = local(a.owner, a.node),
+      frameB = local(b.owner, b.node);
+    if (bounds && (free.size !== 1 || boundedAxis !== axis)) return skip("limits do not match the free axis");
+    const spherical = free.size === 3 && axis === 3 && free.has(4) && free.has(5);
+    if (free.size !== 0 && !spherical) {
+      if (free.size !== 1) return skip("unsupported axes");
+      const dirA = new Vector3().setComponent(axis % 3, 1).applyQuaternion(frameA.quaternion);
+      const dirB = new Vector3().setComponent(axis % 3, 1).applyQuaternion(frameB.quaternion);
+      const needsFullFrameMatch =
+        axis < 3 || bounds !== undefined || (definition.drives ?? []).some((d) => d.positionTarget !== undefined);
+      if (needsFullFrameMatch ? frameA.quaternion.angleTo(frameB.quaternion) > 1e-4 : dirA.angleTo(dirB) > 1e-4)
+        return skip("unsupported axes or mismatched frames");
+    }
+    let drives = definition.drives ?? [];
+    if (
+      drives.length > 1 ||
+      drives.some(
+        (d) => free.size !== 1 || d.axis + (d.type === "angular" ? 3 : 0) !== axis || d.maxForce !== undefined,
+      )
+    ) {
+      warn(`Node ${index}: skipped motor on joint ${data.joint} — unsupported axis, drive count or force cap`);
+      drives = [];
+    }
+    return [
+      {
+        index,
+        name: a.node.name || b.node.name,
+        ref: { current: null },
+        first: a.owner,
+        second: b.owner,
+        contacts: data.enableCollision ?? false,
+        a: frameA,
+        b: frameB,
+        spherical,
+        axis,
+        bounds,
+        drives,
+      },
+    ];
+  });
+
+  for (const { motion, object, scale } of bodies) {
+    if (!motion) continue;
+    object.removeFromParent();
+    object.position.set(0, 0, 0);
+    object.quaternion.identity();
+    object.scale.copy(scale);
+    object.updateMatrix();
+  }
+  if (!fixed.colliders.length && !joints.some((j) => j.first === fixed || j.second === fixed)) bodies.shift();
+  return { scene, nodes, meshes, bodies, joints, physics, shapes: implicit.shapes, parser, warn };
+}
+
+export function extractColliderBuffers<TBody, TJoint>(
+  item: KhrParsedCollider,
+  asset: KhrParsedAsset<TBody, TJoint>,
+): KhrMeshBuffers | string | undefined {
+  const { data, scale } = item;
+  const geo = data.geometry;
+  if (!geo) return undefined;
+  const shape = geo.shape === undefined ? undefined : asset.shapes?.[geo.shape];
+  const [x, , z] = scale.toArray().map(Math.abs);
+  if (shape?.type === "plane") {
+    const { sizeX, sizeZ, doubleSided } = shape.plane ?? {};
+    if (!sizeX || !sizeZ) return "infinite plane";
+    const w = (sizeX * x) / 2,
+      d = (sizeZ * z) / 2;
+    return {
+      points: new Float32Array([-w, 0, -d, w, 0, -d, w, 0, d, -w, 0, d]),
+      indices: new Uint32Array(doubleSided ? [0, 2, 1, 0, 3, 2, 0, 1, 2, 0, 2, 3] : [0, 2, 1, 0, 3, 2]),
+    };
+  }
+  const target =
+    geo.shape !== undefined
+      ? undefined
+      : geo.node !== undefined
+        ? asset.nodes.get(geo.node)?.source
+        : geo.mesh !== undefined
+          ? asset.meshes.get(geo.mesh)
+          : undefined;
+  if (!target) return undefined;
+  const vertices: number[] = [],
+    indices: number[] = [];
+  const v = new Vector3();
+  function collect(part: Object3D, transform: Matrix4): string | undefined {
+    if (part instanceof Mesh || (geo.convexHull && (part instanceof Line || part instanceof Points))) {
+      const error = append(part, transform);
+      if (error) return error;
+    }
+    for (const child of part.children) {
+      const error = collect(child, transform.clone().multiply(child.matrix));
+      if (error) return error;
+    }
+  }
+  function append(part: Mesh | Line | Points, transform: Matrix4) {
+    const { geometry } = part;
+    const { index, attributes } = geometry;
+    if (!attributes.position) return "mesh primitive has no POSITION";
+    const offset = vertices.length / 3;
+    for (let i = 0; i < attributes.position.count; i++) {
+      if (part instanceof Mesh) part.getVertexPosition(i, v);
+      else v.fromBufferAttribute(attributes.position, i);
+      v.applyMatrix4(transform);
+      vertices.push(v.x, v.y, v.z);
+    }
+    if (geo.convexHull) return;
+    const count = index?.count ?? attributes.position.count;
+    const flipWinding = transform.determinant() < 0;
+    if (flipWinding && count % 3 === 0) {
+      for (let i = 0; i < count; i += 3) {
+        const i0 = offset + (index ? index.getX(i) : i);
+        const i1 = offset + (index ? index.getX(i + 1) : i + 1);
+        const i2 = offset + (index ? index.getX(i + 2) : i + 2);
+        indices.push(i0, i2, i1);
+      }
+    } else {
+      for (let i = 0; i < count; i++) {
+        indices.push(offset + (index ? index.getX(i) : i));
+      }
+    }
+  }
+  const error = collect(target, new Matrix4().makeScale(scale.x, scale.y, scale.z));
+  if (error) return error;
+  if (!vertices.length) return "empty collider mesh";
+  return { points: new Float32Array(vertices), indices: new Uint32Array(indices) };
+}
