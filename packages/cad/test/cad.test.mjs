@@ -8,10 +8,8 @@ import {
   panelSolid,
   panelCells,
   dragLandmark,
-  boxMassProperties,
   drivenAxis,
   implicitCollider,
-  workstationSchema,
   cadValue,
   dragCadParam,
   declarePrimitive,
@@ -70,14 +68,15 @@ test('landmark motion projects and clamps in model space', () => {
   assert.throws(() => dragLandmark({ ...h, tangent: [0, 0, 0] }, [0, 0, 1]));
 });
 
-test('SI box mass properties, bounded driven travel, and invalid inputs', () => {
-  assert.deepEqual(boxMassProperties([1, 1, 1], 6), { mass: 6, inertiaDiagonal: [1, 1, 1] });
-  assert.throws(() => boxMassProperties([1, 1, 1], -1));
+test('bounded and unbounded driven travel, and invalid inputs', () => {
   const spec = { kind: 'prismatic', axis: [0, -2, 0], limits: [0, 0.35], positionTarget: 1, stiffness: 80, damping: 10 };
   const joint = drivenAxis(spec);
   assert.equal(joint.drive.positionTarget, 0.35);
   assert.equal(joint.drive.type, 'linear');
   assert.deepEqual(joint.axis, [0, -1, 0]);
+  const spin = drivenAxis({ kind: 'revolute', axis: [1, 0, 0], velocityTarget: 15, stiffness: 0, damping: 4 });
+  assert.equal(spin.limits, null);
+  assert.equal(spin.drive.velocityTarget, 15);
   assert.throws(() => drivenAxis({ ...spec, limits: [1, 0] }));
 });
 
@@ -99,14 +98,6 @@ test('implicit recognition preserves offsets, material and uncertain geometry', 
     [new CylinderGeometry(1, 1, 2, 6), 'convexHull'],
   ])
     assert.equal(implicitCollider(col(geo)).shape.type, type);
-});
-
-test('workstation data preserves independent extras and rejects missing keys', () => {
-  const input = { domain: 'industrial', archetypes: ['prop/crate'], extras: { author: { label: 'a' } } };
-  const copy = workstationSchema(input, ['prop/crate']);
-  copy.extras.author.label = 'b';
-  assert.equal(input.extras.author.label, 'a');
-  assert.throws(() => workstationSchema(input, []));
 });
 
 test('cadValue, dragCadParam, primitiveCollider, panelCells and profileSolid uphold SI units and open holes', () => {

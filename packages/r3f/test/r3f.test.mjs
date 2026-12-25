@@ -562,4 +562,39 @@ test("r3f 9: kinematicVelocity bodies with non-zero KHR mass stay kinematic with
   assert.ok(platform.translation().y > 0.5, `kinematicVelocity platform moved upward (y=${platform.translation().y})`);
   assert.ok(probe.translation().z > 1.0, `sphere flew cleanly through open doorway cutout (z=${probe.translation().z})`);
   await scene.unmount();
+
+  // Verify explicit inertiaDiagonal scales by s^2 on uniformly scaled rigid-body nodes
+  const scaledRoot = new THREE.Scene();
+  const scaledInertNode = new THREE.Object3D();
+  scaledInertNode.name = "ScaledInertia";
+  scaledInertNode.scale.set(2, 2, 2);
+  scaledRoot.add(scaledInertNode);
+  const scaledGlb = await exportKhrGlb(scaledRoot, [
+    {
+      nodeName: "ScaledInertia",
+      motion: { mass: 10, inertiaDiagonal: [1, 2, 3] },
+      collider: { shape: { type: "box", size: [1, 1, 1] } },
+    },
+  ]);
+  let scaledAsset;
+  let resolveScaled;
+  const scaledReady = new Promise((r) => {
+    resolveScaled = r;
+  });
+  const scaledScene = await mount(
+    physics([
+      createElement(r3fPkg.KhrGlb, {
+        src: toDataUri(scaledGlb),
+        onAsset: (v) => {
+          scaledAsset = v;
+          resolveScaled(v);
+        },
+      }),
+    ]),
+  );
+  await scaledReady;
+  const siBody = scaledAsset.bodies[0].ref.current;
+  const pI = [siBody.principalInertia().x, siBody.principalInertia().y, siBody.principalInertia().z].sort((a, b) => a - b);
+  assert.ok(Math.abs(pI[0] - 4) < 1e-4 && Math.abs(pI[1] - 8) < 1e-4 && Math.abs(pI[2] - 12) < 1e-4);
+  await scaledScene.unmount();
 });

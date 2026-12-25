@@ -1,24 +1,27 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import * as T from 'three';
-import { bakeKhrClearance, loadKhrGlb, taperedCapsuleMassProperties, validateKhrGlb } from '@khr3/core';
+import {
+  bakeKhrClearance,
+  disposeSceneResources,
+  loadKhrGlb,
+  parseGlbJson,
+  taperedCapsuleMassProperties,
+  validateKhrGlb,
+} from '@khr3/core';
 import {
   analyzeGeometry,
   cadValue,
   computeSurfaceOffsets,
   createKhrAsset,
   declarePrimitive,
-  disposeObjectTree,
   dragCadParam,
   drivenAxis,
   implicitGeometry,
   implicitMesh,
   implicitVolume,
-  panelColliders,
-  panelGeometry,
   panelPayload,
   panelSolid,
-  panelVolume,
   primitiveCollider,
   profileSolid,
 } from '../dist/index.js';
@@ -92,7 +95,6 @@ test('construction dimensions survive nested rotated placements, cones/frustums 
     if (type === 'capsule' || type === 'cylinder') assert.equal(shape.height, 1.2);
   }
 
-  // declarePrimitive clones input descriptor against external mutation
   const rawShape = { type: 'box', size: [1, 2, 3] };
   const gDecl = new T.BufferGeometry();
   declarePrimitive(gDecl, rawShape);
@@ -105,7 +107,7 @@ test('construction dimensions survive nested rotated placements, cones/frustums 
   const torus = new T.Mesh(new T.TorusGeometry(0.5, 0.1, 8, 16), material);
   mount.add(torus);
   assert.equal(primitiveCollider(torus, body), undefined);
-  disposeObjectTree(body);
+  disposeSceneResources(body);
 });
 
 test('profileSolid remains closed 2-manifold across collinear cuts and C12 segment counts', () => {
@@ -159,7 +161,7 @@ test('profileSolid remains closed 2-manifold across collinear cuts and C12 segme
   plate.geometry.dispose();
 });
 
-test('implicitGeometry builds all KHR_implicit_shapes variants including tapered capsules, and createKhrAsset exports valid KHR GLBs without overriding Parry inertia', async () => {
+test('implicitGeometry builds all KHR_implicit_shapes variants including tapered capsules, and createKhrAsset exports true fixed static bodies + Parry-derived inertia', async () => {
   const tapered = { type: 'capsule', height: 0.6, radiusBottom: 0.35, radiusTop: 0.2 };
   const geo = implicitGeometry(tapered, { radialSegments: 64, capSegments: 24 });
   const meshVol = analyzeGeometry(geo).signedVolume;
@@ -183,17 +185,14 @@ test('implicitGeometry builds all KHR_implicit_shapes variants including tapered
     faceTags: ['panel', 'panel'],
   };
   const panel = panelSolid(surface, 'panel', 0.04);
-  const pCols = panelColliders(panel, [0, 0, 0], () => 'Hull_0', { friction: 0.6 });
-  assert.equal(pCols.length, 1);
-  assert.equal(pCols[0].shape.type, 'convexHull');
-  const pGeo = panelGeometry(panel);
-  const pDiag = analyzeGeometry(pGeo);
+  const pPayload = panelPayload(panel, { densityKgM3: 1000, colliderMaterial: { friction: 0.6 } });
+  assert.equal(pPayload.colliders.length, 1);
+  assert.equal(pPayload.colliders[0].shape.type, 'convexHull');
+  const pDiag = analyzeGeometry(pPayload.geometry);
   assert.equal(pDiag.boundaryEdgeKeys.length, 0);
   assert.equal(pDiag.nonManifoldEdgeKeys.length, 0);
   assert.ok(Math.abs(pDiag.signedVolume - 0.04) < 1e-6);
-  pGeo.dispose();
 
-  const asset = createKhrAsset('DoorAssembly');
   const mixed = createKhrAsset('MixedMass');
   mixed.addBody('Mixed', {
     motion: 'dynamic',
@@ -208,9 +207,9 @@ test('implicitGeometry builds all KHR_implicit_shapes variants including tapered
     ],
   });
   const mixedGlb = await mixed.toGlb();
-  const mixedBundle = await loadKhrGlb(mixedGlb, { dracoDecoderPath: false, ktx2TranscoderPath: false });
-  assert.equal(mixedBundle.bodies[0].mass, 1000);
-  disposeObjectTree(mixed.scene);
+  const mixedAsset = await loadKhrGlb(mixedGlb);
+  assert.equal(mixedAsset.bodies[0].motion.mass, 1000);
+  disposeSceneResources(mixed.scene);
 
   const badDensity = createKhrAsset('BadDensity');
   assert.throws(
@@ -218,11 +217,14 @@ test('implicitGeometry builds all KHR_implicit_shapes variants including tapered
       badDensity.addBody('HullBody', {
         motion: 'dynamic',
         density: 500,
-        colliders: pCols,
+        colliders: pPayload.colliders,
       }),
     /mesh colliders/,
   );
-  disposeObjectTree(badDensity.scene);
+  pPayload.geometry.dispose();
+  disposeSceneResources(badDensity.scene);
+
+  const asset = createKhrAsset('DoorAssembly');
   const frame = profileSolid({
     name: 'Frame',
     depthM: 0.12,
@@ -253,35 +255,35 @@ test('implicitGeometry builds all KHR_implicit_shapes variants including tapered
   const report = validateKhrGlb(glb);
   assert.equal(report.valid, true, report.issues.join('; '));
 
-  const bundle = await loadKhrGlb(glb, { dracoDecoderPath: false, ktx2TranscoderPath: false });
-  assert.equal(bundle.bodies.length, 2);
-  assert.equal(bundle.triggers.length, 1);
-  const frameBody = bundle.bodies.find((b) => b.nodeName === 'Frame');
-  const doorBody = bundle.bodies.find((b) => b.nodeName === 'Door');
-  assert.equal(frameBody.colliders.length, 3);
-  assert.ok(frameBody.colliders.every((c) => c.shape.type === 'convexHull'));
+  const parsed = await loadKhrGlb(glb);
+  assert.equal(parsed.bodies.length, 2);
+  const fixedBody = parsed.bodies.find((b) => !b.motion);
+  const doorBody = parsed.bodies.find((b) => b.object.name === 'Door');
+  assert.ok(fixedBody, 'compound fixed body has motion === undefined (genuine RigidBodyType.Fixed)');
+  const solidFixedCols = fixedBody.colliders.filter((c) => !c.sensor);
+  const sensors = fixedBody.colliders.filter((c) => c.sensor);
+  assert.equal(solidFixedCols.length, 3);
+  assert.ok(solidFixedCols.every((c) => c.data.geometry.convexHull === true));
+  assert.equal(sensors.length, 1);
   assert.equal(doorBody.colliders.length, 2);
   assert.deepEqual(
-    doorBody.colliders.map((c) => c.shape.type),
+    doorBody.colliders.map((c) => parsed.shapes[c.data.geometry.shape].type),
     ['box', 'capsule'],
   );
-  // Verify scalar mass is written and inertiaDiagonal/inertiaOrientation are left undefined for Parry to derive natively
   const expectedMass = (0.88 * 2.03 * 0.04 + exactVol) * 600;
-  assert.ok(Math.abs(doorBody.mass - expectedMass) < 1e-9);
-  assert.equal(doorBody.inertiaDiagonal, undefined);
-  assert.equal(doorBody.inertiaOrientation, undefined);
-  assert.equal(doorBody.centerOfMass, undefined);
+  assert.ok(Math.abs(doorBody.motion.mass - expectedMass) < 1e-9);
+  assert.equal(doorBody.motion.inertiaDiagonal, undefined);
+  assert.equal(doorBody.motion.inertiaOrientation, undefined);
+  assert.equal(doorBody.motion.centerOfMass, undefined);
 
-  const clearance = bakeKhrClearance(bundle);
+  const clearance = bakeKhrClearance(parsed);
   assert.equal(clearance.solid.length, 5);
   assert.ok(clearance.clearance.length > 0);
-  assert.equal(frameBody.isKinematic, true, 'compound fixed body groups child colliders via zero-velocity kinematic root');
 
-  disposeObjectTree(asset.scene);
+  disposeSceneResources(asset.scene);
 });
 
 test('computeSurfaceOffsets, panelPayload, polygon profileSolid, unbounded drivenAxis, and addSocket author full articulated multi-panel rigs', async () => {
-  // 90-degree L-crease shared control surface split into static Cab and hinged Hood
   const positions = [
     [-0.5, 0.0, 0.0],
     [0.5, 0.0, 0.0],
@@ -298,7 +300,6 @@ test('computeSurfaceOffsets, panelPayload, polygon profileSolid, unbounded drive
   ];
   const offsets = computeSurfaceOffsets(positions, triangles);
   assert.equal(offsets.length, 6);
-  // Crease vertices (2 and 3) meet at 90 deg -> miter factor 1 / cos(45 deg) = sqrt(2), so |offset| ≈ sqrt(2)
   assert.ok(Math.abs(Math.hypot(...offsets[2]) - Math.SQRT2) < 1e-6);
 
   const surface = {
@@ -309,7 +310,6 @@ test('computeSurfaceOffsets, panelPayload, polygon profileSolid, unbounded drive
   };
   const cabSolid = panelSolid(surface, 'cab', 0.02);
   const hoodSolid = panelSolid(surface, 'hood', 0.02);
-  // Shared seam vertices (2, 3, -3, -4) match identically across both extruded solids
   for (const srcId of [2, 3, -3, -4]) {
     assert.deepEqual(
       cabSolid.positions[cabSolid.sourceIds.indexOf(srcId)],
@@ -322,9 +322,7 @@ test('computeSurfaceOffsets, panelPayload, polygon profileSolid, unbounded drive
   const hoodPayload = panelPayload(hoodSolid, { pivot: hoodPivot, densityKgM3: 2700 });
   assert.deepEqual(hoodPayload.geometry.userData.sourceIds, hoodSolid.sourceIds);
   assert.ok(hoodPayload.mass > 0 && cabPayload.mass > 0);
-  assert.equal(panelVolume(hoodSolid, 2700, hoodPivot).mass, hoodPayload.mass);
 
-  // Convex polygon profileSolid emits 1 convex cell; concave L-polygon decomposes into closed 2-manifold convex cells
   const wedge = profileSolid({
     name: 'BumperWedge',
     depthM: 0.9,
@@ -359,7 +357,9 @@ test('computeSurfaceOffsets, panelPayload, polygon profileSolid, unbounded drive
       ],
     },
   });
-  assert.ok(lBracket.cells.length >= 2);
+  assert.equal(lBracket.cells.length, 2);
+  assert.equal(lBracket.geometry.getAttribute('normal'), undefined, 'glTF §3.7.2.1 flat shading omits normal attribute');
+  assert.equal(hoodPayload.geometry.getAttribute('normal'), undefined, 'panelPayload omits normal attribute');
   assert.equal(analyzeGeometry(lBracket.geometry).boundaryEdgeKeys.length, 0);
 
   const rig = createKhrAsset('ArticulatedRig');
@@ -384,7 +384,6 @@ test('computeSurfaceOffsets, panelPayload, polygon profileSolid, unbounded drive
       ...drivenAxis({ kind: 'revolute', axis: [-1, 0, 0], limits: [0, 1.1], stiffness: 90, damping: 12 }),
     },
   });
-  // Unbounded continuous motor (limits omitted) + convexHull trigger
   rig.addBody('FanRotor', {
     position: [0, 0.3, 0.2],
     motion: 'dynamic',
@@ -404,21 +403,27 @@ test('computeSurfaceOffsets, panelPayload, polygon profileSolid, unbounded drive
   const glb = await rig.toGlb({ tune: { massScale: 1 } });
   const validation = validateKhrGlb(glb);
   assert.equal(validation.valid, true, validation.issues.join('; '));
-  const loaded = await loadKhrGlb(glb, { dracoDecoderPath: false, ktx2TranscoderPath: false });
-  const cabBody = loaded.bodies.find((b) => b.nodeName === 'Cab');
-  assert.equal(cabBody.isKinematic, true);
-  assert.equal(cabBody.colliders.length, 2);
+  const loaded = await loadKhrGlb(glb);
+  const fixedCab = loaded.bodies.find((b) => !b.motion);
+  assert.ok(fixedCab);
+  assert.equal(fixedCab.colliders.filter((c) => !c.sensor).length, 2);
+  assert.equal(fixedCab.colliders.filter((c) => c.sensor).length, 1);
+  assert.equal(fixedCab.colliders.find((c) => c.sensor).data.geometry.convexHull, true);
   assert.equal(loaded.scene.getObjectByName('Cab').userData.role, 'chassis');
   assert.equal(loaded.scene.getObjectByName('IK_HoodLatch').userData.socketKind, 'latch');
-  const hoodBody = loaded.bodies.find((b) => b.nodeName === 'Hood');
+
+  const hoodBody = loaded.bodies.find((b) => b.object.name === 'Hood');
   const expectedHoodMass = hoodPayload.mass + implicitVolume({ type: 'sphere', radius: 0.03 }) * 1000;
-  assert.ok(Math.abs(hoodBody.mass - expectedHoodMass) < 1e-6);
-  const fanBody = loaded.bodies.find((b) => b.nodeName === 'FanRotor');
-  assert.equal(fanBody.joint.limits, null);
-  assert.equal(fanBody.joint.drives[0].velocityTarget, 20);
-  assert.equal(loaded.triggers.length, 1);
-  assert.equal(loaded.triggers[0].shape.type, 'convexHull');
+  assert.ok(Math.abs(hoodBody.motion.mass - expectedHoodMass) < 1e-6);
+
+  const fanJoint = loaded.joints.find((j) => j.second.object.name === 'FanRotor');
+  assert.equal(fanJoint.bounds, undefined);
+  assert.equal(fanJoint.drives[0].velocityTarget, 20);
+
+  const rawGltf = parseGlbJson(glb);
+  const cabMeshIdx = rawGltf.nodes.find((n) => n.name === 'Cab_Mesh_0').mesh;
+  assert.equal('NORMAL' in rawGltf.meshes[cabMeshIdx].primitives[0].attributes, false);
 
   lBracket.geometry.dispose();
-  disposeObjectTree(rig.scene);
+  disposeSceneResources(rig.scene);
 });

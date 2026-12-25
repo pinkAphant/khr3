@@ -437,25 +437,106 @@ function buildRiverFromPlan(
         };
     }
 
+    interface CenterlineLeaf {
+        readonly x0: number;
+        readonly x1: number;
+        readonly z0: number;
+        readonly z1: number;
+        readonly ax: number;
+        readonly az: number;
+        readonly ux: number;
+        readonly uz: number;
+        readonly lenSq: number;
+        readonly s0: number;
+        readonly ds: number;
+    }
+    type CenterlineTree =
+        | CenterlineLeaf
+        | {
+            readonly x0: number;
+            readonly x1: number;
+            readonly z0: number;
+            readonly z1: number;
+            readonly left: CenterlineTree;
+            readonly right: CenterlineTree;
+        };
+
+    const segLeaves: CenterlineLeaf[] = [];
+    for (let i = 1; i < n; i++) {
+        const a = samples[i - 1]!, b = samples[i]!;
+        const ax = a.pos[0], az = a.pos[2];
+        const bx = b.pos[0], bz = b.pos[2];
+        const ux = bx - ax, uz = bz - az;
+        segLeaves.push({
+            x0: Math.min(ax, bx),
+            x1: Math.max(ax, bx),
+            z0: Math.min(az, bz),
+            z1: Math.max(az, bz),
+            ax,
+            az,
+            ux,
+            uz,
+            lenSq: ux * ux + uz * uz,
+            s0: a.s,
+            ds: b.s - a.s,
+        });
+    }
+
+    function buildCenterlineTree(lo: number, hi: number): CenterlineTree {
+        if (hi - lo === 1) return segLeaves[lo]!;
+        const mid = (lo + hi) >> 1;
+        const left = buildCenterlineTree(lo, mid);
+        const right = buildCenterlineTree(mid, hi);
+        return {
+            x0: Math.min(left.x0, right.x0),
+            x1: Math.max(left.x1, right.x1),
+            z0: Math.min(left.z0, right.z0),
+            z1: Math.max(left.z1, right.z1),
+            left,
+            right,
+        };
+    }
+
+    const centerlineTree = segLeaves.length > 0 ? buildCenterlineTree(0, segLeaves.length) : null;
+
+    function boxLowerDistSq(node: CenterlineTree, x: number, z: number): number {
+        const dx = x < node.x0 ? node.x0 - x : x > node.x1 ? x - node.x1 : 0;
+        const dz = z < node.z0 ? node.z0 - z : z > node.z1 ? z - node.z1 : 0;
+        return dx * dx + dz * dz;
+    }
+
     function projectCenterline(x: number, z: number): { s: number; distSq: number } {
         if (!Number.isFinite(x) || !Number.isFinite(z)) {
             throw new RangeError("Coordinates must be finite");
         }
+        if (!centerlineTree) return { s: 0, distSq: Infinity };
         let bestS = 0;
         let bestDistSq = Infinity;
-        for (let i = 1; i < n; i++) {
-            const a = samples[i - 1]!, b = samples[i]!;
-            const ux = b.pos[0] - a.pos[0], uz = b.pos[2] - a.pos[2];
-            const lenSq = ux * ux + uz * uz;
-            const t = lenSq > 1e-12 ? clamp(((x - a.pos[0]) * ux + (z - a.pos[2]) * uz) / lenSq, 0, 1) : 0;
-            const px = a.pos[0] + ux * t;
-            const pz = a.pos[2] + uz * t;
+        function search(node: CenterlineTree): void {
+            if (boxLowerDistSq(node, x, z) > bestDistSq) return;
+            if ("left" in node) {
+                const dL = boxLowerDistSq(node.left, x, z);
+                const dR = boxLowerDistSq(node.right, x, z);
+                if (dL <= dR) {
+                    search(node.left);
+                    if (dR <= bestDistSq) search(node.right);
+                } else {
+                    search(node.right);
+                    if (dL <= bestDistSq) search(node.left);
+                }
+                return;
+            }
+            const t = node.lenSq > 1e-12 ? clamp(((x - node.ax) * node.ux + (z - node.az) * node.uz) / node.lenSq, 0, 1) : 0;
+            const px = node.ax + node.ux * t;
+            const pz = node.az + node.uz * t;
             const dSq = (x - px) * (x - px) + (z - pz) * (z - pz);
-            if (dSq < bestDistSq) {
+            // Tie-break toward earlier station `<` identically to sequential scan
+            if (dSq < bestDistSq || (dSq === bestDistSq && node.s0 + node.ds * t < bestS)) {
                 bestDistSq = dSq;
-                bestS = a.s + (b.s - a.s) * t;
+                bestS = node.s0 + node.ds * t;
             }
         }
+        search(centerlineTree);
         return { s: bestS, distSq: bestDistSq };
     }
 

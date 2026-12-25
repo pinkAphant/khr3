@@ -63,15 +63,11 @@ test("core 2: official Khronos glTF_Physics GLB fixtures validate and parse clea
     const report = validateKhrGlb(bytes);
     assert.equal(report.valid, true, `${name} validation issues: ${report.issues.join("; ")}`);
 
-    const bundle = await loadKhrGlb(bytes, { dracoDecoderPath: false, ktx2TranscoderPath: false });
-    assert.ok(bundle.bodies.length > 0, `${name} has rigid bodies`);
-
-    const gltf = await parseGltfHeadless(bytes);
-    const parsed = readScene(gltf, name);
-    assert.ok(parsed.bodies.length > 0, `${name} readScene produced bodies`);
-    for (const body of parsed.bodies) {
+    const asset = await loadKhrGlb(bytes);
+    assert.ok(asset.bodies.length > 0, `${name} has rigid bodies`);
+    for (const body of asset.bodies) {
       for (const col of body.colliders) {
-        const buf = extractColliderBuffers(col, parsed);
+        const buf = extractColliderBuffers(col, asset);
         assert.notEqual(typeof buf, "string", `${name} collider ${col.name} extraction error: ${buf}`);
       }
     }
@@ -125,16 +121,16 @@ test("core 3: exportKhrGlb preserves scene/node userData and spec extras end-to-
 
   const valid = validateKhrGlb(glb);
   assert.equal(valid.valid, true, valid.issues.join("; "));
-  const reloaded = await loadKhrGlb(new Uint8Array(glb), { dracoDecoderPath: false, ktx2TranscoderPath: false });
+  const reloaded = await loadKhrGlb(new Uint8Array(glb));
   assert.equal(reloaded.bodies.length, 2);
   assert.equal(reloaded.joints.length, 1);
   assert.equal(reloaded.scene.userData.biome, "archipelago");
   assert.equal(reloaded.scene.userData.customSceneExtra, "world-ok");
 
-  const armBody = reloaded.bodies.find((b) => b.nodeName === "Arm");
+  const armBody = reloaded.bodies.find((b) => b.object.name === "Arm");
   assert.equal(armBody.object.userData.customSpecExtra, "preserved");
   assert.deepEqual(armBody.object.userData.ecctrl, { radius: 0.33, springK: 24000 });
-  assert.deepEqual(reloaded.scene.getObjectByName("wheel_fl")?.userData.ecctrl, {
+  assert.deepEqual(armBody.object.getObjectByName("wheel_fl")?.userData.ecctrl, {
     steer: true,
     drive: true,
     travel: 0.22,
@@ -417,32 +413,22 @@ test("core 5: Kolmo pickup.glb preserves all 9 bodies, 8 hinge joints, scene tun
   const report = validateKhrGlb(bytes);
   assert.equal(report.valid, true, report.issues.join("; "));
 
-  const loaded = await loadKhrGlb(bytes, { dracoDecoderPath: false, ktx2TranscoderPath: false });
+  const loaded = await loadKhrGlb(bytes);
   assert.equal(loaded.bodies.length, 9);
   assert.equal(loaded.joints.length, 8);
   assert.ok(loaded.scene.userData.tune, "scene.userData.tune preserved");
   assert.ok(loaded.scene.userData.ikSockets, "scene.userData.ikSockets preserved");
   assert.ok(loaded.scene.userData.ikSocketPoses, "scene.userData.ikSocketPoses preserved");
 
+  const chassis = loaded.bodies.find((b) => b.object.name === "Chassis");
+  assert.ok(chassis);
   for (const wheelName of ["wheel_fl", "wheel_fr", "wheel_rl", "wheel_rr"]) {
-    const wheelObj = loaded.scene.getObjectByName(wheelName);
+    const wheelObj =
+      loaded.scene.getObjectByName(wheelName) ??
+      loaded.bodies.map((b) => b.object.getObjectByName(wheelName)).find(Boolean);
     assert.ok(wheelObj?.userData?.ecctrl, `${wheelName} userData.ecctrl preserved in loadKhrGlb`);
     assert.ok(wheelObj.userData.ecctrl.springK > 0 && wheelObj.userData.ecctrl.dampingC > 0);
     assert.ok(wheelObj.userData.ecctrl.radius > 0 && wheelObj.userData.ecctrl.travel > 0);
-  }
-
-  const gltf = await parseGltfHeadless(bytes);
-  const parsed = readScene(gltf, "pickup.glb");
-  assert.equal(parsed.bodies.length, 9);
-  assert.equal(parsed.joints.length, 8);
-  assert.ok(parsed.scene.userData.tune, "readScene preserves scene.userData.tune");
-  assert.ok(parsed.scene.userData.ikSockets, "readScene preserves scene.userData.ikSockets");
-  const chassis = parsed.bodies.find((b) => b.object.name === "Chassis");
-  assert.ok(chassis);
-  for (const wheelName of ["wheel_fl", "wheel_fr", "wheel_rl", "wheel_rr"]) {
-    const wheelObj = parsed.scene.getObjectByName(wheelName);
-    assert.ok(wheelObj?.userData?.ecctrl, `${wheelName} userData.ecctrl preserved in readScene`);
-    assert.ok(wheelObj.userData.ecctrl.springK > 0 && wheelObj.userData.ecctrl.dampingC > 0);
   }
 });
 
@@ -653,10 +639,7 @@ test("core 9: bakeKhrClearance guards unbounded limits, avoids s^2 double-scalin
   // 4. Unbounded / one-sided limit [0, Infinity] does not hang or throw
   const infBundle = {
     ...drawerBundle,
-    bodies: drawerBundle.bodies.map((b) =>
-      b.joint ? { ...b, joint: { ...b.joint, limits: [0, Infinity] } } : b,
-    ),
-    joints: (drawerBundle.joints ?? []).map((j) => ({ ...j, limits: [0, Infinity] })),
+    joints: drawerBundle.joints.map((j) => ({ ...j, bounds: [0, Infinity] })),
   };
   const infBaked = bakeKhrClearance(infBundle);
   assert.equal(infBaked.solid.length, 2);
@@ -717,7 +700,7 @@ test("core 10: exportKhrGlb and validateKhrGlb reject self-connected joints", as
   );
 });
 
-test("core 11: orientTree preserves reversed parent->child sweep parity with Rapier, and scaleColliderShape preserves shared buffers & trimesh winding", async () => {
+test("core 11: bakeKhrClearance preserves reversed parent->child sweep parity, extractColliderBuffers preserves shared buffers & trimesh winding, and compressed PNG DataTexture + antipodal [0, -1, 0] axis round-trip cleanly", async () => {
   // Asymmetric limits [0, pi/2] authored on static Base connected to dynamic Arm along +Y:
   // Reversing (anchor1<->anchor2, frame1<->frame2, axis -> -axis) keeps limits [0, pi/2] identical in sign
   // because R(-axis, +q) = R(+axis, -q), so sweeping +q in [0, pi/2] around -Y moves +X to (0, 0, +0.5) (+Z, not -Z).
@@ -751,9 +734,8 @@ test("core 11: orientTree preserves reversed parent->child sweep parity with Rap
   ]);
 
   const bundle = await loadKhrGlb(glb);
-  const armBody = bundle.bodies.find((b) => b.nodeName === "AsymArm");
-  assert.ok(armBody?.joint);
-  assert.deepEqual(armBody.joint.limits, [0, Math.PI / 2]);
+  assert.equal(bundle.joints.length, 1);
+  assert.deepEqual(bundle.joints[0].bounds, [0, Math.PI / 2]);
   const baked = bakeKhrClearance(bundle);
   assert.ok(Math.max(...baked.clearance.map((b) => b.center[2])) > 0.35, "sweeps into +Z");
   assert.ok(Math.min(...baked.clearance.map((b) => b.center[2])) > -0.1, "never sweeps backward into -Z");
@@ -773,16 +755,18 @@ test("core 11: orientTree preserves reversed parent->child sweep parity with Rap
     { nodeName: "SharedB", motion: { mass: 1 }, collider: { meshNodeName: "SharedB", convexHull: false } },
   ]);
   const sharedBundle = await loadKhrGlb(sharedGlb);
-  const colA = sharedBundle.bodies.find((b) => b.nodeName === "SharedA").colliders[0];
-  const colB = sharedBundle.bodies.find((b) => b.nodeName === "SharedB").colliders[0];
-  assert.equal(colA.shape.type, "trimesh");
-  assert.equal(colB.shape.type, "trimesh");
-  const maxAbsA = Math.max(...colA.shape.vertices.map(Math.abs));
-  const maxAbsB = Math.max(...colB.shape.vertices.map(Math.abs));
+  const colA = sharedBundle.bodies.find((b) => b.object.name === "SharedA").colliders[0];
+  const colB = sharedBundle.bodies.find((b) => b.object.name === "SharedB").colliders[0];
+  const bufA = extractColliderBuffers(colA, sharedBundle);
+  const bufB = extractColliderBuffers(colB, sharedBundle);
+  assert.ok(bufA && typeof bufA !== "string");
+  assert.ok(bufB && typeof bufB !== "string");
+  const maxAbsA = Math.max(...bufA.points.map(Math.abs));
+  const maxAbsB = Math.max(...bufB.points.map(Math.abs));
   assert.ok(Math.abs(maxAbsA - 1.0) < 1e-5, `SharedA scaled once to half-extent 1.0, got ${maxAbsA}`);
   assert.ok(Math.abs(maxAbsB - 1.5) < 1e-5, `SharedB scaled once to half-extent 1.5, got ${maxAbsB}`);
-  const pts = colB.shape.vertices;
-  const idx = colB.shape.indices;
+  const pts = bufB.points;
+  const idx = bufB.indices;
   for (let i = 0; i < idx.length; i += 3) {
     const i0 = idx[i] * 3, i1 = idx[i + 1] * 3, i2 = idx[i + 2] * 3;
     const ax = pts[i0], ay = pts[i0 + 1], az = pts[i0 + 2];
@@ -792,4 +776,47 @@ test("core 11: orientTree preserves reversed parent->child sweep parity with Rap
     const mx = (ax + pts[i1] + pts[i2]) / 3, my = (ay + pts[i1 + 1] + pts[i2 + 1]) / 3, mz = (az + pts[i1 + 2] + pts[i2 + 2]) / 3;
     assert.ok(mx * nx + my * ny + mz * nz > 0, `Mirrored trimesh triangle ${i / 3} inverted in loadKhrGlb`);
   }
+
+  // Verify antipodal [0, -1, 0] joint axis and compressed PNG DataTexture export round-trip cleanly
+  const texData = new Uint8Array(64 * 64 * 4);
+  for (let i = 0; i < texData.length; i += 4) {
+    texData[i] = 40;
+    texData[i + 1] = 120;
+    texData[i + 2] = 200;
+    texData[i + 3] = 255;
+  }
+  const dataTex = new THREE.DataTexture(texData, 64, 64, THREE.RGBAFormat);
+  dataTex.needsUpdate = true;
+  const mat = new THREE.MeshStandardMaterial({ map: dataTex });
+  const antipodalScene = new THREE.Scene();
+  const frame = new THREE.Group();
+  frame.name = "Frame";
+  const sash = new THREE.Mesh(new THREE.BoxGeometry(0.5, 0.5, 0.04), mat);
+  sash.name = "Sash";
+  antipodalScene.add(frame, sash);
+  const antipodalGlb = await exportKhrGlb(antipodalScene, [
+    { nodeName: "Frame", collider: { shape: { type: "box", size: [0.6, 1.0, 0.1] } } },
+    {
+      nodeName: "Sash",
+      motion: { mass: 3 },
+      collider: { shape: { type: "box", size: [0.5, 0.5, 0.04] } },
+      joint: {
+        connectedNodeName: "Frame",
+        kind: "prismatic",
+        axis: [0, -1, 0],
+        limits: [0, 0.35],
+        drive: { mode: "acceleration", positionTarget: 0.2, stiffness: 80, damping: 10 },
+      },
+    },
+  ]);
+  // Uncompressed 64x64 RGBA is 16,384+ bytes; LZ77 + Sub filter compresses uniform texture GLB well under 4,096 bytes
+  assert.ok(antipodalGlb.byteLength < 4096, `Expected compressed DataTexture GLB < 4096 B, got ${antipodalGlb.byteLength} B`);
+  assert.equal(validateKhrGlb(antipodalGlb).valid, true);
+  const antipodalBundle = await loadKhrGlb(antipodalGlb);
+  assert.equal(antipodalBundle.joints.length, 1);
+  const sashJoint = antipodalBundle.joints[0];
+  const worldAxis = new THREE.Vector3().setComponent(sashJoint.axis % 3, 1).applyQuaternion(sashJoint.a.quaternion);
+  assert.ok(Math.abs(worldAxis.x) < 1e-6 && Math.abs(worldAxis.y - -1) < 1e-6 && Math.abs(worldAxis.z) < 1e-6);
+  const antipodalBaked = bakeKhrClearance(antipodalBundle);
+  assert.ok(Math.min(...antipodalBaked.clearance.map((b) => b.center[1])) < -0.15, "antipodal [0, -1, 0] sweeps downward into -Y");
 });

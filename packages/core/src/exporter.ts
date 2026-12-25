@@ -1,9 +1,9 @@
 import type { KhrSchemaShape } from "./schema.js";
 import * as THREE from "three";
+import { zlibSync } from "three/examples/jsm/libs/fflate.module.js";
 import * as WebGLTextureUtils from "three/examples/jsm/utils/WebGLTextureUtils.js";
 import { GLTFExporter, type GLTFExporterOptions } from "three/examples/jsm/exporters/GLTFExporter.js";
 import { readUnitQuat, readFiniteVec3 } from "./inertia.js";
-import { snapshotSceneWithMountedSubtrees } from "./clone.js";
 import { bytesToBase64, decodeMotion, ensureHeadlessFileReader, packJsonToGlb, patchGlbJsonChunk } from "./glb.js";
 import {
     COMBINE_MODES,
@@ -498,12 +498,11 @@ function internJson(table: Record<string, unknown>[], map: Map<string, number>, 
     return idx;
 }
 
-export async function exportSceneToRawGlb(
-    root: THREE.Object3D,
+async function serializeExportRootToRawGlb(
+    exportRoot: THREE.Object3D,
     options: Omit<GLTFExporterOptions, "binary"> = {},
 ): Promise<ArrayBuffer> {
     ensureHeadlessFileReader();
-    const exportRoot = snapshotSceneWithMountedSubtrees(root);
     exportRoot.updateMatrixWorld(true);
     const exporter = new GLTFExporter();
     registerHeadlessDataTexturePlugin(exporter);
@@ -521,6 +520,13 @@ export async function exportSceneToRawGlb(
                 c.dispose();
         }
     }
+}
+
+export async function exportSceneToRawGlb(
+    root: THREE.Object3D,
+    options: Omit<GLTFExporterOptions, "binary"> = {},
+): Promise<ArrayBuffer> {
+    return serializeExportRootToRawGlb(root, options);
 }
 
 // The draft measures the connected frame in the joint node's coordinates.
@@ -553,9 +559,7 @@ export async function exportKhrGlb(
     specs: readonly KhrExportNodeSpec[],
     sceneExtras?: Record<string, unknown>,
 ): Promise<ArrayBuffer> {
-    const exportRoot = snapshotSceneWithMountedSubtrees(root);
-    exportRoot.updateMatrixWorld(true);
-    const rawBuf = await exportSceneToRawGlb(exportRoot, { animations: root.animations ?? [] });
+    const rawBuf = await serializeExportRootToRawGlb(root, { animations: root.animations ?? [] });
 
     return patchGlbJsonChunk(rawBuf, (gltf) => {
         const nodes = gltf.nodes ?? [];
@@ -674,7 +678,7 @@ export async function exportKhrGlb(
                 }
                 const connIdx = requireNodeIdx(spec.joint.connectedNodeName);
                 const jIdx = internJson(joints, jointMap, encodeJoint(spec.joint, spec.nodeName));
-                const [a, b] = attachmentFrames(exportRoot, spec.nodeName, spec.joint);
+                const [a, b] = attachmentFrames(root, spec.nodeName, spec.joint);
                 const connectedNode = nodes.push(b) - 1;
                 const joint = { joint: jIdx, connectedNode, enableCollision: spec.joint.enableCollision ?? false };
                 const first = nodes.push({ ...a, extensions: { KHR_physics_rigid_bodies: { joint } } }) - 1;
@@ -731,17 +735,6 @@ function crc32Bytes(type: Uint8Array, data: Uint8Array): number {
     return (c ^ 0xffffffff) >>> 0;
 }
 
-function adler32Bytes(data: Uint8Array): number {
-    let s1 = 1;
-    let s2 = 0;
-    const MOD = 65521;
-    for (let i = 0; i < data.length; i++) {
-        s1 = (s1 + data[i]) % MOD;
-        s2 = (s2 + s1) % MOD;
-    }
-    return ((s2 << 16) | s1) >>> 0;
-}
-
 function writePngChunk(out: Uint8Array, offset: number, typeAscii: string, data: Uint8Array): number {
     const dv = new DataView(out.buffer, out.byteOffset, out.byteLength);
     dv.setUint32(offset, data.length, false);
@@ -755,7 +748,7 @@ function writePngChunk(out: Uint8Array, offset: number, typeAscii: string, data:
     return offset + 12 + data.length;
 }
 
-/** Encodes raw RGBA8 pixel rows into a valid PNG byte buffer (headless & browser safe). */
+/** Encodes raw RGBA8 pixel rows into a valid compressed PNG byte buffer using Three's `fflate.zlibSync`. */
 export function encodeRgba8ToPng(
     rgba: Uint8Array | Uint8ClampedArray,
     width: number,
@@ -774,37 +767,18 @@ export function encodeRgba8ToPng(
     }
 
     const rowStride = width * 4;
-    const rawLen = height * (1 + rowStride);
-    const raw = new Uint8Array(rawLen);
+    const raw = new Uint8Array(height * (1 + rowStride));
     for (let y = 0; y < height; y++) {
         const srcY = flipY ? height - 1 - y : y;
         const dstOffset = y * (1 + rowStride);
-        raw[dstOffset] = 0;
-        raw.set(rgba.subarray(srcY * rowStride, (srcY + 1) * rowStride), dstOffset + 1);
+        const row = rgba.subarray(srcY * rowStride, (srcY + 1) * rowStride);
+        raw[dstOffset] = 1;
+        for (let i = 0; i < rowStride; i++) {
+            raw[dstOffset + 1 + i] = (row[i]! - (i >= 4 ? row[i - 4]! : 0)) & 0xff;
+        }
     }
 
-    const maxBlock = 65535;
-    const blockCount = Math.max(1, Math.ceil(rawLen / maxBlock));
-    const zlibLen = 2 + blockCount * 5 + rawLen + 4;
-    const idatData = new Uint8Array(zlibLen);
-    idatData[0] = 0x78;
-    idatData[1] = 0x01;
-    let zPos = 2;
-    let rPos = 0;
-    for (let b = 0; b < blockCount; b++) {
-        const len = Math.min(maxBlock, rawLen - rPos);
-        const isFinal = b === blockCount - 1;
-        idatData[zPos] = isFinal ? 0x01 : 0x00;
-        idatData[zPos + 1] = len & 0xff;
-        idatData[zPos + 2] = (len >>> 8) & 0xff;
-        const nlen = (~len) & 0xffff;
-        idatData[zPos + 3] = nlen & 0xff;
-        idatData[zPos + 4] = (nlen >>> 8) & 0xff;
-        idatData.set(raw.subarray(rPos, rPos + len), zPos + 5);
-        zPos += 5 + len;
-        rPos += len;
-    }
-    new DataView(idatData.buffer, idatData.byteOffset, idatData.byteLength).setUint32(zPos, adler32Bytes(raw), false);
+    const idatData = zlibSync(raw);
 
     const ihdrData = new Uint8Array(13);
     const ihdrDv = new DataView(ihdrData.buffer);

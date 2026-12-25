@@ -1,6 +1,6 @@
 import * as THREE from "three";
-import { bodyPoseMatrix } from "./inertia.js";
-import type { KhrAssetBundle, KhrBodySpec, KhrColliderSpec, KhrJointSpec } from "./types.js";
+import type { KhrLocalFrame, KhrParsedAsset, KhrParsedBody, KhrParsedCollider, KhrParsedJoint } from "./schema.js";
+import { extractColliderBuffers } from "./scene.js";
 
 export interface KhrClearanceBox {
     readonly center: [number, number, number];
@@ -10,7 +10,7 @@ export interface KhrClearanceBox {
 }
 
 export interface KhrBakedClearance {
-    /** Resting collider OBBs in bundle scene space. */
+    /** Resting collider OBBs in asset scene space. */
     readonly solid: KhrClearanceBox[];
     /** Additional OBBs swept out when bounded joints exercise across their `[min, max]` limits. */
     readonly clearance: KhrClearanceBox[];
@@ -23,61 +23,72 @@ export interface BakeKhrClearanceOptions {
     readonly maxSlideStepMeters?: number;
 }
 
-function colliderLocalBounds(col: KhrColliderSpec): { localCenter: THREE.Vector3; size: [number, number, number] } {
-    const s = col.shape;
-    switch (s.type) {
-        case "box":
-            return { localCenter: new THREE.Vector3(0, 0, 0), size: [s.size[0], s.size[1], s.size[2]] };
-        case "sphere": {
-            const d = s.radius * 2;
-            return { localCenter: new THREE.Vector3(0, 0, 0), size: [d, d, d] };
-        }
-        case "cylinder": {
-            const r = Math.max(s.radiusTop, s.radiusBottom);
-            return { localCenter: new THREE.Vector3(0, 0, 0), size: [2 * r, s.height, 2 * r] };
-        }
-        case "capsule": {
-            const r = Math.max(s.radiusTop, s.radiusBottom);
-            const yMin = -s.height * 0.5 - s.radiusBottom;
-            const yMax = s.height * 0.5 + s.radiusTop;
-            return {
-                localCenter: new THREE.Vector3(0, (yMin + yMax) * 0.5, 0),
-                size: [2 * r, yMax - yMin, 2 * r],
-            };
-        }
-        case "plane":
-            return { localCenter: new THREE.Vector3(0, 0, 0), size: [s.sizeX, 0.01, s.sizeZ] };
-        case "convexHull":
-        case "trimesh": {
-            let minX = Infinity, minY = Infinity, minZ = Infinity;
-            let maxX = -Infinity, maxY = -Infinity, maxZ = -Infinity;
-            for (let i = 0; i < s.vertices.length; i += 3) {
-                const vx = s.vertices[i]!, vy = s.vertices[i + 1]!, vz = s.vertices[i + 2]!;
-                if (vx < minX) minX = vx;
-                if (vy < minY) minY = vy;
-                if (vz < minZ) minZ = vz;
-                if (vx > maxX) maxX = vx;
-                if (vy > maxY) maxY = vy;
-                if (vz > maxZ) maxZ = vz;
+function colliderLocalBounds(
+    item: KhrParsedCollider,
+    asset: KhrParsedAsset,
+): { localCenter: THREE.Vector3; size: [number, number, number] } | null {
+    const geo = item.data.geometry;
+    const [sx, sy, sz] = item.scale.toArray().map(Math.abs);
+    const rScale = 0.5 * (sx + sz);
+
+    if (geo.shape !== undefined) {
+        const s = asset.shapes?.[geo.shape];
+        if (!s) return null;
+        switch (s.type) {
+            case "box": {
+                const [w, h, d] = s.box?.size ?? [1, 1, 1];
+                return { localCenter: new THREE.Vector3(0, 0, 0), size: [w * sx, h * sy, d * sz] };
             }
-            if (!Number.isFinite(minX)) {
-                return { localCenter: new THREE.Vector3(0, 0, 0), size: [0.01, 0.01, 0.01] };
+            case "sphere": {
+                const d = (s.sphere?.radius ?? 0.5) * 2 * rScale;
+                return { localCenter: new THREE.Vector3(0, 0, 0), size: [d, d, d] };
             }
-            return {
-                localCenter: new THREE.Vector3((minX + maxX) * 0.5, (minY + maxY) * 0.5, (minZ + maxZ) * 0.5),
-                size: [Math.max(0.01, maxX - minX), Math.max(0.01, maxY - minY), Math.max(0.01, maxZ - minZ)],
-            };
+            case "cylinder": {
+                const { height = 0.5, radiusTop = 0.25, radiusBottom = 0.25 } = s.cylinder ?? {};
+                const r = Math.max(radiusTop, radiusBottom) * rScale;
+                return { localCenter: new THREE.Vector3(0, 0, 0), size: [2 * r, height * sy, 2 * r] };
+            }
+            case "capsule": {
+                const { height = 0.5, radiusTop = 0.25, radiusBottom = 0.25 } = s.capsule ?? {};
+                const rb = radiusBottom * rScale;
+                const rt = radiusTop * rScale;
+                const r = Math.max(rb, rt);
+                const halfH = height * sy * 0.5;
+                const yMin = -halfH - rb;
+                const yMax = halfH + rt;
+                return {
+                    localCenter: new THREE.Vector3(0, (yMin + yMax) * 0.5, 0),
+                    size: [2 * r, yMax - yMin, 2 * r],
+                };
+            }
+            case "plane": {
+                const { sizeX = 0, sizeZ = 0 } = s.plane ?? {};
+                if (!sizeX || !sizeZ) return null;
+                return { localCenter: new THREE.Vector3(0, 0, 0), size: [sizeX * sx, 0.01, sizeZ * sz] };
+            }
         }
     }
-}
 
-/**
- * Pure rigid SE(3) matrix of `body` in `bundle.scene` space (unit scale).
- * Collider shapes and relative offsets in `KhrBodySpec` already have node scale baked in by `loadKhrGlb`,
- * so using `body.object.matrixWorld` directly would double-scale colliders (`s^2`).
- */
-function bodySceneRigidMatrix(invSceneRigid: THREE.Matrix4, body: KhrBodySpec): THREE.Matrix4 {
-    return invSceneRigid.clone().multiply(bodyPoseMatrix(body));
+    const buf = extractColliderBuffers(item, asset);
+    if (!buf || typeof buf === "string") return null;
+    let minX = Infinity, minY = Infinity, minZ = Infinity;
+    let maxX = -Infinity, maxY = -Infinity, maxZ = -Infinity;
+    for (let i = 0; i < buf.points.length; i += 3) {
+        const vx = buf.points[i]!, vy = buf.points[i + 1]!, vz = buf.points[i + 2]!;
+        if (vx < minX) minX = vx;
+        if (vy < minY) minY = vy;
+        if (vz < minZ) minZ = vz;
+        if (vx > maxX) maxX = vx;
+        if (vy > maxY) maxY = vy;
+        if (vz > maxZ) maxZ = vz;
+    }
+    if (!Number.isFinite(minX)) {
+        return { localCenter: new THREE.Vector3(0, 0, 0), size: [0.01, 0.01, 0.01] };
+    }
+    return {
+        localCenter: new THREE.Vector3((minX + maxX) * 0.5, (minY + maxY) * 0.5, (minZ + maxZ) * 0.5),
+        size: [Math.max(0.01, maxX - minX), Math.max(0.01, maxY - minY), Math.max(0.01, maxZ - minZ)],
+    };
 }
 
 function sceneInverseRigid(scene: THREE.Object3D): THREE.Matrix4 {
@@ -88,6 +99,12 @@ function sceneInverseRigid(scene: THREE.Object3D): THREE.Matrix4 {
     scene.matrixWorld.decompose(pos, quat, scl);
     quat.normalize();
     return new THREE.Matrix4().compose(pos, quat, new THREE.Vector3(1, 1, 1)).invert();
+}
+
+function bodySceneRigidMatrix(invSceneRigid: THREE.Matrix4, body: KhrParsedBody): THREE.Matrix4 {
+    return invSceneRigid.clone().multiply(
+        new THREE.Matrix4().compose(body.position, body.rotation.clone().normalize(), new THREE.Vector3(1, 1, 1)),
+    );
 }
 
 function rigidToBox(
@@ -109,58 +126,34 @@ function rigidToBox(
     };
 }
 
-function colliderBoxPose(bodySceneMat: THREE.Matrix4, col: KhrColliderSpec): {
-    mat: THREE.Matrix4;
-    size: [number, number, number];
-} {
-    const { localCenter, size } = colliderLocalBounds(col);
+function colliderBoxPose(
+    bodySceneMat: THREE.Matrix4,
+    item: KhrParsedCollider,
+    asset: KhrParsedAsset,
+): { mat: THREE.Matrix4; size: [number, number, number] } | null {
+    const bounds = colliderLocalBounds(item, asset);
+    if (!bounds) return null;
     const colMat = new THREE.Matrix4().compose(
-        new THREE.Vector3(...col.localPosition),
-        new THREE.Quaternion(...col.localQuaternion).normalize(),
+        item.position,
+        item.quaternion.clone().normalize(),
         new THREE.Vector3(1, 1, 1),
     );
-    const centerMat = new THREE.Matrix4().makeTranslation(localCenter.x, localCenter.y, localCenter.z);
-    return { mat: bodySceneMat.clone().multiply(colMat).multiply(centerMat), size };
+    const centerMat = new THREE.Matrix4().makeTranslation(
+        bounds.localCenter.x,
+        bounds.localCenter.y,
+        bounds.localCenter.z,
+    );
+    return { mat: bodySceneMat.clone().multiply(colMat).multiply(centerMat), size: bounds.size };
 }
 
-function attachmentMatrix(
-    anchor: readonly [number, number, number],
-    frame?: readonly [number, number, number, number],
-): THREE.Matrix4 {
-    const q = frame ? new THREE.Quaternion(...frame).normalize() : new THREE.Quaternion(0, 0, 0, 1);
-    return new THREE.Matrix4().compose(new THREE.Vector3(...anchor), q, new THREE.Vector3(1, 1, 1));
+function frameMatrix(frame: KhrLocalFrame): THREE.Matrix4 {
+    return new THREE.Matrix4().compose(
+        frame.position,
+        frame.quaternion.clone().normalize(),
+        new THREE.Vector3(1, 1, 1),
+    );
 }
 
-function jointLocalDelta(joint: KhrJointSpec, qVal: number): THREE.Matrix4 {
-    if (joint.kind === "fixed") return new THREE.Matrix4();
-    const ax = new THREE.Vector3(...joint.axis);
-    const len = ax.length();
-    if (!(len > 1e-12)) return new THREE.Matrix4();
-    ax.divideScalar(len);
-    if (joint.kind === "prismatic") {
-        return new THREE.Matrix4().makeTranslation(ax.x * qVal, ax.y * qVal, ax.z * qVal);
-    }
-    return new THREE.Matrix4().makeRotationAxis(ax, qVal);
-}
-
-/**
- * Exact child rigid transform in parent rigid frame at joint coordinate `qVal`:
- * `F1 * D(qVal) * F2^-1` (honors authored `anchor1`/`frame1` and `anchor2`/`frame2`).
- */
-function jointChildInParent(
-    f1: THREE.Matrix4,
-    invF2: THREE.Matrix4,
-    joint: KhrJointSpec,
-    qVal: number,
-): THREE.Matrix4 {
-    return f1.clone().multiply(jointLocalDelta(joint, qVal)).multiply(invF2);
-}
-
-/**
- * Analytically exact minimum enclosing OBB in `midBoxMat` orientation covering a box of `size`
- * swept continuously across `[-halfDelta, +halfDelta]` around `(pivotScene, axisScene)` (revolute)
- * or along `axisScene` (prismatic). Guarantees zero gaps between consecutive swept boxes.
- */
 function sweptIntervalBox(
     midBoxMat: THREE.Matrix4,
     size: readonly [number, number, number],
@@ -193,11 +186,6 @@ function sweptIntervalBox(
         return rigidToBox(midBoxMat, [2 * (hx + padX), 2 * (hy + padY), 2 * (hz + padZ)], label);
     }
 
-    // Revolute: express hinge pivot in midBox local coordinates.
-    // For each corner c_i, decompose (c_i - p0) = axial * u + v (radial), so under R(t) around (p0, u):
-    //   p(t) = (p0 + axial * u) + cos(t) * v + sin(t) * (u x v)
-    // Along each local box axis m in {0, 1, 2}, f_m(t) = base_m + A_m cos(t) + B_m sin(t).
-    // Exact extrema on [-halfDelta, +halfDelta] occur at endpoints or stationary angles atan2(±B_m, ±A_m).
     const p0 = pivotScene.clone().sub(midPos).applyQuaternion(invMidQuat);
     const cosD = Math.cos(halfDelta);
     const sinD = Math.sin(halfDelta);
@@ -237,13 +225,9 @@ function sweptIntervalBox(
                     const amp = Math.hypot(A, B);
                     if (amp > 1e-12) {
                         const tMax = Math.atan2(B, A);
-                        if (tMax > -halfDelta && tMax < halfDelta) {
-                            hi = Math.max(hi, b0 + amp);
-                        }
+                        if (tMax > -halfDelta && tMax < halfDelta) hi = Math.max(hi, b0 + amp);
                         const tMin = Math.atan2(-B, -A);
-                        if (tMin > -halfDelta && tMin < halfDelta) {
-                            lo = Math.min(lo, b0 - amp);
-                        }
+                        if (tMin > -halfDelta && tMin < halfDelta) lo = Math.min(lo, b0 - amp);
                     }
 
                     if (lo < minL[m]!) minL[m] = lo;
@@ -260,18 +244,16 @@ function sweptIntervalBox(
     );
     const shiftedCenter = midPos.clone().add(offsetLocal.applyQuaternion(midQuat));
     const shiftedMat = new THREE.Matrix4().compose(shiftedCenter, midQuat, new THREE.Vector3(1, 1, 1));
-    return rigidToBox(
-        shiftedMat,
-        [maxL[0] - minL[0], maxL[1] - minL[1], maxL[2] - minL[2]],
-        label,
-    );
+    return rigidToBox(shiftedMat, [maxL[0] - minL[0], maxL[1] - minL[1], maxL[2] - minL[2]], label);
 }
 
-interface JointChainLink {
-    readonly joint: KhrJointSpec;
-    readonly parentRest: THREE.Matrix4;
+interface OrientedLink {
+    readonly parent: KhrParsedBody;
+    readonly child: KhrParsedBody;
+    readonly kind: "fixed" | "revolute" | "prismatic" | "spherical";
     readonly f1: THREE.Matrix4;
     readonly invF2: THREE.Matrix4;
+    readonly localAxis: THREE.Vector3;
     readonly axisInParent: THREE.Vector3;
     readonly anchorInParent: THREE.Vector3;
     readonly active: boolean;
@@ -279,24 +261,76 @@ interface JointChainLink {
     readonly hi: number;
 }
 
-function isFiniteBoundedJoint(j: KhrJointSpec): boolean {
-    return (
-        (j.kind === "revolute" || j.kind === "prismatic") &&
-        j.limits !== null &&
-        Number.isFinite(j.limits[0]) &&
-        Number.isFinite(j.limits[1]) &&
-        j.limits[1] >= j.limits[0]
-    );
+function orientJointTree(asset: KhrParsedAsset): Map<KhrParsedBody, OrientedLink> {
+    const adjacent = new Map<KhrParsedBody, KhrParsedJoint[]>();
+    const incoming = new Set<KhrParsedBody>();
+    for (const b of asset.bodies) adjacent.set(b, []);
+    for (const j of asset.joints) {
+        adjacent.get(j.first)?.push(j);
+        adjacent.get(j.second)?.push(j);
+        incoming.add(j.second);
+    }
+    const rank = (b: KhrParsedBody) =>
+        !b.motion ? 0 : b.motion.isKinematic ? 1 : incoming.has(b) ? 3 : 2;
+    const visited = new Set<KhrParsedBody>();
+    const used = new Set<KhrParsedJoint>();
+    const byChild = new Map<KhrParsedBody, OrientedLink>();
+
+    for (const root of [...asset.bodies].sort((a, b) => rank(a) - rank(b))) {
+        if (visited.has(root)) continue;
+        visited.add(root);
+        const queue = [root];
+        for (const parent of queue) {
+            for (const j of adjacent.get(parent) ?? []) {
+                if (used.has(j)) continue;
+                used.add(j);
+                const reverse = parent === j.second;
+                const child = reverse ? j.first : j.second;
+                if (visited.has(child)) continue;
+                visited.add(child);
+                queue.push(child);
+
+                const frameParent = reverse ? j.b : j.a;
+                const frameChild = reverse ? j.a : j.b;
+                const kind: OrientedLink["kind"] =
+                    j.axis === undefined ? "fixed" : j.spherical ? "spherical" : j.axis < 3 ? "prismatic" : "revolute";
+                const localAxis = new THREE.Vector3();
+                if (j.axis !== undefined && !j.spherical) {
+                    localAxis.setComponent(j.axis % 3, reverse ? -1 : 1);
+                }
+                const active =
+                    (kind === "revolute" || kind === "prismatic") &&
+                    j.bounds !== undefined &&
+                    Number.isFinite(j.bounds[0]) &&
+                    Number.isFinite(j.bounds[1]) &&
+                    j.bounds[1] >= j.bounds[0];
+
+                byChild.set(child, {
+                    parent,
+                    child,
+                    kind,
+                    f1: frameMatrix(frameParent),
+                    invF2: frameMatrix(frameChild).invert(),
+                    localAxis,
+                    axisInParent: localAxis.clone().applyQuaternion(frameParent.quaternion.clone().normalize()),
+                    anchorInParent: frameParent.position.clone(),
+                    active,
+                    lo: active ? j.bounds![0] : 0,
+                    hi: active ? j.bounds![1] : 0,
+                });
+            }
+        }
+    }
+    return byChild;
 }
 
 /**
- * Bake `{ solid, clearance }` OBB envelopes in bundle scene space from a `KhrAssetBundle` once at load/export time.
- * Exercises every finite-bounded `revolute` and `prismatic` `KHR_physics_rigid_bodies` joint across `[min, max]`
- * using tree-oriented `body.joint` poses (`F1 * D(q) * F2^-1`) and analytically exact interval-swept OBB bounds,
- * producing plain float box specs ready for `@khr3/c12` `PlaceableVolumeSpec` with zero runtime joint math.
+ * Bake `{ solid, clearance }` OBB envelopes in asset scene space directly from a `KhrParsedAsset`.
+ * Exercises every finite-bounded `revolute` and `prismatic` joint across `[min, max]` using exact
+ * interval-swept OBB bounds, ready for `@khr3/c12` `PlaceableVolumeSpec`.
  */
 export function bakeKhrClearance(
-    bundle: KhrAssetBundle,
+    asset: KhrParsedAsset,
     options: BakeKhrClearanceOptions = {},
 ): KhrBakedClearance {
     const maxAngleStep = options.maxAngleStepRad ?? Math.PI / 36;
@@ -305,99 +339,59 @@ export function bakeKhrClearance(
         throw new RangeError("bakeKhrClearance: step options must be positive finite numbers");
     }
 
-    const invScene = sceneInverseRigid(bundle.scene);
-    const bodyByName = new Map<string, KhrBodySpec>();
-    const restMatrixByName = new Map<string, THREE.Matrix4>();
-    for (const b of bundle.bodies) {
-        bodyByName.set(b.nodeName, b);
-        restMatrixByName.set(b.nodeName, bodySceneRigidMatrix(invScene, b));
+    const invScene = sceneInverseRigid(asset.scene);
+    const restByBody = new Map<KhrParsedBody, THREE.Matrix4>();
+    for (const b of asset.bodies) {
+        restByBody.set(b, bodySceneRigidMatrix(invScene, b));
     }
-
-    // Prefer tree-oriented `body.joint` (properly reversed by `orientTree`), falling back to `bundle.joints`
-    // only for bundles constructed synthetically without `orientTree`.
-    const jointByChild = new Map<string, KhrJointSpec>();
-    for (const b of bundle.bodies) {
-        if (b.joint) {
-            jointByChild.set(b.nodeName, b.joint);
-        }
-    }
-    for (const j of bundle.joints ?? []) {
-        if (!jointByChild.has(j.nodeName)) {
-            jointByChild.set(j.nodeName, j);
-        }
-    }
+    const linkByChild = orientJointTree(asset);
 
     const solid: KhrClearanceBox[] = [];
     const clearance: KhrClearanceBox[] = [];
 
-    for (const body of bundle.bodies) {
-        const restMat = restMatrixByName.get(body.nodeName)!;
-        for (const col of body.colliders) {
-            const { mat, size } = colliderBoxPose(restMat, col);
-            solid.push(rigidToBox(mat, size, body.nodeName));
+    for (const body of asset.bodies) {
+        const restMat = restByBody.get(body)!;
+        const label = body.object.name || "body";
+        const solidColliders = body.colliders.filter((c) => !c.sensor);
+        for (const col of solidColliders) {
+            const posed = colliderBoxPose(restMat, col, asset);
+            if (posed) solid.push(rigidToBox(posed.mat, posed.size, col.name || label));
         }
+        if (solidColliders.length === 0) continue;
 
-        // Collect ancestor joint chain (including `fixed` joints so rigidly-mounted children sweep with their parent)
-        const chain: JointChainLink[] = [];
-        const visited = new Set<string>([body.nodeName]);
-        let curName: string | undefined = body.nodeName;
+        const chain: OrientedLink[] = [];
+        const visited = new Set<KhrParsedBody>([body]);
+        let cur: KhrParsedBody | undefined = body;
         let guard = 16;
-        while (curName && guard-- > 0) {
-            const j = jointByChild.get(curName);
-            if (!j) break;
-            if (visited.has(j.connectedNodeName)) break;
-            const parentRest = restMatrixByName.get(j.connectedNodeName);
-            if (!parentRest) break;
-            const active = isFiniteBoundedJoint(j);
-            if (!active && j.kind !== "fixed") break;
-
-            const f1 = attachmentMatrix(j.anchor1, j.frame1);
-            const invF2 = attachmentMatrix(j.anchor2, j.frame2).invert();
-            const f1Quat = j.frame1 ? new THREE.Quaternion(...j.frame1).normalize() : new THREE.Quaternion(0, 0, 0, 1);
-            const axisInParent = new THREE.Vector3(...j.axis).normalize().applyQuaternion(f1Quat);
-            const anchorInParent = new THREE.Vector3(...j.anchor1);
-
-            chain.unshift({
-                joint: j,
-                parentRest,
-                f1,
-                invF2,
-                axisInParent,
-                anchorInParent,
-                active,
-                lo: active ? j.limits![0] : 0,
-                hi: active ? j.limits![1] : 0,
-            });
-            visited.add(j.connectedNodeName);
-            curName = j.connectedNodeName;
+        while (cur && guard-- > 0) {
+            const link = linkByChild.get(cur);
+            if (!link || visited.has(link.parent)) break;
+            if (!link.active && link.kind !== "fixed") break;
+            chain.unshift(link);
+            visited.add(link.parent);
+            cur = link.parent;
         }
 
         const activeIndices = chain.map((l, idx) => (l.active ? idx : -1)).filter((idx) => idx >= 0);
         if (activeIndices.length === 0) continue;
-
         const lastActiveIdx = activeIndices[activeIndices.length - 1]!;
+
         const intervalsPerLink = chain.map((link, idx) => {
-            if (!link.active) {
-                return [{ mid: 0, halfDelta: 0 }];
-            }
+            if (!link.active) return [{ mid: 0, halfDelta: 0 }];
             const span = link.hi - link.lo;
-            if (span <= 1e-8) {
-                return [{ mid: link.lo, halfDelta: 0 }];
-            }
+            if (span <= 1e-8) return [{ mid: link.lo, halfDelta: 0 }];
             const isLeafActive = idx === lastActiveIdx;
             if (!isLeafActive) {
-                const stepLim = link.joint.kind === "revolute"
+                const stepLim = link.kind === "revolute"
                     ? Math.max(maxAngleStep * 2, Math.PI / 6)
                     : Math.max(maxSlideStep * 2, 0.5);
                 const steps = Math.max(1, Math.min(8, Math.ceil(span / stepLim)));
                 const vals = new Set<number>([link.lo, link.hi]);
                 if (link.lo < 0 && link.hi > 0) vals.add(0);
-                for (let k = 1; k < steps; k++) {
-                    vals.add(link.lo + (span * k) / steps);
-                }
+                for (let k = 1; k < steps; k++) vals.add(link.lo + (span * k) / steps);
                 return Array.from(vals).sort((a, b) => a - b).map((v) => ({ mid: v, halfDelta: 0 }));
             }
-            const stepLim = link.joint.kind === "revolute" ? maxAngleStep : maxSlideStep;
+            const stepLim = link.kind === "revolute" ? maxAngleStep : maxSlideStep;
             const steps = Math.max(1, Math.min(64, Math.ceil(span / stepLim)));
             const out: { mid: number; halfDelta: number }[] = [];
             for (let k = 0; k < steps; k++) {
@@ -435,11 +429,21 @@ export function bakeKhrClearance(
             }
 
             for (const iv of intervals) {
-                const relMat = jointChildInParent(link.f1, link.invF2, link.joint, iv.mid);
+                const delta =
+                    link.kind === "fixed"
+                        ? new THREE.Matrix4()
+                        : link.kind === "prismatic"
+                            ? new THREE.Matrix4().makeTranslation(
+                                link.localAxis.x * iv.mid,
+                                link.localAxis.y * iv.mid,
+                                link.localAxis.z * iv.mid,
+                            )
+                            : new THREE.Matrix4().makeRotationAxis(link.localAxis, iv.mid);
+                const relMat = link.f1.clone().multiply(delta).multiply(link.invF2);
                 const curSceneMat = parentSceneMat.clone().multiply(relMat);
                 const nextSweep = isLeafActive && link.active && pivotScene && axisScene
                     ? {
-                        kind: link.joint.kind as "revolute" | "prismatic",
+                        kind: link.kind as "revolute" | "prismatic",
                         pivotScene,
                         axisScene,
                         halfDelta: iv.halfDelta,
@@ -449,29 +453,30 @@ export function bakeKhrClearance(
                 if (idx + 1 < chain.length) {
                     walk(idx + 1, curSceneMat, nextSweep);
                 } else {
-                    for (const col of body.colliders) {
-                        const { mat, size } = colliderBoxPose(curSceneMat, col);
+                    for (const col of solidColliders) {
+                        const posed = colliderBoxPose(curSceneMat, col, asset);
+                        if (!posed) continue;
                         if (nextSweep && nextSweep.halfDelta > 1e-9) {
                             clearance.push(
                                 sweptIntervalBox(
-                                    mat,
-                                    size,
+                                    posed.mat,
+                                    posed.size,
                                     nextSweep.kind,
                                     nextSweep.pivotScene,
                                     nextSweep.axisScene,
                                     nextSweep.halfDelta,
-                                    `${body.nodeName}:sweep`,
+                                    `${label}:sweep`,
                                 ),
                             );
                         } else {
-                            clearance.push(rigidToBox(mat, size, `${body.nodeName}:sweep`));
+                            clearance.push(rigidToBox(posed.mat, posed.size, `${label}:sweep`));
                         }
                     }
                 }
             }
         };
 
-        walk(0, chain[0]!.parentRest, null);
+        walk(0, restByBody.get(chain[0]!.parent)!, null);
     }
 
     return { solid, clearance };

@@ -3,6 +3,6 @@
 Headless Khronos `KHR_physics_rigid_bodies` and `KHR_implicit_shapes` kernel for Three.js. Zero React or Rapier runtime dependencies.
 
 Owns:
-- glTF 2.0 `KHR_physics_rigid_bodies` and `KHR_implicit_shapes` JSON schema types and validation (`validateKhrGlb`, `parseGlbJson`, `patchGlbJsonChunk`)
-- Headless GLB loading and exporting (`loadKhrGlb`, `exportKhrGlb`, `extractKhrBundleFromGltf`, `cloneKhrBundle`, `disposeKhrBundle`)
-- Scene-graph physics extraction (`readScene`, `extractColliderBuffers`, `extractMeshColliderShape`, `computeRelativePose`, `roundHull`)
+- glTF 2.0 `KHR_physics_rigid_bodies` and `KHR_implicit_shapes` JSON schema types and validation (`validateKhrGlb`, `validateDocument`, `parseGlbJson`, `patchGlbJsonChunk`)
+- Single canonical scene-graph parser & GLB I/O (`loadKhrGlb`, `readScene`, `extractColliderBuffers`, `exportKhrGlb`, `exportSceneToRawGlb`, `disposeSceneResources`)
+- Analytical solid-of-revolution inertia, `Ball + RoundCone` tapered-capsule decomposition, and swept OBB clearance baking (`decomposeTaperedCapsule`, `taperedCapsuleMassProperties`, `taperedCylinderMassProperties`, `roundHullMassProperties`, `roundHull`, `bakeKhrClearance`)

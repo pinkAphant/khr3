@@ -20,36 +20,33 @@ export {
   type KhrSchemaShape,
   type KhrTriggerDesc,
 } from "./schema.js";
-export { extractColliderBuffers, readScene } from "./scene.js";
+export {
+  createHeadlessTexturePlugin,
+  disposeSceneResources,
+  extractColliderBuffers,
+  isHeadlessTextureEnv,
+  loadKhrGlb,
+  readScene,
+} from "./scene.js";
 export { hideColliderOnly } from "./colliderOnly.js";
 export {
   COMBINE_MODES,
-  KHR_TRIMESH_FLAGS,
   KhrValidationError,
   PINNED_KHR_SPECS,
-  exportJointKind,
   isFiniteNum,
   isNonNegNum,
   isObj,
   isPosNum,
   optFiniteNum,
-  type KhrAssetBundle,
   type KhrAttachmentFrame,
-  type KhrBodySpec,
   type KhrColliderGeometry,
-  type KhrColliderShape,
   type KhrColliderSpec,
   type KhrCollisionFilter,
   type KhrCombineMode,
   type KhrExportNodeSpec,
   type KhrImplicitShape,
   type KhrJointDriveSpec,
-  type KhrJointSpec,
-  type KhrLoadedBundle,
   type KhrMeshColliderGeometry,
-  type KhrTriggerSpec,
-  type LoadKhrGlbOptions,
-  type UseKhrGlbOptions,
 } from "./types.js";
 export {
   SCALE_UNIFORM_TOL,
@@ -58,18 +55,12 @@ export {
   type TaperedCapsuleMassProps,
   type TaperedCapsuleParts,
   type Vec3Tuple,
-  assertUnitScale,
-  bodyPoseMatrix,
-  computeRelativePose,
   decomposeTaperedCapsule,
-  extractMeshColliderShape,
-  isLiveRapierBody,
   nearEqualScale,
   readFiniteVec3,
   readUnitQuat,
   roundHull,
   roundHullMassProperties,
-  scaleColliderShape,
   taperedCapsuleMassProperties,
   taperedCylinderMassProperties,
 } from "./inertia.js";
@@ -97,34 +88,8 @@ export {
 } from "./glb.js";
 export { encodeRgba8ToPng, exportKhrGlb, exportSceneToRawGlb } from "./exporter.js";
 export {
-  cloneKhrBundle,
-  disposeKhrBundle,
-  disposeSceneGpuResources,
-  snapshotSceneWithMountedSubtrees,
-} from "./clone.js";
-export {
-  DEFAULT_DRACO_DECODER_PATH,
-  DEFAULT_KTX2_TRANSCODER_PATH,
-  KHR_BUNDLE_USERDATA_KEY,
-  attachStandardGltfDecoders,
-  configureSharedKtx2Renderer,
-  createHeadlessTexturePlugin,
-  createKhrGltfPlugin,
-  extractKhrBundleFromGltf,
-  getSharedDracoLoader,
-  getSharedKtx2Loader,
-  isHeadlessTextureEnv,
-  loadKhrGlb,
-} from "./loader.js";
-export {
   bakeKhrClearance,
   type BakeKhrClearanceOptions,
   type KhrBakedClearance,
   type KhrClearanceBox,
 } from "./clearance.js";
-// Scene hosts need the same resource and mount registries as the GLB loader.
-export {
-  captureSubtreeOrigins, claimBundleMount, cloneScene, registerBundleResources,
-  registerMountedSubtree, releaseBundleMount, restoreSubtreeOrigin, type SubtreeOrigin,
-} from "./clone.js";
-export { hasKtx2SupportDetection } from "./loader.js";

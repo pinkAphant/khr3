@@ -68,7 +68,7 @@ export interface KhrBodyAuthorSpec {
   parts?: readonly KhrImplicitPartSpec[];
   /** Uniform body density in `kg/m^3` used only to set scalar `motion.mass`; physics engine computes CoM and inertia from colliders. */
   density?: number;
-  /** Explicit colliders (for example from `profileSolid`, `panelColliders`, or `primitiveCollider`). */
+  /** Explicit colliders (for example from `profileSolid`, `panelPayload`, or `primitiveCollider`). */
   colliders?: readonly KhrColliderSpec[];
   /** Default friction, restitution, and collision filter systems applied to this body's colliders. */
   colliderMaterial?: KhrColliderMaterialSpec;
@@ -160,9 +160,9 @@ function makeMeshColliderNode(
 }
 
 /**
- * Attaches `KhrColliderSpec[]` (implicit shapes, `profileSolid` convex-hull cells, `panelColliders`,
- * or `trimesh` buffers) to `bodyNode`, returning an inline collider when a single identity-posed
- * implicit shape fits directly on `bodyNode`, plus `KhrExportNodeSpec[]` for any child collider nodes.
+ * Attaches `KhrColliderSpec[]` (implicit shapes, convex-hull cells, or trimesh buffers)
+ * to `bodyNode`, returning an inline collider when a single identity-posed implicit shape
+ * fits directly on `bodyNode`, plus `KhrExportNodeSpec[]` for any child collider nodes.
  */
 export function attachColliders(
   bodyNode: Object3D,
@@ -405,10 +405,7 @@ export function createKhrAsset(name = 'Asset'): KhrAssetBuilder {
       (options.parent ?? scene).add(bodyNode);
 
       let motion: KhrExportNodeSpec['motion'] | undefined;
-      if (
-        options.motion === 'kinematic' ||
-        ((options.motion === undefined || options.motion === 'fixed') && childSpecs.length > 0)
-      ) {
+      if (options.motion === 'kinematic') {
         motion = { isKinematic: true };
       } else if (options.motion === 'dynamic' || (typeof options.motion === 'object' && options.motion !== null)) {
         const base = typeof options.motion === 'object' ? { ...options.motion } : {};

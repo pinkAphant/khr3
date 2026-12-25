@@ -1,6 +1,6 @@
 {
   "name": "@khr3/cad",
-  "version": "0.20.1",
+  "version": "0.21.0",
   "description": "Headless KHR_implicit_shapes and KHR_physics_rigid_bodies authoring kernel for Three.js",
   "license": "MIT",
   "type": "module",
@@ -43,7 +43,7 @@
     "physics"
   ],
   "dependencies": {
-    "@khr3/c12": "^0.20.1",
-    "@khr3/core": "^0.20.1"
+    "@khr3/c12": "^0.21.0",
+    "@khr3/core": "^0.21.0"
   }
 }

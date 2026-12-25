@@ -4,7 +4,6 @@
  */
 export * from './types.js';
 export * from './diagnostics.js';
-export * from './dispose.js';
 export * from './authoring.js';
 export * from './panels.js';
 export * from './implicit.js';

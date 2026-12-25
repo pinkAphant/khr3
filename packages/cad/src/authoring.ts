@@ -21,20 +21,6 @@ export function dragLandmark(handle: Landmark, delta: Vector3Tuple): number {
   return Math.max(handle.min, Math.min(handle.max, value));
 }
 
-/** Mass and principal moments of a uniform box in its own frame, in SI units. */
-export function boxMassProperties(size: Vector3Tuple, density: number): {
-  mass: number;
-  inertiaDiagonal: Vector3Tuple;
-} {
-  if (![...size, density].every((n) => Number.isFinite(n) && n > 0))
-    throw new RangeError('Dimensions and density must be finite and positive');
-  const [x, y, z] = size;
-  const mass = x * y * z * density;
-  const moment = (a: number, b: number) => (mass * (a * a + b * b)) / 12;
-  const inertiaDiagonal: Vector3Tuple = [moment(y, z), moment(x, z), moment(x, y)];
-  return { mass, inertiaDiagonal };
-}
-
 export interface DrivenAxis {
   kind: 'prismatic' | 'revolute';
   axis: Vector3Tuple;
@@ -89,27 +75,6 @@ export function drivenAxis(spec: DrivenAxis) {
   };
   const limits: [number, number] | null = hasLimits ? [lo, hi] : null;
   return { kind, axis, limits, drive, drives: [drive] };
-}
-
-/** Data-only workstation contract. Extras survive edits without reinterpretation. */
-export interface WorkstationSchema<Extras extends Record<string, unknown> = Record<string, unknown>> {
-  domain: string;
-  archetypes: readonly string[];
-  extras?: Extras;
-}
-
-/** Return an independent schema with verified keys, safe to persist with the recipe. */
-export function workstationSchema<T extends WorkstationSchema>(schema: T, registry: Iterable<string>): T {
-  const known = new Set(registry);
-  if (
-    !schema.domain.trim() ||
-    !schema.archetypes.length ||
-    new Set(schema.archetypes).size !== schema.archetypes.length
-  )
-    throw new RangeError('Expected a domain and distinct archetypes');
-  for (const key of schema.archetypes)
-    if (!known.has(key)) throw new RangeError('Unknown archetype ' + key);
-  return structuredClone(schema);
 }
 
 export type CadParamUnit = 'm' | 'rad' | 'ratio' | 'count' | 'kg' | 'W' | 'N' | 'kg/m3';

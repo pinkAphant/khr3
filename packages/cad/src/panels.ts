@@ -83,13 +83,20 @@ export function computeSurfaceOffsets(
   });
 }
 
+export interface PanelSolid {
+  id: string;
+  positions: [number, number, number][];
+  triangles: [number, number, number][];
+  sourceIds: number[];
+}
+
 /** Extrude a face partition using shared vertex offsets. Source i has inner twin -1-i. */
 export function panelSolid<Tag extends string>(
   hull: ControlSurface<Tag>,
   id: Tag,
   thicknessM: number,
   quantize: (meters: number) => number = roundTo1e3M,
-) {
+): PanelSolid | null {
   if (!(thicknessM > 0 && Number.isFinite(thicknessM))) throw new RangeError('Expected positive panel thickness');
   if (hull.triangles.length !== hull.faceTags.length || hull.positions.length !== hull.offsets.length)
     throw new RangeError('Every triangle needs an owner and every vertex needs an offset');
@@ -185,80 +192,8 @@ export function panelCells(
   });
 }
 /**
- * Build an indexed `BufferGeometry` directly from `panelSolid`, preserving exact vertex positions
- * and `sourceIds` (exposed on `geometry.userData.sourceIds`). Optionally translates vertex coordinates
- * into a local body `pivot` frame `[px, py, pz]`.
- */
-export function panelGeometry(
-  solid: {
-    positions: readonly Triple[];
-    triangles: readonly Triple[];
-    sourceIds?: readonly number[];
-  },
-  pivot: readonly [number, number, number] = [0, 0, 0],
-): BufferGeometry {
-  const positions = new Float32Array(solid.positions.length * 3);
-  for (let i = 0; i < solid.positions.length; i++) {
-    const p = solid.positions[i]!;
-    positions[i * 3] = p[0] - pivot[0];
-    positions[i * 3 + 1] = p[1] - pivot[1];
-    positions[i * 3 + 2] = p[2] - pivot[2];
-  }
-  const indices = new Uint32Array(solid.triangles.length * 3);
-  for (let i = 0; i < solid.triangles.length; i++) {
-    const t = solid.triangles[i]!;
-    indices[i * 3] = t[0];
-    indices[i * 3 + 1] = t[1];
-    indices[i * 3 + 2] = t[2];
-  }
-  const geometry = new BufferGeometry();
-  geometry.setAttribute('position', new BufferAttribute(positions, 3));
-  geometry.setIndex(new BufferAttribute(indices, 1));
-  if (solid.sourceIds) {
-    geometry.userData.sourceIds = [...solid.sourceIds];
-  }
-  geometry.computeVertexNormals();
-  geometry.computeBoundingBox();
-  geometry.computeBoundingSphere();
-  return geometry;
-}
-
-/** Exact closed-mesh signed volume (`m^3`), centroid (`m`), and mass (`kg`) of a `panelSolid` relative to `pivot`. */
-export function panelVolume(
-  solid: {
-    positions: readonly Triple[];
-    triangles: readonly Triple[];
-  },
-  densityKgM3 = 1,
-  pivot: readonly [number, number, number] = [0, 0, 0],
-): { volume: number; centerOfMass: [number, number, number]; mass: number } {
-  if (!Number.isFinite(densityKgM3) || densityKgM3 <= 0) {
-    throw new RangeError('Expected positive finite densityKgM3');
-  }
-  let vol6 = 0;
-  let cx24 = 0;
-  let cy24 = 0;
-  let cz24 = 0;
-  for (const [ia, ib, ic] of solid.triangles) {
-    const a = solid.positions[ia]!, b = solid.positions[ib]!, c = solid.positions[ic]!;
-    const ax = a[0] - pivot[0], ay = a[1] - pivot[1], az = a[2] - pivot[2];
-    const bx = b[0] - pivot[0], by = b[1] - pivot[1], bz = b[2] - pivot[2];
-    const cx = c[0] - pivot[0], cy = c[1] - pivot[1], cz = c[2] - pivot[2];
-    const det = ax * (by * cz - bz * cy) + ay * (bz * cx - bx * cz) + az * (bx * cy - by * cx);
-    vol6 += det;
-    cx24 += det * (ax + bx + cx);
-    cy24 += det * (ay + by + cy);
-    cz24 += det * (az + bz + cz);
-  }
-  const volume = Math.abs(vol6) / 6;
-  const centerOfMass: [number, number, number] =
-    Math.abs(vol6) > 1e-15 ? [cx24 / (4 * vol6), cy24 / (4 * vol6), cz24 / (4 * vol6)] : [0, 0, 0];
-  return { volume, centerOfMass, mass: volume * densityKgM3 };
-}
-
-/**
- * Package a `panelSolid` directly into a `{ geometry, colliders, volume, centerOfMass, mass }` payload
- * in `pivot` local coordinates, ready for `asset.addBody(name, { position: pivot, solid: panelPayload(...) })`.
+ * Package a `panelSolid` into a pivot-local `{ geometry, colliders, volume, centerOfMass, mass }` payload
+ * preserving `sourceIds` on `geometry.userData.sourceIds` and omitting `normal` per glTF 2.0 §3.7.2.1.
  */
 export function panelPayload(
   solid: {
@@ -274,29 +209,55 @@ export function panelPayload(
     colliderMaterial?: Pick<KhrColliderSpec, 'friction' | 'staticFriction' | 'dynamicFriction' | 'restitution'>;
   },
 ) {
-  const pivot: [number, number, number] = options.pivot ? [options.pivot[0], options.pivot[1], options.pivot[2]] : [0, 0, 0];
+  if (!Number.isFinite(options.densityKgM3) || options.densityKgM3 <= 0) {
+    throw new RangeError('Expected positive finite densityKgM3');
+  }
+  const pivot: [number, number, number] = options.pivot
+    ? [options.pivot[0], options.pivot[1], options.pivot[2]]
+    : [0, 0, 0];
   const defaultName = solid.id ? `${solid.id}_Hull` : 'Panel_Hull';
   const group = options.group ?? (() => defaultName);
-  const { volume, centerOfMass, mass } = panelVolume(solid, options.densityKgM3, pivot);
-  const geometry = panelGeometry(solid, pivot);
-  const colliders = panelColliders(solid, pivot, group, {
-    density: options.densityKgM3,
-    ...options.colliderMaterial,
-  });
-  return { geometry, colliders, volume, centerOfMass, mass };
-}
 
-/** Converts `panelCells` directly into `KhrColliderSpec[]` convex-hull colliders. */
-export function panelColliders(
-  solid: { positions: readonly Triple[]; triangles: readonly Triple[]; sourceIds: readonly number[] },
-  pivot: readonly number[],
-  group: (face: Triple[]) => string,
-  options: Pick<KhrColliderSpec, 'density' | 'friction' | 'staticFriction' | 'dynamicFriction' | 'restitution'> = {},
-): KhrColliderSpec[] {
-  return panelCells(solid, pivot, group).map(({ name, vertices }) => ({
+  const positions = new Float32Array(solid.positions.length * 3);
+  for (let i = 0; i < solid.positions.length; i++) {
+    const p = solid.positions[i]!;
+    positions[i * 3] = p[0] - pivot[0];
+    positions[i * 3 + 1] = p[1] - pivot[1];
+    positions[i * 3 + 2] = p[2] - pivot[2];
+  }
+  const indices = new Uint32Array(solid.triangles.length * 3);
+  let vol6 = 0, cx24 = 0, cy24 = 0, cz24 = 0;
+  for (let i = 0; i < solid.triangles.length; i++) {
+    const [ia, ib, ic] = solid.triangles[i]!;
+    indices[i * 3] = ia;
+    indices[i * 3 + 1] = ib;
+    indices[i * 3 + 2] = ic;
+    const ax = positions[ia * 3]!, ay = positions[ia * 3 + 1]!, az = positions[ia * 3 + 2]!;
+    const bx = positions[ib * 3]!, by = positions[ib * 3 + 1]!, bz = positions[ib * 3 + 2]!;
+    const cx = positions[ic * 3]!, cy = positions[ic * 3 + 1]!, cz = positions[ic * 3 + 2]!;
+    const det = ax * (by * cz - bz * cy) + ay * (bz * cx - bx * cz) + az * (bx * cy - by * cx);
+    vol6 += det;
+    cx24 += det * (ax + bx + cx);
+    cy24 += det * (ay + by + cy);
+    cz24 += det * (az + bz + cz);
+  }
+  const geometry = new BufferGeometry();
+  geometry.setAttribute('position', new BufferAttribute(positions, 3));
+  geometry.setIndex(new BufferAttribute(indices, 1));
+  geometry.userData.sourceIds = [...solid.sourceIds];
+  geometry.computeBoundingBox();
+  geometry.computeBoundingSphere();
+
+  const volume = Math.abs(vol6) / 6;
+  const centerOfMass: [number, number, number] =
+    Math.abs(vol6) > 1e-15 ? [cx24 / (4 * vol6), cy24 / (4 * vol6), cz24 / (4 * vol6)] : [0, 0, 0];
+  const mass = volume * options.densityKgM3;
+  const colliders: KhrColliderSpec[] = panelCells(solid, pivot, group).map(({ name, vertices }) => ({
     shape: { type: 'convexHull', vertices, meshNodeName: name },
     localPosition: [0, 0, 0],
     localQuaternion: [0, 0, 0, 1],
-    ...options,
+    density: options.densityKgM3,
+    ...options.colliderMaterial,
   }));
+  return { geometry, colliders, volume, centerOfMass, mass };
 }

@@ -171,15 +171,3 @@ export function ensureOutwardWinding(geometry: THREE.BufferGeometry): THREE.Buff
   }
   return geometry;
 }
-
-export function countObjectRawTris(root: THREE.Object3D): number {
-  let tris = 0;
-  root.traverse((obj) => {
-    if (!(obj instanceof THREE.Mesh) || !obj.geometry) return;
-    const idx = obj.geometry.index;
-    const pos = obj.geometry.getAttribute('position');
-    if (idx) tris += Math.floor(idx.count / 3);
-    else if (pos) tris += Math.floor(pos.count / 3);
-  });
-  return tris;
-}

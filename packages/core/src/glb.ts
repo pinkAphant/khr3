@@ -3,13 +3,11 @@ import { readFiniteVec3, readUnitQuat } from "./inertia.js";
 import {
     COMBINE_MODES,
     isNonNegNum,
-    type KhrBodySpec,
     isObj,
     isPosNum,
     type KhrCombineMode,
     type KhrImplicitShape,
     type KhrJointDriveSpec,
-    type KhrJointSpec,
     KhrValidationError,
     optFiniteNum,
 } from "./types.js";
@@ -311,7 +309,7 @@ type AxisState = "unlimited" | "locked" | [number, number];
 type LimitGain = { stiffness?: number; damping?: number } | undefined;
 
 export interface DecodedJointConstraints {
-    kind: KhrJointSpec["kind"];
+    kind: "revolute" | "prismatic" | "fixed" | "spherical" | "generic";
     axes: AxisState[];
     softAxes: number[];
     axis: [number, number, number];
@@ -389,7 +387,7 @@ export function decodeJointConstraints(
 
     const freeLin = ([0, 1, 2] as const).filter((ax) => lin[ax] !== "locked");
     const freeAng = ([0, 1, 2] as const).filter((ax) => ang[ax] !== "locked");
-    let kind: KhrJointSpec["kind"];
+    let kind: DecodedJointConstraints["kind"];
     let axis: [number, number, number] = [0, 1, 0];
     let limits: [number, number] | null = null;
     let gain: LimitGain;
@@ -549,10 +547,22 @@ export function validateTriggerDef(
     return { kind: "geometry", geometry };
 }
 
-/** One motion decoder for validation, export and load. KHR encodes infinity as zero. */
+/** One motion decoder for validation and export. KHR encodes infinity as zero. */
 export function decodeMotion(
-    motion: unknown, hasMotion: boolean, name: string,
-): Omit<KhrBodySpec, "nodeName" | "localPosition" | "localQuaternion" | "colliders" | "joint" | "object"> {
+    motion: unknown,
+    hasMotion: boolean,
+    name: string,
+): {
+    hasExplicitMotion: boolean;
+    isKinematic: boolean;
+    mass?: number;
+    gravityFactor?: number;
+    centerOfMass?: [number, number, number];
+    linearVelocity?: [number, number, number];
+    angularVelocity?: [number, number, number];
+    inertiaDiagonal?: [number, number, number];
+    inertiaOrientation?: [number, number, number, number];
+} {
     if (!isObj(motion))
         throw new KhrValidationError(`Node "${name}" has invalid motion`);
     if (motion.isKinematic !== undefined && typeof motion.isKinematic !== "boolean")

@@ -56,12 +56,12 @@ Implicit helpers (`implicit.ts`):
 - `implicitCollider(spec)` — promotes `convexHull` colliders to `box`, `sphere`, `cylinder`, or `capsule` when vertices match full extrema or circular rings.
 
 Assembly helpers (`assembly.ts`):
-- `createKhrAsset(name?)` — builds a scene, `addBody`, `addTrigger`, `addSocket`, and exports GLB via `@khr3/core` (multi-collider `'fixed'` bodies emit `{ isKinematic: true }` with zero velocity so KHR groups all child colliders under the named parent body and mounts `kinematicPosition` in Rapier).
+- `createKhrAsset(name?)` — builds a scene, `addBody`, `addTrigger`, `addSocket`, and exports GLB via `@khr3/core` (`'fixed'` bodies omit `motion` so KHR and Rapier mount genuine static `RigidBodyType.Fixed` colliders).
 - `attachColliders(bodyNode, colliders, options?)` — mounts inline implicit or `khrColliderOnly` child mesh colliders onto `bodyNode`.
 
 ## 2. Solids with polygons, open bores, arches, doorways, and cutouts (`profileSolid`)
 
-`profileSolid` decomposes 2D profiles into convex polygon `cells`, returning one indexed 2-manifold `BufferGeometry` plus paired `convexHull` cell colliders (or an analytic `cylinder` when `boreM === 0`) sharing the exact `Float32` surface vertices so interior openings stay open on dynamic rigid bodies.
+`profileSolid` decomposes 2D profiles into minimal Hertel-Mehlhorn convex polygon `cells`, returning one indexed 2-manifold `BufferGeometry` (omitting `NORMAL` per glTF 2.0 §3.7.2.1 so flat faces never pillow across shared vertices) plus paired `convexHull` cell colliders (or an analytic `cylinder` when `boreM === 0`) sharing the exact `Float32` surface vertices.
 
 ```ts
 const collar = profileSolid({
@@ -73,19 +73,18 @@ const collar = profileSolid({
 ```
 
 Supported `SolidProfile` kinds:
-- `'polygon'` (convex 2D outline extruded as a single convex cell, or concave simple polygon decomposed into convex cells)
+- `'polygon'` (convex 2D outline extruded as a single convex cell, or concave simple polygon merged into minimal convex cells)
 - `'annulus'` (XZ plane, Y axis; exact 30-degree directions from `@khr3/c12` `COS12`/`SIN12` at multiples of 30 degrees)
 - `'arch'` (half-turn XY sweep)
 - `'door'` (open-bottom mitered 3-cell doorway frame)
 - `'perforated'` (CCW XY `outline` with disjoint `holes` loops, unclosed)
 
-## 3. Shared-seam multi-part shells (`computeSurfaceOffsets`, `panelSolid`, `panelGeometry`, `panelVolume`, `panelCells`, `panelColliders`, `panelPayload`)
+## 3. Shared-seam multi-part shells (`computeSurfaceOffsets`, `panelSolid`, `panelCells`, `panelPayload`)
 
-Compute angle-weighted inward unit-thickness miter vectors across creases with `computeSurfaceOffsets(positions, triangles)` and pass the shared indexed `ControlSurface` (`positions`, `offsets`, `triangles`, `faceTags`) to `panelSolid(surface, tag, thicknessM)` so independent articulated panels share identical mitered outer (`i`) and inner (`-1 - i`) seam coordinates. Use `panelPayload(solid, { pivot, densityKgM3, group })` (or `panelGeometry` + `panelVolume` + `panelColliders`) to emit a pivot-local `{ geometry, colliders, volume, centerOfMass, mass }` payload ready for `createKhrAsset`.
+Compute angle-weighted inward unit-thickness miter vectors across creases with `computeSurfaceOffsets(positions, triangles)` and pass the shared indexed `ControlSurface` (`positions`, `offsets`, `triangles`, `faceTags`) to `panelSolid(surface, tag, thicknessM)` so independent articulated panels share identical mitered outer (`i`) and inner (`-1 - i`) seam coordinates. Pass the resulting solid to `panelPayload(solid, { pivot, densityKgM3, group })` to emit a pivot-local `{ geometry, colliders, volume, centerOfMass, mass }` payload ready for `createKhrAsset`.
 
-## 4. Parametric authoring, geometry utilities, diagnostics, and teardown
+## 4. Parametric authoring, geometry utilities, and diagnostics
 
-- Landmarks, recipes & joints (`authoring.ts`): `dragLandmark`, `boxMassProperties`, `drivenAxis` (bounded `[lo, hi]` or unbounded `limits?: null` continuous motors), `workstationSchema`, `cadValue`, `dragCadParam`, `CadParamUnit` (`'m' | 'rad' | 'ratio' | 'count' | 'kg' | 'W' | 'N' | 'kg/m3'`), `CadParamDescriptor`, `CadRecipeSchema`.
+- Landmarks, recipes & joints (`authoring.ts`): `dragLandmark`, `drivenAxis` (bounded `[lo, hi]` or unbounded `limits?: null` continuous motors), `cadValue`, `dragCadParam`, `CadParamUnit` (`'m' | 'rad' | 'ratio' | 'count' | 'kg' | 'W' | 'N' | 'kg/m3'`), `CadParamDescriptor`, `CadRecipeSchema`.
 - Types (`types.ts`): `Vec2`, `Vec3`, `ShellFace`, `faceNormal`.
-- Diagnostics (`diagnostics.ts`): `analyzeGeometry`, `ensureOutwardWinding`, `countObjectRawTris`.
-- Teardown & counts (`dispose.ts`): `disposeMaterialResources`, `disposeObjectTree`, `countMeshTriangles`, `countObjectTriangles`.
+- Diagnostics (`diagnostics.ts`): `analyzeGeometry`, `ensureOutwardWinding`.

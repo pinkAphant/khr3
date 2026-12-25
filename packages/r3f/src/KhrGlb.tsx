@@ -17,7 +17,7 @@ import {
   type RapierRigidBody,
 } from "@react-three/rapier";
 import type RAPIER from "@dimforge/rapier3d-compat";
-import { Quaternion, Vector3 } from "three";
+import { Quaternion, Skeleton, SkinnedMesh, Vector3 } from "three";
 import { GLTFLoader } from "three/examples/jsm/loaders/GLTFLoader.js";
 import {
   decomposeTaperedCapsule,
@@ -89,13 +89,22 @@ function applyBodyMotion(body: RapierRigidBody, motion: KhrMotion, scale: Vector
     const q = new Quaternion(...motion.inertiaOrientation);
     if (q.lengthSq() > 1e-12) frame = q.normalize();
   }
-  const inertia = motion.inertiaDiagonal
-    ? new Vector3(...motion.inertiaDiagonal)
-    : new Vector3(
-        body.principalInertia().x * ratio,
-        body.principalInertia().y * ratio,
-        body.principalInertia().z * ratio,
-      );
+  let inertia: Vector3;
+  if (motion.inertiaDiagonal) {
+    const avgScaleSq = (scale.x * scale.x + scale.y * scale.y + scale.z * scale.z) / 3;
+    const s2 = Number.isFinite(avgScaleSq) && avgScaleSq > 0 ? avgScaleSq : 1;
+    inertia = new Vector3(
+      motion.inertiaDiagonal[0] * s2,
+      motion.inertiaDiagonal[1] * s2,
+      motion.inertiaDiagonal[2] * s2,
+    );
+  } else {
+    inertia = new Vector3(
+      body.principalInertia().x * ratio,
+      body.principalInertia().y * ratio,
+      body.principalInertia().z * ratio,
+    );
+  }
   for (let i = 0; i < body.numColliders(); i++) body.collider(i).setDensity(0);
   body.setAdditionalMassProperties(mass, center, inertia, frame, true);
   body.recomputeMassPropertiesFromColliders();
@@ -104,17 +113,17 @@ function applyBodyMotion(body: RapierRigidBody, motion: KhrMotion, scale: Vector
 function KhrJoint({ link }: { link: KhrParsedJoint }) {
   const { rapier } = useRapier();
   const { first, second, a, b, contacts, axis, spherical, bounds, drives } = link;
-  const J = rapier.JointData;
-  function descriptor() {
+  const descriptor = useMemo(() => {
+    const J = rapier.JointData;
     if (axis === undefined) return J.fixed(a.position, a.quaternion, b.position, b.quaternion);
     if (spherical) return J.spherical(a.position, b.position);
     const direction = new Vector3().setComponent(axis % 3, 1).applyQuaternion(a.quaternion);
     return axis < 3 ? J.prismatic(a.position, b.position, direction) : J.revolute(a.position, b.position, direction);
-  }
+  }, [rapier, axis, spherical, a.position, a.quaternion, b.position, b.quaternion]);
   const ref = useImpulseJoint(
     first.ref as RefObject<RapierRigidBody>,
     second.ref as RefObject<RapierRigidBody>,
-    descriptor(),
+    descriptor,
   );
   useEffect(() => {
     const joint = ref.current ?? null;
@@ -354,6 +363,18 @@ export function KhrGlb({
   useEffect(() => {
     onAsset?.(asset);
   }, [asset, onAsset]);
+  useEffect(() => {
+    return () => {
+      const skeletons = new Set<Skeleton>();
+      for (const root of [asset.scene, ...asset.bodies.map((b) => b.object)]) {
+        root.traverse((obj) => {
+          const sk = obj as SkinnedMesh;
+          if (sk.isSkinnedMesh && sk.skeleton) skeletons.add(sk.skeleton);
+        });
+      }
+      skeletons.forEach((s) => s.dispose());
+    };
+  }, [asset]);
   return (
     <group {...props} ref={ref} dispose={null}>
       <primitive object={asset.scene} />
@@ -379,7 +400,7 @@ export function KhrGlb({
           {motion && <primitive object={object} />}
           {colliders.map((item, i) => (
             <KhrCollider
-              key={i}
+              key={`${item.index}:${item.sensor ? "s" : "c"}:${i}`}
               item={item}
               asset={asset}
               onIntersectionEnter={onIntersectionEnter}

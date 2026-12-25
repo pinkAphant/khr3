@@ -1,6 +1,9 @@
-import { Line, Matrix4, Mesh, Points, Quaternion, Vector3, type Object3D } from "three";
-import type { GLTF } from "three/examples/jsm/loaders/GLTFLoader.js";
+import { Line, Material, Matrix4, Mesh, Points, Quaternion, SkinnedMesh, Texture, Vector3, type Object3D } from "three";
+import { GLTFLoader, type GLTF, type GLTFLoaderPlugin, type GLTFParser } from "three/examples/jsm/loaders/GLTFLoader.js";
 import { clone } from "three/examples/jsm/utils/SkeletonUtils.js";
+import { hideColliderOnly } from "./colliderOnly.js";
+import { ensureHeadlessFileReader, scanGlbChunks, validateDocument, validateGlbHeader } from "./glb.js";
+import { KhrValidationError } from "./types.js";
 import type {
   KhrLocalFrame,
   KhrMeshBuffers,
@@ -14,6 +17,82 @@ import type {
   KhrRootPhysicsExt,
   KhrRootShapesExt,
 } from "./schema.js";
+
+const HEADLESS_TEXTURE_EXT_NAMES = ["EXT_texture_webp", "EXT_texture_avif", "KHR_texture_basisu"] as const;
+
+export function isHeadlessTextureEnv(): boolean {
+  return typeof document === "undefined" && (typeof createImageBitmap === "undefined" || typeof self === "undefined");
+}
+
+function stubTextureInParser(parser: GLTFParser, textureIndex: number): Promise<import("three").Texture> {
+  return import("three").then(({ Texture }) => {
+    const tex = new Texture();
+    tex.flipY = false;
+    parser.associations.set(tex, { textures: textureIndex } as never);
+    return tex;
+  });
+}
+
+export function createHeadlessTexturePlugin(): (parser: GLTFParser) => GLTFLoaderPlugin {
+  return (parser: GLTFParser): GLTFLoaderPlugin => ({
+    name: "khr3_headless_texture",
+    beforeRoot(): Promise<void> | null {
+      const plugins = parser.plugins;
+      if (!plugins) return null;
+      for (const extName of HEADLESS_TEXTURE_EXT_NAMES) {
+        const existing = plugins[extName];
+        if (!existing) continue;
+        existing.loadTexture = (textureIndex: number) => {
+          const textureDef = (parser.json as { textures?: Array<{ extensions?: Record<string, unknown> }> } | undefined)?.textures?.[textureIndex];
+          if (!textureDef?.extensions?.[extName]) return null;
+          return stubTextureInParser(parser, textureIndex);
+        };
+      }
+      return null;
+    },
+    loadTexture: (textureIndex: number) => stubTextureInParser(parser, textureIndex),
+  });
+}
+
+/**
+ * Validates and loads a GLB binary directly into the single canonical `KhrParsedAsset` representation
+ * via Three's `GLTFLoader` + `readScene`.
+ */
+export async function loadKhrGlb<TBody = unknown, TJoint = unknown>(
+  source: ArrayBuffer | ArrayBufferView,
+  options: { loader?: GLTFLoader; src?: string } = {},
+): Promise<KhrParsedAsset<TBody, TJoint>> {
+  ensureHeadlessFileReader();
+  const buf = source instanceof ArrayBuffer
+    ? source
+    : (source.byteOffset === 0 && source.byteLength === source.buffer.byteLength && source.buffer instanceof ArrayBuffer
+      ? source.buffer
+      : (source.buffer.slice(source.byteOffset, source.byteOffset + source.byteLength) as ArrayBuffer));
+  const { issues, binChunkLength } = scanGlbChunks(buf, validateGlbHeader(buf));
+  if (issues.length) throw new KhrValidationError(issues.join("; "));
+
+  const loader = options.loader ?? new GLTFLoader();
+  const headless = isHeadlessTextureEnv();
+  const plugin = (parser: GLTFParser): GLTFLoaderPlugin => {
+    const report = validateDocument(parser.json, binChunkLength);
+    if (!report.valid) throw new KhrValidationError(report.issues.join("; "));
+    if (headless) return createHeadlessTexturePlugin()(parser);
+    return { name: "khr3_validate" };
+  };
+
+  let pending: Promise<GLTF>;
+  loader.register(plugin);
+  try {
+    pending = loader.parseAsync(buf, "");
+  } finally {
+    loader.unregister(plugin);
+  }
+  const gltf = await pending;
+  const asset = readScene<TBody, TJoint>(gltf, options.src ?? "embedded glTF");
+  asset.scene.traverse(hideColliderOnly);
+  for (const b of asset.bodies) b.object.traverse(hideColliderOnly);
+  return asset;
+}
 
 function local<TBody>(body: KhrParsedBody<TBody>, node: Object3D): KhrLocalFrame {
   const inverse = body.rotation.clone().invert();
@@ -293,4 +372,31 @@ export function extractColliderBuffers<TBody, TJoint>(
   if (error) return error;
   if (!vertices.length) return "empty collider mesh";
   return { points: new Float32Array(vertices), indices: new Uint32Array(indices) };
+}
+
+/** Disposes geometries, materials, textures, and skeletons across one or more Three.js roots. */
+export function disposeSceneResources(roots: Object3D | readonly Object3D[]): void {
+  const list: readonly Object3D[] = Array.isArray(roots) ? roots : [roots as Object3D];
+  const materials = new Set<Material>();
+  const textures = new Set<Texture>();
+  const skeletons = new Set<import("three").Skeleton>();
+  for (const root of list) {
+    root.traverse((obj: Object3D) => {
+      if ((obj as Mesh).geometry) (obj as Mesh).geometry.dispose();
+      const sk = obj as SkinnedMesh;
+      if (sk.isSkinnedMesh && sk.skeleton) skeletons.add(sk.skeleton);
+      const rawMat = (obj as Mesh).material;
+      if (!rawMat) return;
+      for (const m of Array.isArray(rawMat) ? rawMat : [rawMat]) {
+        if (!m) continue;
+        materials.add(m);
+        for (const val of Object.values(m)) {
+          if (val instanceof Texture) textures.add(val);
+        }
+      }
+    });
+  }
+  textures.forEach((t) => t.dispose());
+  materials.forEach((m) => m.dispose());
+  skeletons.forEach((s) => s.dispose());
 }

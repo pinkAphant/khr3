@@ -84,6 +84,84 @@ function radial({
   return { points, cells };
 }
 
+function assertDistinctPoints(points: readonly Vec2[]): void {
+  for (let i = 0; i < points.length; i++) {
+    const [ax, ay] = points[i]!;
+    if (!Number.isFinite(ax) || !Number.isFinite(ay)) throw new RangeError('Nonfinite profile');
+    for (let j = i + 1; j < points.length; j++) {
+      const [bx, by] = points[j]!;
+      if (Math.hypot(ax - bx, ay - by) <= 1e-9) {
+        throw new RangeError('Use distinct points and leave loops unclosed');
+      }
+    }
+  }
+}
+
+function isConvexCell(points: readonly Vec2[], ids: readonly number[]): boolean {
+  const n = ids.length;
+  if (n < 3) return false;
+  for (let i = 0; i < n; i++) {
+    const a = points[ids[i]!]!;
+    const b = points[ids[(i + 1) % n]!]!;
+    const c = points[ids[(i + 2) % n]!]!;
+    const e1x = b[0] - a[0], e1y = b[1] - a[1];
+    const e2x = c[0] - b[0], e2y = c[1] - b[1];
+    const scale = (e1x * e1x + e1y * e1y) + (e2x * e2x + e2y * e2y);
+    if (e1x * e2y - e1y * e2x < -scale * 1e-11) return false;
+  }
+  return true;
+}
+
+/**
+ * Hertel-Mehlhorn greedy convex polygon merging: repeatedly removes interior shared diagonals
+ * `(u, v)` / `(v, u)` between distinct CCW cells whenever their merged cycle remains convex.
+ * Reduces earcut triangle count to <= 2 * r + 2 convex polygons (where r = reflex vertices)
+ * while keeping shared boundary edge pairings 100% intact.
+ */
+function mergeConvexCells(points: readonly Vec2[], rawCells: number[][]): number[][] {
+  const cells = rawCells.map((c) => [...c]);
+  let mergedAny = true;
+  while (mergedAny) {
+    mergedAny = false;
+    outerLoop: for (let i = 0; i < cells.length; i++) {
+      const ci = cells[i]!;
+      for (let ei = 0; ei < ci.length; ei++) {
+        const u = ci[ei]!;
+        const v = ci[(ei + 1) % ci.length]!;
+        for (let j = i + 1; j < cells.length; j++) {
+          const cj = cells[j]!;
+          let ej = -1;
+          for (let k = 0; k < cj.length; k++) {
+            if (cj[k] === v && cj[(k + 1) % cj.length] === u) {
+              ej = k;
+              break;
+            }
+          }
+          if (ej < 0) continue;
+          // Merge ci [0..ei, ...cj after (v->u), ei+1..end] and check no repeated vertices (no pinch loop)
+          const candidate: number[] = [];
+          for (let step = 0; step <= ci.length - 1; step++) {
+            const idx = (ei + 1 + step) % ci.length;
+            candidate.push(ci[idx]!);
+            if (idx === ei) {
+              for (let s2 = 1; s2 <= cj.length - 2; s2++) {
+                candidate.push(cj[(ej + 1 + s2) % cj.length]!);
+              }
+            }
+          }
+          if (new Set(candidate).size !== candidate.length) continue;
+          if (!isConvexCell(points, candidate)) continue;
+          cells[i] = candidate;
+          cells.splice(j, 1);
+          mergedAny = true;
+          break outerLoop;
+        }
+      }
+    }
+  }
+  return cells;
+}
+
 function draw(profile: SolidProfile): Drawing {
   if (profile.kind === 'door') {
     const { widthM, heightM, openingWidthM, openingHeightM } = profile;
@@ -117,23 +195,12 @@ function draw(profile: SolidProfile): Drawing {
     const vecs = profile.outline.map(([x, y]) => new Vector2(x, y));
     if (ShapeUtils.isClockWise(vecs)) vecs.reverse();
     const points: Vec2[] = vecs.map((v) => [v.x, v.y]);
-    if (new Set(points.map((p) => p.join(','))).size !== points.length)
-      throw new RangeError('Use distinct points and leave loops unclosed');
+    assertDistinctPoints(points);
     const area2 = Math.abs(ShapeUtils.area(vecs));
     if (!(area2 > 0)) throw new RangeError('Degenerate polygon outline');
-    let convex = true;
-    for (let i = 0; i < points.length; i++) {
-      const a = points[i]!;
-      const b = points[(i + 1) % points.length]!;
-      const c = points[(i + 2) % points.length]!;
-      const cross = (b[0] - a[0]) * (c[1] - b[1]) - (b[1] - a[1]) * (c[0] - b[0]);
-      if (cross < -1e-10) {
-        convex = false;
-        break;
-      }
-    }
-    if (convex) {
-      return { points, cells: [points.map((_, i) => i)] };
+    const ids = points.map((_, i) => i);
+    if (isConvexCell(points, ids)) {
+      return { points, cells: [ids] };
     }
     return draw({ kind: 'perforated', outline: points, holes: [] });
   }
@@ -147,8 +214,7 @@ function draw(profile: SolidProfile): Drawing {
     return idx === 0 ? (isCW ? vecs.reverse() : vecs) : isCW ? vecs : vecs.reverse();
   });
   const points: Vec2[] = loops.flat().map((v) => [v.x, v.y]);
-  if (new Set(points.map((p) => p.join(','))).size !== points.length)
-    throw new RangeError('Use distinct points and leave loops unclosed');
+  assertDistinctPoints(points);
   const cells: number[][] = ShapeUtils.triangulateShape(loops[0]!, loops.slice(1));
   const area = (loop: Vector2[]) => Math.abs(ShapeUtils.area(loop));
   const expected = area(loops[0]!) - loops.slice(1).reduce((sum, hole) => sum + area(hole), 0);
@@ -196,7 +262,7 @@ function draw(profile: SolidProfile): Drawing {
     cells.length !== points.length + 2 * profile.holes.length - 2
   )
     throw new RangeError('Invalid outline or overlapping cutouts');
-  return { points, cells };
+  return { points, cells: mergeConvexCells(points, cells) };
 }
 
 /** Extrude once. Vertex 2i is the back and 2i+1 the front of drawing point i.
@@ -251,8 +317,8 @@ export function profileSolid({ profile, name, depthM, densityKgM3 }: ProfileSoli
   const geometry = new BufferGeometry();
   geometry.setAttribute('position', new BufferAttribute(positions, 3));
   geometry.setIndex(indices);
-  // Keeps indexed seam ownership intact; materials should use flatShading for crisp edges.
-  geometry.computeVertexNormals();
+  // Omit vertex `normal` attribute per glTF 2.0 §3.7.2.1 so glTF viewers and flat-shaded Three.js
+  // materials compute crisp flat face tangents while preserving 100% shared vertex indices (`2i` / `2i + 1`).
   geometry.computeBoundingBox();
   geometry.computeBoundingSphere();
   const collider = (shape: KhrColliderSpec['shape']): KhrColliderSpec => ({
