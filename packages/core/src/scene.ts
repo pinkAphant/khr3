@@ -324,12 +324,10 @@ export function extractColliderBuffers<TBody, TJoint>(
   const shape = geo.shape === undefined ? undefined : asset.shapes?.[geo.shape];
   const [x, , z] = scale.toArray().map(Math.abs);
   if (shape?.type === "plane") {
-    const { sizeX = 0, sizeZ = 0, doubleSided } = shape.plane ?? {};
-    if (!(sizeX >= 0 && sizeZ >= 0 && Number.isFinite(sizeX) && Number.isFinite(sizeZ))) {
-      return "invalid plane dimensions";
+    const { sizeX, sizeZ, doubleSided } = shape.plane ?? {};
+    if (!sizeX || !sizeZ || !(sizeX > 0 && sizeZ > 0 && Number.isFinite(sizeX) && Number.isFinite(sizeZ))) {
+      return "infinite plane";
     }
-    if ((sizeX > 0) !== (sizeZ > 0)) return "half-infinite plane";
-    if (sizeX === 0) return undefined;
     const w = (sizeX * x) / 2,
       d = (sizeZ * z) / 2;
     return {

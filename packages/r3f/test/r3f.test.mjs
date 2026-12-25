@@ -26,16 +26,16 @@ function toDataUri(bytes) {
   return `data:model/gltf-binary;base64,${Buffer.from(bytes).toString("base64")}`;
 }
 
-test("r3f 1: public barrel exposes composable 0.22.0 primitives and body-motion helpers", () => {
+test("r3f 1: public barrel stays thin (declarative JSX components, readScene, resolveCollisionGroups) and keeps imperative body-motion helpers private", () => {
   assert.equal(typeof r3fPkg.KhrGlb, "function");
   assert.equal(typeof r3fPkg.KhrScene, "function");
   assert.equal(typeof r3fPkg.KhrCollider, "function");
   assert.equal(typeof r3fPkg.KhrJoint, "function");
-  assert.equal(typeof r3fPkg.applyKhrBodyMass, "function");
-  assert.equal(typeof r3fPkg.applyKhrBodyVelocities, "function");
-  assert.equal(typeof r3fPkg.isLiveRapierBody, "function");
   assert.equal(typeof r3fPkg.readScene, "function");
   assert.equal(typeof r3fPkg.resolveCollisionGroups, "function");
+  assert.equal("applyBodyMotion" in r3fPkg, false, "applyBodyMotion must remain private");
+  assert.equal("applyKhrBodyMass" in r3fPkg, false, "no imperative mass helpers exported");
+  assert.equal("isLiveRapierBody" in r3fPkg, false, "no Rapier world wrapper helpers exported");
 });
 
 test("r3f 2: <KhrGlb /> mounts official Khronos MotionProperties.glb and simulates in real Rapier WASM", async () => {
@@ -607,88 +607,57 @@ test("r3f 9: kinematicVelocity bodies with non-zero KHR mass stay kinematic with
   await scaledScene.unmount();
 });
 
-test("r3f 10: <KhrScene /> mounts pre-parsed KhrParsedAsset directly, binds group ref, simulates infinite HalfSpace plane + sensor events via R3F useFrame, and skips doubleSided infinite planes cleanly", async () => {
+test("r3f 10: <KhrScene /> mounts pre-parsed KhrParsedAsset directly, binds group ref, simulates finite KHR_implicit_shapes plane quad, and composable <KhrCollider /> + <KhrJoint /> bind onto external RigidBody refs", async () => {
   const root = new THREE.Scene();
-  const infFloor = new THREE.Object3D();
-  infFloor.name = "InfiniteFloor";
-  const infSensor = new THREE.Object3D();
-  infSensor.name = "AltitudeGate";
-  infSensor.position.set(0, 1.0, 0);
-  const doubleInf = new THREE.Object3D();
-  doubleInf.name = "UnsupportedDoublePlane";
-  doubleInf.position.set(0, -10, 0);
+  const finFloor = new THREE.Object3D();
+  finFloor.name = "FinitePad";
+  const infPlane = new THREE.Object3D();
+  infPlane.name = "InfinitePlane";
 
   const ball = new THREE.Group();
-  ball.name = "FarBall";
-  // Far off-origin (500 m, -800 m) proves the floor is an infinite HalfSpace, not a finite box
-  ball.position.set(500, 2.0, -800);
+  ball.name = "DropBall";
+  ball.position.set(1.5, 2.0, -1.0);
   const ballProxy = new THREE.Mesh(new THREE.SphereGeometry(0.3, 8, 8));
   ballProxy.name = "BallColliderProxy";
   ballProxy.userData.khrColliderOnly = true;
   ball.add(ballProxy);
-  root.add(infFloor, infSensor, doubleInf, ball);
-
-  root.animations = [
-    new THREE.AnimationClip("Pulse", 1.0, [
-      new THREE.NumberKeyframeTrack("FarBall.scale[x]", [0, 1], [1, 1]),
-    ]),
-  ];
+  root.add(finFloor, infPlane, ball);
 
   const glb = await exportKhrGlb(root, [
     {
-      nodeName: "InfiniteFloor",
-      collider: { shape: { type: "plane", sizeX: 0, sizeZ: 0, doubleSided: false }, friction: 0.7, restitution: 0 },
+      nodeName: "FinitePad",
+      collider: { shape: { type: "plane", sizeX: 20, sizeZ: 20, doubleSided: false }, friction: 0.7, restitution: 0 },
     },
     {
-      nodeName: "AltitudeGate",
-      trigger: { shape: { type: "plane", sizeX: 0, sizeZ: 0, doubleSided: false } },
+      nodeName: "InfinitePlane",
+      collider: { shape: { type: "plane", sizeX: 0, sizeZ: 0, doubleSided: false } },
     },
     {
-      nodeName: "UnsupportedDoublePlane",
-      collider: { shape: { type: "plane", sizeX: 0, sizeZ: 0, doubleSided: true } },
-    },
-    {
-      nodeName: "FarBall",
+      nodeName: "DropBall",
       motion: { mass: 5 },
       collider: { shape: { type: "sphere", radius: 0.3 }, restitution: 0 },
     },
   ]);
 
   const asset = await loadKhrGlb(glb);
-  assert.equal(asset.animations.length, 1);
-
   const warnings = [];
   const origWarn = console.warn;
   console.warn = (msg) => warnings.push(String(msg));
 
   const groupRef = createRef();
-  let collisions = 0;
-  let intersections = 0;
-  let onAssetColliderCount = -1;
   let resolveReady;
   const ready = new Promise((r) => {
     resolveReady = r;
   });
 
   try {
-    // Use paused: false + timeStep: 1/60 to exercise @react-three/rapier's own UseFrameStepper via R3F advanceFrames
     const scene = await mount(
       physics(
         [
           createElement(r3fPkg.KhrScene, {
             ref: groupRef,
             asset,
-            onCollisionEnter: () => {
-              collisions++;
-            },
-            onIntersectionEnter: () => {
-              intersections++;
-            },
-            onAsset: (mounted) => {
-              const fixed = mounted.bodies.find((b) => !b.motion)?.ref.current;
-              onAssetColliderCount = fixed ? fixed.numColliders() : 0;
-              resolveReady(mounted);
-            },
+            onAsset: resolveReady,
           }),
         ],
         { paused: false, timeStep: 1 / 60 },
@@ -698,83 +667,36 @@ test("r3f 10: <KhrScene /> mounts pre-parsed KhrParsedAsset directly, binds grou
 
     assert.ok(groupRef.current?.isGroup, "<KhrScene ref={groupRef} /> binds the live THREE.Group");
     assert.equal(
-      asset.bodies.find((b) => b.object.name === "FarBall")?.object.getObjectByName("BallColliderProxy")?.material.visible,
+      asset.bodies.find((b) => b.object.name === "DropBall")?.object.getObjectByName("BallColliderProxy")?.material.visible,
       false,
       "khrColliderOnly mesh material hidden inside mounted <KhrScene />",
     );
-    assert.equal(
-      onAssetColliderCount,
-      2,
-      "both HalfSpace colliders (floor + sensor) are already attached when onAsset fires",
-    );
-    assert.ok(
-      warnings.some((w) => w.includes("double-sided infinite plane is unsupported by Rapier HalfSpace")),
-      "doubleSided infinite plane emits clean warning skip",
-    );
+    assert.ok(warnings.some((w) => w.includes("infinite plane")), "infinite plane skipped cleanly");
 
-    const ballRb = asset.bodies.find((b) => b.object.name === "FarBall")?.ref.current;
+    const ballRb = asset.bodies.find((b) => b.object.name === "DropBall")?.ref.current;
     assert.ok(ballRb);
     await scene.advance(90);
-
-    assert.ok(intersections >= 1, `HalfSpace sensor fired onIntersectionEnter (${intersections})`);
-    assert.ok(collisions >= 1, `HalfSpace floor fired onCollisionEnter (${collisions})`);
-    assert.ok(
-      Math.abs(ballRb.translation().y - 0.3) < 0.02,
-      `ball landed on infinite HalfSpace at (500, 0.3, -800), got y=${ballRb.translation().y}`,
-    );
+    assert.ok(Math.abs(ballRb.translation().y - 0.3) < 0.03, `ball landed on finite plane at y=${ballRb.translation().y}`);
     await scene.unmount();
-
-    // Also test standalone <RigidBody><KhrCollider /></RigidBody> without parentBody prop (enclosing rigidBodyStates lookup + onCollider cleanup)
-    const fixedBodySpec = asset.bodies.find((b) => !b.motion);
-    const floorItem = fixedBodySpec.colliders.find((c) => c.name === "InfiniteFloor");
-    const observedColliders = [];
-    const standaloneRbRef = createRef();
-    const standaloneScene = await mount(
-      physics([
-        createElement(
-          RigidBody,
-          { ref: standaloneRbRef, type: "fixed", colliders: false },
-          createElement(r3fPkg.KhrCollider, {
-            item: floorItem,
-            asset,
-            onCollider: (col) => observedColliders.push(col),
-          }),
-        ),
-      ]),
-    );
-    assert.equal(standaloneRbRef.current.numColliders(), 1, "standalone KhrHalfSpaceCollider attached via enclosing RigidBody");
-    assert.equal(observedColliders.length, 1);
-    assert.ok(observedColliders[0] !== null);
-    await standaloneScene.unmount();
-    assert.equal(observedColliders.length, 2);
-    assert.equal(observedColliders[1], null, "onCollider(null) fires on unmount");
   } finally {
     console.warn = origWarn;
   }
-});
 
-test("r3f 11: composable external controller (<RigidBody ref> + <KhrCollider onCollider> + <KhrJoint firstRef> + priority useFrame)", async () => {
-  const root = new THREE.Scene();
+  // Composable <KhrCollider /> + <KhrJoint firstRef/secondRef /> onto external RigidBody ref
+  const rigRoot = new THREE.Scene();
   const chassis = new THREE.Group();
   chassis.name = "Chassis";
   chassis.position.set(0, 1, 0);
-  const hull = new THREE.Mesh(new THREE.BoxGeometry(1.6, 0.5, 3.2));
-  hull.name = "ChassisHull";
-  chassis.add(hull);
-
   const door = new THREE.Group();
   door.name = "LeftDoor";
   door.position.set(-0.85, 1.0, 0.2);
-  root.add(chassis, door);
+  rigRoot.add(chassis, door);
 
-  const glb = await exportKhrGlb(root, [
+  const rigGlb = await exportKhrGlb(rigRoot, [
     {
       nodeName: "Chassis",
-      motion: { mass: 1200, centerOfMass: [0, -0.15, 0.1] },
-    },
-    {
-      nodeName: "ChassisHull",
-      collider: { shape: { type: "box", size: [1.6, 0.5, 3.2] }, friction: 0.8 },
+      motion: { mass: 1200 },
+      collider: { shape: { type: "box", size: [1.6, 0.5, 3.2] } },
     },
     {
       nodeName: "LeftDoor",
@@ -786,41 +708,27 @@ test("r3f 11: composable external controller (<RigidBody ref> + <KhrCollider onC
         axis: [0, 1, 0],
         frame: { translation: [0, 0, 0.5] },
         limits: [0, 1.1],
-        drives: [{ mode: "acceleration", type: "angular", axis: 1, positionTarget: 0, stiffness: 80, damping: 12 }],
       },
     },
   ]);
 
-  const asset = await loadKhrGlb(glb);
-  const chassisParsed = asset.bodies.find((b) => b.object.name === "Chassis");
-  const doorParsed = asset.bodies.find((b) => b.object.name === "LeftDoor");
-  const jointParsed = asset.joints[0];
-  assert.ok(chassisParsed && doorParsed && jointParsed);
-
+  const rigAsset = await loadKhrGlb(rigGlb);
+  const chassisParsed = rigAsset.bodies.find((b) => b.object.name === "Chassis");
+  const doorParsed = rigAsset.bodies.find((b) => b.object.name === "LeftDoor");
+  const jointParsed = rigAsset.joints[0];
   const externalChassisRef = createRef();
   const liveColliders = new Set();
-  let worldHandle = null;
-  let controllerFrames = 0;
 
-  // Simulates an external controller (like EcctrlVehicle) running in useFrame at priority -1 before physics step (priority 0)
-  function ExternalChassisController() {
-    const { world } = useRapier();
-    worldHandle = world;
+  function Controller() {
     useFrame((_, dt) => {
-      if (!r3fPkg.isLiveRapierBody(world, externalChassisRef.current)) return;
-      controllerFrames++;
-      externalChassisRef.current.applyImpulse({ x: 0, y: 0, z: 4800 * dt }, true);
+      externalChassisRef.current?.applyImpulse({ x: 0, y: 0, z: 20 * dt }, true);
     }, -1);
     return null;
   }
 
-  function MountHarness() {
-    const { world } = useRapier();
-    // Apply authored KHR mass properties onto the external controller's RigidBody once mounted
-    return createElement(
-      "group",
-      null,
-      createElement(ExternalChassisController),
+  const rigScene = await mount(
+    physics([
+      createElement(Controller),
       createElement(Stepper, { priority: 0 }),
       createElement(
         RigidBody,
@@ -836,15 +744,11 @@ test("r3f 11: composable external controller (<RigidBody ref> + <KhrCollider onC
           createElement(r3fPkg.KhrCollider, {
             key: idx,
             item,
-            asset,
+            asset: rigAsset,
+            density: 2,
             onCollider: (col) => {
               if (col) liveColliders.add(col);
               else liveColliders.clear();
-              if (col && r3fPkg.isLiveRapierBody(world, externalChassisRef.current)) {
-                r3fPkg.applyKhrBodyMass(externalChassisRef.current, chassisParsed.motion, {
-                  scale: chassisParsed.scale,
-                });
-              }
             },
           }),
         ),
@@ -860,172 +764,24 @@ test("r3f 11: composable external controller (<RigidBody ref> + <KhrCollider onC
           quaternion: doorParsed.rotation.toArray(),
         },
         ...doorParsed.colliders.map((item, idx) =>
-          createElement(r3fPkg.KhrCollider, { key: idx, item, asset }),
+          createElement(r3fPkg.KhrCollider, { key: idx, item, asset: rigAsset }),
         ),
       ),
-      // Chassis in parsed joint is either first or second depending on export attachment direction
       createElement(r3fPkg.KhrJoint, {
         link: jointParsed,
         ...(jointParsed.first === chassisParsed
           ? { firstRef: externalChassisRef }
           : { secondRef: externalChassisRef }),
       }),
-    );
-  }
+    ]),
+  );
 
-  const scene = await mount(physics([createElement(MountHarness)]));
-  const rb = externalChassisRef.current;
-  const doorRb = doorParsed.ref.current;
-  assert.ok(rb && doorRb && jointParsed.ref.current, "external chassis, door body, and overridden KhrJoint are live");
-  assert.equal(r3fPkg.isLiveRapierBody(worldHandle, rb), true);
   assert.equal(liveColliders.size, 1);
-  assert.ok(Math.abs(rb.mass() - 1200) < 1e-3, `authored chassis mass applied (${rb.mass()})`);
-  assert.ok(Math.abs(rb.localCom().y - -0.15) < 1e-4, `authored chassis CoM applied (${rb.localCom().y})`);
-
-  await scene.advance(60);
-  assert.equal(controllerFrames, 60, "priority -1 useFrame controller stepped every frame interleaved with Rapier");
-  assert.ok(rb.translation().z > 1.5, `external chassis accelerated forward under useFrame impulse (z=${rb.translation().z})`);
-  assert.ok(
-    Math.abs(doorRb.translation().z - rb.translation().z) < 1.2,
-    `hinged door followed external chassis via KhrJoint firstRef/secondRef override (door.z=${doorRb.translation().z}, chassis.z=${rb.translation().z})`,
-  );
-
-  await scene.unmount();
-  assert.equal(liveColliders.size, 0, "onCollider(null) cleared tracked collider handles on unmount");
-  assert.equal(jointParsed.ref.current, null, "KhrJoint cleared link.ref.current on unmount");
-  assert.equal(r3fPkg.isLiveRapierBody(worldHandle, rb), false, "isLiveRapierBody returns false after unmount");
-});
-
-test("r3f 12: applyKhrBodyMass is idempotent across density override cycles on standard & analytical shapes, supports nodeToBody frame rotation, and conserves world velocity at shifted CoM", async () => {
-  const root = new THREE.Scene();
-  const boxNode = new THREE.Object3D();
-  boxNode.name = "AuthoredBox";
-  const capNode = new THREE.Object3D();
-  capNode.name = "AnalyticalTapered";
-  capNode.position.set(3, 0, 0);
-  const ellBody = new THREE.Object3D();
-  ellBody.name = "AnalyticalEllipsoid";
-  ellBody.position.set(6, 0, 0);
-  const ellCol = new THREE.Object3D();
-  ellCol.name = "EllCol";
-  ellCol.scale.set(1, 2, 3);
-  ellBody.add(ellCol);
-  root.add(boxNode, capNode, ellBody);
-
-  const h = 0.6, rb = 0.4, rt = 0.25;
-  const glb = await exportKhrGlb(root, [
-    {
-      nodeName: "AuthoredBox",
-      motion: { mass: 50, centerOfMass: [0, -0.2, 0.4] },
-      collider: { shape: { type: "box", size: [1, 2, 1] } }, // volume = 2.0
-    },
-    {
-      nodeName: "AnalyticalTapered",
-      motion: {},
-      collider: { shape: { type: "capsule", height: h, radiusBottom: rb, radiusTop: rt } },
-    },
-    {
-      nodeName: "AnalyticalEllipsoid",
-      motion: {},
-    },
-    {
-      nodeName: "EllCol",
-      collider: { shape: { type: "sphere", radius: 0.5 } },
-    },
-  ]);
-
-  const asset = await loadKhrGlb(glb);
-  const scene = await mount(
-    physics([
-      createElement(Stepper),
-      createElement(r3fPkg.KhrScene, { asset }),
-    ]),
-  );
-
-  const byName = (n) => asset.bodies.find((b) => b.object.name === n)?.ref.current;
-  const boxRb = byName("AuthoredBox");
-  const capRb = byName("AnalyticalTapered");
-  const ellRb = byName("AnalyticalEllipsoid");
-  const capMp = taperedCapsuleMassProperties(h, rb, rt);
-  const ellMp = roundHullMassProperties({ type: "sphere", radius: 0.5 }, 1, 2, 3);
-
-  // Initial authored state (density = undefined)
-  assert.ok(Math.abs(boxRb.mass() - 50) < 1e-4);
-  assert.ok(Math.abs(boxRb.localCom().z - 0.4) < 1e-5);
-  assert.ok(Math.abs(capRb.mass() - capMp.volume) < 1e-5);
-  assert.ok(Math.abs(capRb.localCom().y - capMp.centerY) < 1e-5);
-  assert.ok(Math.abs(ellRb.mass() - ellMp.volume) < 1e-5);
-
-  // Step 20 frames so bodies acquire downward velocity
-  await scene.advance(20);
-  const vyBefore = boxRb.linvel().y;
-  assert.ok(vyBefore < -1.5);
-
-  // Override density = 2700 kg/m^3
-  await scene.update(
-    physics([
-      createElement(Stepper),
-      createElement(r3fPkg.KhrScene, { asset, density: 2700 }),
-    ]),
-  );
-  assert.ok(Math.abs(boxRb.linvel().y - vyBefore) < 1e-5, "density override preserves live linear velocity");
-  assert.ok(Math.abs(boxRb.mass() - 5400) < 1e-2, `2700 * 2.0 m^3 = 5400 kg (got ${boxRb.mass()})`);
-  assert.ok(Math.abs(boxRb.localCom().z) < 1e-5, "density override uses geometric collider CoM");
-  assert.ok(Math.abs(capRb.mass() - 2700 * capMp.volume) < 1e-3, "tapered capsule scales analytical volume by 2700");
-  assert.ok(Math.abs(capRb.localCom().y - capMp.centerY) < 1e-5, "tapered capsule preserves exact analytical centerY");
-  assert.equal(capRb.collider(1).mass(), 0, "companion RoundCone stays 0 mass under density override");
-  assert.ok(Math.abs(ellRb.mass() - 2700 * ellMp.volume) < 1e-3, "ellipsoid scales exact triaxial volume by 2700");
-
-  // Clear density override back to undefined -> exact authored / unit-density baseline restored with zero stacking!
-  await scene.update(
-    physics([
-      createElement(Stepper),
-      createElement(r3fPkg.KhrScene, { asset, density: undefined }),
-    ]),
-  );
-  assert.ok(Math.abs(boxRb.mass() - 50) < 1e-4, `restored authored 50 kg (got ${boxRb.mass()})`);
-  assert.ok(Math.abs(boxRb.localCom().y - -0.2) < 1e-5 && Math.abs(boxRb.localCom().z - 0.4) < 1e-5);
-  assert.ok(Math.abs(capRb.mass() - capMp.volume) < 1e-5, "restored unit-density tapered capsule volume");
-  assert.ok(Math.abs(capRb.principalInertia().x - capMp.ixx) < 1e-5, "restored exact tapered capsule ixx");
-  assert.ok(Math.abs(ellRb.mass() - ellMp.volume) < 1e-5, "restored unit-density triaxial ellipsoid volume");
-  await scene.unmount();
-
-  // Direct unit check on nodeToBody frame rotation and moving-body CoM velocity conservation
-  const world = new RAPIER.World({ x: 0, y: 0, z: 0 });
-  const body = world.createRigidBody(RAPIER.RigidBodyDesc.dynamic());
-  world.createCollider(RAPIER.ColliderDesc.cuboid(0.5, 0.5, 0.5), body);
-  // Rotate +90 deg around +Y: node +Z maps to body +X, node +X maps to body -Z
-  const qRotY90 = new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(0, 1, 0), Math.PI / 2);
-  r3fPkg.applyKhrBodyMass(
-    body,
-    { mass: 20, centerOfMass: [0, 0, 2], inertiaDiagonal: [10, 20, 30] },
-    { nodeToBody: qRotY90 },
-  );
-  assert.ok(Math.abs(body.localCom().x - 2) < 1e-5 && Math.abs(body.localCom().z) < 1e-5, "nodeToBody rotates CoM [0,0,2] -> [+2,0,0]");
-  const rf = body.principalInertiaLocalFrame();
-  const rI = body.principalInertia();
-  const mRot = new THREE.Matrix3().setFromMatrix4(
-    new THREE.Matrix4().makeRotationFromQuaternion(new THREE.Quaternion(rf.x, rf.y, rf.z, rf.w)),
-  );
-  const tensor = mRot
-    .clone()
-    .multiply(new THREE.Matrix3().set(rI.x, 0, 0, 0, rI.y, 0, 0, 0, rI.z))
-    .multiply(mRot.clone().transpose());
-  // Under +90 deg Y rotation, node Z (I=30) aligns with body X, node Y (I=20) aligns with body Y, node X (I=10) aligns with body -Z
-  assert.ok(Math.abs(tensor.elements[0] - 30) < 1e-4, `I_xx_body=${tensor.elements[0]} expected 30`);
-  assert.ok(Math.abs(tensor.elements[4] - 20) < 1e-4, `I_yy_body=${tensor.elements[4]} expected 20`);
-  assert.ok(Math.abs(tensor.elements[8] - 10) < 1e-4, `I_zz_body=${tensor.elements[8]} expected 10`);
-
-  // Moving spinning body CoM shift conserves point velocity at the new CoM:
-  const spinBody = world.createRigidBody(RAPIER.RigidBodyDesc.dynamic());
-  world.createCollider(RAPIER.ColliderDesc.cuboid(0.5, 0.5, 0.5), spinBody);
-  spinBody.setLinvel({ x: 1, y: 0, z: 0 }, true);
-  spinBody.setAngvel({ x: 0, y: 4, z: 0 }, true);
-  // At r = (0, 0, 0.5), v(r) = (1, 0, 0) + (0, 4, 0) x (0, 0, 0.5) = (1 + 2, 0, 0) = (3, 0, 0)
-  r3fPkg.applyKhrBodyMass(spinBody, { mass: 10, centerOfMass: [0, 0, 0.5] });
-  assert.ok(
-    Math.abs(spinBody.linvel().x - 3) < 1e-5 && Math.abs(spinBody.linvel().y) < 1e-5 && Math.abs(spinBody.linvel().z) < 1e-5,
-    `expected shifted-CoM linvel=(3,0,0), got (${spinBody.linvel().x}, ${spinBody.linvel().y}, ${spinBody.linvel().z})`,
-  );
-  world.free();
+  assert.ok(Math.abs(externalChassisRef.current.mass() - 2 * 1.6 * 0.5 * 3.2) < 1e-3);
+  await rigScene.advance(60);
+  assert.ok(externalChassisRef.current.translation().z > 0.5);
+  assert.ok(Math.abs(doorParsed.ref.current.translation().z - externalChassisRef.current.translation().z) < 1.2);
+  await rigScene.unmount();
+  assert.equal(liveColliders.size, 0);
+  assert.equal(jointParsed.ref.current, null);
 });

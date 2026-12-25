@@ -907,13 +907,13 @@ test("core 12: AnimationClip round-trip, hideColliderOnly in readScene, and KHR_
   mixer.update(0.5);
   assert.ok(Math.abs(parsedVisual.quaternion.y - Math.SQRT1_2) < 1e-4, "Spin AnimationClip drives cloned VisualMesh");
 
-  // 3) Verify KHR_implicit_shapes plane extraction: infinite (0, 0) -> undefined; finite (10, 6) -> quad; half-infinite/negative -> error string
+  // 3) Verify KHR_implicit_shapes plane extraction: infinite (0, 0) -> "infinite plane"; finite (10, 6) -> quad
   const fixedBody = parsed.bodies.find((b) => !b.motion);
   assert.ok(fixedBody);
   const infCol = fixedBody.colliders.find((c) => c.name === "InfiniteGround");
   const finCol = fixedBody.colliders.find((c) => c.name === "FinitePad");
   assert.ok(infCol && finCol);
-  assert.equal(extractColliderBuffers(infCol, parsed), undefined, "infinite plane returns undefined (analytical HalfSpace)");
+  assert.equal(extractColliderBuffers(infCol, parsed), "infinite plane");
   const finBuf = extractColliderBuffers(finCol, parsed);
   assert.ok(finBuf && typeof finBuf !== "string", "finite plane returns quad trimesh buffers");
   assert.equal(finBuf.points.length, 12);
@@ -926,10 +926,10 @@ test("core 12: AnimationClip round-trip, hideColliderOnly in readScene, and KHR_
   const mockAsset = { ...parsed, shapes: mutatedShapes };
   assert.equal(
     extractColliderBuffers({ ...infCol, data: { geometry: { shape: 0 } } }, mockAsset),
-    "half-infinite plane",
+    "infinite plane",
   );
   assert.equal(
     extractColliderBuffers({ ...infCol, data: { geometry: { shape: 1 } } }, mockAsset),
-    "invalid plane dimensions",
+    "infinite plane",
   );
 });
