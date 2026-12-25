@@ -1,4 +1,4 @@
-import { useEffect, useMemo, type RefObject } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type RefObject } from "react";
 import { useLoader } from "@react-three/fiber";
 import {
   BallCollider,
@@ -17,7 +17,7 @@ import {
   type RapierRigidBody,
 } from "@react-three/rapier";
 import type RAPIER from "@dimforge/rapier3d-compat";
-import { Quaternion, Skeleton, SkinnedMesh, Vector3 } from "three";
+import { Object3D, Quaternion, Skeleton, SkinnedMesh, Vector3 } from "three";
 import { GLTFLoader } from "three/examples/jsm/loaders/GLTFLoader.js";
 import {
   decomposeTaperedCapsule,
@@ -28,13 +28,15 @@ import {
   roundHullMassProperties,
 } from "@khr3/core";
 import type {
+  KhrBodyMassOptions,
+  KhrColliderProps,
   KhrCollisionFilter,
   KhrGlbHandlers,
   KhrGlbProps,
+  KhrJointProps,
   KhrMotion,
   KhrParsedAsset,
-  KhrParsedCollider,
-  KhrParsedJoint,
+  KhrSceneProps,
 } from "./types.js";
 
 const rules = { average: Rule.Average, minimum: Rule.Min, maximum: Rule.Max, multiply: Rule.Multiply };
@@ -43,6 +45,42 @@ const allGroups = Array.from({ length: 16 }, (_, i) => i);
 const DEFAULT_UNNAMED_GROUP = 0;
 const MAX_NAMED_SYSTEMS = allGroups.length - 1;
 const defaultCollisionGroups = interactionGroups([DEFAULT_UNNAMED_GROUP], allGroups);
+const TRIMESH_FIX_INTERNAL_EDGES = 144;
+const ZERO_VEC = { x: 0, y: 0, z: 0 } as const;
+const IDENTITY_QUAT = { x: 0, y: 0, z: 0, w: 1 } as const;
+const UNIT_SCALE = new Vector3(1, 1, 1);
+
+interface UnitDensityMassProps {
+  readonly mass: number;
+  readonly centerOfMass: { readonly x: number; readonly y: number; readonly z: number };
+  readonly principalAngularInertia: { readonly x: number; readonly y: number; readonly z: number };
+  readonly angularInertiaLocalFrame: { readonly x: number; readonly y: number; readonly z: number; readonly w: number };
+}
+
+const naturalDensityByCollider = new WeakMap<RAPIER.Collider, number>();
+const customMassPropsByCollider = new WeakMap<RAPIER.Collider, UnitDensityMassProps>();
+const zeroDensityColliders = new WeakSet<RAPIER.Collider>();
+
+function scaleMassProperties(mp: UnitDensityMassProps, density: number) {
+  return {
+    mass: mp.mass * density,
+    centerOfMass: mp.centerOfMass,
+    principalAngularInertia: {
+      x: mp.principalAngularInertia.x * density,
+      y: mp.principalAngularInertia.y * density,
+      z: mp.principalAngularInertia.z * density,
+    },
+    angularInertiaLocalFrame: mp.angularInertiaLocalFrame,
+  };
+}
+
+/** Verifies that `body` is currently live inside `world` (guards stale handles across remounts). */
+export function isLiveRapierBody(
+  world: { getRigidBody(handle: number): unknown },
+  body: RapierRigidBody | null | undefined,
+): body is RapierRigidBody {
+  return Boolean(body && world.getRigidBody(body.handle) === body);
+}
 
 export function resolveCollisionGroups(world: RAPIER.World, filter: KhrCollisionFilter) {
   const ids = systems.get(world) ?? new Map<string, number>();
@@ -67,15 +105,85 @@ export function resolveCollisionGroups(world: RAPIER.World, filter: KhrCollision
   return interactionGroups(members, filter.collideWithSystems?.map(bit));
 }
 
-function applyBodyMotion(body: RapierRigidBody, motion: KhrMotion, scale: Vector3) {
-  if (motion.linearVelocity) body.setLinvel(new Vector3(...motion.linearVelocity).applyQuaternion(body.rotation()), true);
-  if (motion.angularVelocity) body.setAngvel(new Vector3(...motion.angularVelocity).applyQuaternion(body.rotation()), true);
-  if (motion.isKinematic) return;
-  if (motion.mass === 0) {
+/** Applies authored node-local `linearVelocity` and `angularVelocity` in Rapier's world frame once at spawn. */
+export function applyKhrBodyVelocities(body: RapierRigidBody, motion: KhrMotion | undefined): void {
+  if (!motion) return;
+  if (motion.linearVelocity) {
+    body.setLinvel(new Vector3(...motion.linearVelocity).applyQuaternion(body.rotation()), true);
+  }
+  if (motion.angularVelocity) {
+    body.setAngvel(new Vector3(...motion.angularVelocity).applyQuaternion(body.rotation()), true);
+  }
+}
+
+function restoreColliderMass(col: RAPIER.Collider, densityOverride?: number): void {
+  if (col.isSensor()) return;
+  if (zeroDensityColliders.has(col)) {
+    col.setDensity(0);
+    return;
+  }
+  const custom = customMassPropsByCollider.get(col);
+  if (custom) {
+    const d = densityOverride ?? 1;
+    const scaled = scaleMassProperties(custom, d);
+    col.setMassProperties(
+      scaled.mass,
+      scaled.centerOfMass,
+      scaled.principalAngularInertia,
+      scaled.angularInertiaLocalFrame,
+    );
+    return;
+  }
+  const cached = naturalDensityByCollider.get(col);
+  const raw = cached ?? col.density();
+  const base = raw !== undefined && raw > 0 ? raw : 1;
+  if (cached === undefined) {
+    naturalDensityByCollider.set(col, base);
+  }
+  col.setDensity(densityOverride ?? base);
+}
+
+/**
+ * Idempotently applies `KHR_physics_rigid_bodies` mass, center of mass, principal inertia, and
+ * inertia orientation (or an explicit `density` override) onto a live Rapier `RigidBody` without
+ * stacking collider densities or resetting live body velocities.
+ */
+export function applyKhrBodyMass(
+  body: RapierRigidBody,
+  motion: KhrMotion | undefined,
+  options?: KhrBodyMassOptions,
+): void {
+  if (motion?.isKinematic) return;
+  if (motion?.mass === 0) {
     body.lockTranslations(true, true);
   }
+  const count = body.numColliders();
+  body.setAdditionalMassProperties(0, ZERO_VEC, ZERO_VEC, IDENTITY_QUAT, false);
+  if (options?.density !== undefined) {
+    for (let i = 0; i < count; i++) {
+      restoreColliderMass(body.collider(i), options.density);
+    }
+    body.recomputeMassPropertiesFromColliders();
+    return;
+  }
+  for (let i = 0; i < count; i++) {
+    restoreColliderMass(body.collider(i));
+  }
   body.recomputeMassPropertiesFromColliders();
-  if (motion.mass === undefined && !motion.centerOfMass && !motion.inertiaDiagonal && !motion.inertiaOrientation) return;
+  if (!motion || (motion.mass === undefined && !motion.centerOfMass && !motion.inertiaDiagonal && !motion.inertiaOrientation)) {
+    return;
+  }
+  const scale = options?.scale ?? UNIT_SCALE;
+  const basis = options?.nodeToBody
+    ? options.nodeToBody instanceof Quaternion
+      ? options.nodeToBody.clone().normalize()
+      : new Quaternion(
+          options.nodeToBody[0],
+          options.nodeToBody[1],
+          options.nodeToBody[2],
+          options.nodeToBody[3],
+        ).normalize()
+    : null;
   const original = body.mass();
   const mass = motion.mass ?? original;
   if (!(mass >= 0)) return;
@@ -83,11 +191,16 @@ function applyBodyMotion(body: RapierRigidBody, motion: KhrMotion, scale: Vector
   const ratio = motion.mass !== undefined && motion.mass > 0 && original > 0 ? motion.mass / original : 1;
   const prevCom = body.localCom();
   const center = motion.centerOfMass ? new Vector3(...motion.centerOfMass).multiply(scale) : new Vector3(prevCom.x, prevCom.y, prevCom.z);
+  if (motion.centerOfMass && basis) center.applyQuaternion(basis);
   const baseFrame = body.principalInertiaLocalFrame();
   let frame = new Quaternion(baseFrame.x, baseFrame.y, baseFrame.z, baseFrame.w);
   if (motion.inertiaOrientation) {
     const q = new Quaternion(...motion.inertiaOrientation);
-    if (q.lengthSq() > 1e-12) frame = q.normalize();
+    if (q.lengthSq() > 1e-12) {
+      frame = basis ? basis.clone().multiply(q.normalize()).normalize() : q.normalize();
+    }
+  } else if (motion.inertiaDiagonal && basis) {
+    frame.copy(basis);
   }
   let inertia: Vector3;
   if (motion.inertiaDiagonal) {
@@ -99,18 +212,30 @@ function applyBodyMotion(body: RapierRigidBody, motion: KhrMotion, scale: Vector
       motion.inertiaDiagonal[2] * s2,
     );
   } else {
-    inertia = new Vector3(
-      body.principalInertia().x * ratio,
-      body.principalInertia().y * ratio,
-      body.principalInertia().z * ratio,
-    );
+    const prevI = body.principalInertia();
+    inertia = new Vector3(prevI.x * ratio, prevI.y * ratio, prevI.z * ratio);
   }
-  for (let i = 0; i < body.numColliders(); i++) body.collider(i).setDensity(0);
-  body.setAdditionalMassProperties(mass, center, inertia, frame, true);
+  let nextLinvel: { x: number; y: number; z: number } | null = null;
+  if (
+    body.isMoving() &&
+    (Math.abs(center.x - prevCom.x) > 1e-9 || Math.abs(center.y - prevCom.y) > 1e-9 || Math.abs(center.z - prevCom.z) > 1e-9)
+  ) {
+    const bt = body.translation();
+    const br = body.rotation();
+    const worldNewCom = center
+      .clone()
+      .applyQuaternion(new Quaternion(br.x, br.y, br.z, br.w))
+      .add(new Vector3(bt.x, bt.y, bt.z));
+    nextLinvel = body.velocityAtPoint(worldNewCom);
+  }
+  for (let i = 0; i < count; i++) body.collider(i).setDensity(0);
+  body.setAdditionalMassProperties(mass, center, inertia, frame, false);
   body.recomputeMassPropertiesFromColliders();
+  if (nextLinvel) body.setLinvel(nextLinvel, false);
 }
 
-function KhrJoint({ link }: { link: KhrParsedJoint }) {
+/** Declarative `@react-three/rapier` joint component bound from a parsed `KHR_physics_rigid_bodies` joint. */
+export function KhrJoint({ link, firstRef, secondRef }: KhrJointProps): null {
   const { rapier } = useRapier();
   const { first, second, a, b, contacts, axis, spherical, bounds, drives } = link;
   const descriptor = useMemo(() => {
@@ -121,8 +246,8 @@ function KhrJoint({ link }: { link: KhrParsedJoint }) {
     return axis < 3 ? J.prismatic(a.position, b.position, direction) : J.revolute(a.position, b.position, direction);
   }, [rapier, axis, spherical, a.position, a.quaternion, b.position, b.quaternion]);
   const ref = useImpulseJoint(
-    first.ref as RefObject<RapierRigidBody>,
-    second.ref as RefObject<RapierRigidBody>,
+    (firstRef ?? first.ref) as RefObject<RapierRigidBody>,
+    (secondRef ?? second.ref) as RefObject<RapierRigidBody>,
     descriptor,
   );
   useEffect(() => {
@@ -153,19 +278,186 @@ function KhrJoint({ link }: { link: KhrParsedJoint }) {
   return null;
 }
 
-function KhrCollider({
-  item,
-  asset,
+function findEnclosingBody(
+  object: Object3D,
+  states: ReturnType<typeof useRapier>["rigidBodyStates"],
+): RapierRigidBody | null {
+  for (let parent = object.parent; parent; parent = parent.parent) {
+    for (const state of states.values()) {
+      if (state.object === parent) return state.rigidBody;
+    }
+  }
+  return null;
+}
+
+function KhrHalfSpaceCollider({
+  name,
+  position,
+  quaternion,
+  sensor,
+  collisionGroups,
+  friction,
+  restitution,
+  frictionCombineRule,
+  restitutionCombineRule,
+  parentBody,
+  onCollider,
   onIntersectionEnter,
   onIntersectionExit,
   onCollisionEnter,
   onCollisionExit,
   onContactForce,
 }: {
-  item: KhrParsedCollider;
-  asset: KhrParsedAsset;
+  name: string;
+  position: [number, number, number];
+  quaternion: [number, number, number, number];
+  sensor: boolean;
+  collisionGroups?: number;
+  friction?: number;
+  restitution?: number;
+  frictionCombineRule?: Rule;
+  restitutionCombineRule?: Rule;
+  parentBody?: RefObject<RapierRigidBody | null>;
+  onCollider?: (collider: RAPIER.Collider | null) => void;
 } & KhrGlbHandlers) {
+  const { rapier, world, colliderStates, colliderEvents, rigidBodyStates, rigidBodyEvents } = useRapier();
+  const objRef = useRef<Object3D | null>(null);
+  const colRef = useRef<RAPIER.Collider | null>(null);
+  const [deferred, setDeferred] = useState(false);
+  const currentParent = parentBody?.current ?? null;
+  const [px, py, pz] = position;
+  const [qx, qy, qz, qw] = quaternion;
+
+  useEffect(() => {
+    const object = objRef.current;
+    if (!object) return;
+    const body = currentParent ?? findEnclosingBody(object, rigidBodyStates);
+    if (!body) {
+      if (!deferred) setDeferred(true);
+      return;
+    }
+    if (!isLiveRapierBody(world, body)) return;
+    const desc = new rapier.ColliderDesc(new rapier.HalfSpace(new rapier.Vector3(0, 1, 0)))
+      .setTranslation(px, py, pz)
+      .setRotation({ x: qx, y: qy, z: qz, w: qw });
+    if (sensor) {
+      desc.setSensor(true).setDensity(0);
+      desc.setActiveCollisionTypes(
+        rapier.ActiveCollisionTypes.DEFAULT | rapier.ActiveCollisionTypes.KINEMATIC_FIXED,
+      );
+    }
+    if (collisionGroups !== undefined) desc.setCollisionGroups(collisionGroups);
+    if (friction !== undefined) desc.setFriction(friction);
+    if (restitution !== undefined) desc.setRestitution(restitution);
+    if (frictionCombineRule !== undefined) desc.setFrictionCombineRule(frictionCombineRule);
+    if (restitutionCombineRule !== undefined) desc.setRestitutionCombineRule(restitutionCombineRule);
+
+    const collider = world.createCollider(desc, body);
+    colRef.current = collider;
+    colliderStates.set(collider.handle, {
+      collider,
+      worldParent: rigidBodyStates.get(body.handle)?.object,
+      object,
+    });
+    onCollider?.(collider);
+    return () => {
+      colRef.current = null;
+      onCollider?.(null);
+      colliderEvents.delete(collider.handle);
+      colliderStates.delete(collider.handle);
+      if (world.getCollider(collider.handle) === collider) {
+        world.removeCollider(collider, true);
+      }
+    };
+  }, [
+    rapier,
+    world,
+    colliderStates,
+    colliderEvents,
+    rigidBodyStates,
+    currentParent,
+    deferred,
+    px,
+    py,
+    pz,
+    qx,
+    qy,
+    qz,
+    qw,
+    sensor,
+    collisionGroups,
+    friction,
+    restitution,
+    frictionCombineRule,
+    restitutionCombineRule,
+    onCollider,
+  ]);
+
+  useEffect(() => {
+    const collider = colRef.current;
+    if (!collider || world.getCollider(collider.handle) !== collider) return;
+    const parentHandle = collider.parent()?.handle;
+    const parentEv = parentHandle !== undefined ? rigidBodyEvents.get(parentHandle) : undefined;
+    const hasCollision = Boolean(
+      onCollisionEnter ||
+        onCollisionExit ||
+        onIntersectionEnter ||
+        onIntersectionExit ||
+        parentEv?.onCollisionEnter ||
+        parentEv?.onCollisionExit ||
+        parentEv?.onIntersectionEnter ||
+        parentEv?.onIntersectionExit,
+    );
+    const hasForce = Boolean(onContactForce || parentEv?.onContactForce);
+    const active =
+      (hasCollision ? rapier.ActiveEvents.COLLISION_EVENTS : 0) |
+      (hasForce ? rapier.ActiveEvents.CONTACT_FORCE_EVENTS : 0);
+    collider.setActiveEvents(active);
+    if (onCollisionEnter || onCollisionExit || onIntersectionEnter || onIntersectionExit || onContactForce) {
+      colliderEvents.set(collider.handle, {
+        onCollisionEnter,
+        onCollisionExit,
+        onIntersectionEnter,
+        onIntersectionExit,
+        onContactForce,
+      });
+    } else {
+      colliderEvents.delete(collider.handle);
+    }
+  }, [
+    rapier,
+    world,
+    colliderEvents,
+    rigidBodyEvents,
+    deferred,
+    onCollisionEnter,
+    onCollisionExit,
+    onIntersectionEnter,
+    onIntersectionExit,
+    onContactForce,
+  ]);
+
+  return <object3D ref={objRef} name={name} position={position} quaternion={quaternion} />;
+}
+
+/** Declarative `@react-three/rapier` collider component built from a parsed `KHR_physics_rigid_bodies` collider or sensor. */
+export function KhrCollider({
+  item,
+  asset,
+  density,
+  parentBody,
+  onCollider,
+  onIntersectionEnter,
+  onIntersectionExit,
+  onCollisionEnter,
+  onCollisionExit,
+  onContactForce,
+}: KhrColliderProps) {
   const { world } = useRapier();
+  const primaryRef = useRef<RAPIER.Collider | null>(null);
+  const mountedCountRef = useRef(0);
+  const onColliderRef = useRef(onCollider);
+  onColliderRef.current = onCollider;
   const { data, scale, sensor, position, quaternion } = item;
   const geo = data.geometry;
   const shape = geo?.shape === undefined ? undefined : asset.shapes?.[geo.shape];
@@ -209,6 +501,85 @@ function KhrCollider({
     return undefined;
   }, [shape, scale, taperedCapsule, circular, uniform, x, y, z]);
 
+  const unitCustomMp = useMemo<UnitDensityMassProps | null>(() => {
+    if (sensor) return null;
+    if (taperedCapsule && taperedCapsule.kind === "tapered") {
+      const mp = taperedCapsule.massProps;
+      return {
+        mass: mp.volume,
+        centerOfMass: { x: 0, y: mp.centerY - taperedCapsule.ball.y, z: 0 },
+        principalAngularInertia: { x: mp.ixx, y: mp.iyy, z: mp.ixx },
+        angularInertiaLocalFrame: IDENTITY_QUAT,
+      };
+    }
+    if (hullFallback) {
+      const mp = hullFallback.mp;
+      return {
+        mass: mp.volume,
+        centerOfMass: { x: 0, y: mp.centerY, z: 0 },
+        principalAngularInertia: { x: mp.ixx, y: mp.iyy, z: mp.izz },
+        angularInertiaLocalFrame: IDENTITY_QUAT,
+      };
+    }
+    return null;
+  }, [sensor, taperedCapsule, hullFallback]);
+
+  const bindPrimary = useCallback(
+    (col: RAPIER.Collider | null) => {
+      primaryRef.current = col;
+      if (col) {
+        if (unitCustomMp) customMassPropsByCollider.set(col, unitCustomMp);
+        else if (!sensor) naturalDensityByCollider.set(col, density ?? 1);
+        mountedCountRef.current++;
+        onColliderRef.current?.(col);
+      }
+    },
+    [unitCustomMp, sensor, density],
+  );
+
+  const bindZeroCone = useCallback((col: RAPIER.Collider | null) => {
+    if (col) {
+      zeroDensityColliders.add(col);
+      mountedCountRef.current++;
+      onColliderRef.current?.(col);
+    }
+  }, []);
+
+  // @react-three/rapier's AnyCollider invokes callback refs manually on creation without calling ref(null) on unmount.
+  useEffect(() => {
+    return () => {
+      primaryRef.current = null;
+      const count = mountedCountRef.current;
+      mountedCountRef.current = 0;
+      for (let i = 0; i < count; i++) {
+        onColliderRef.current?.(null);
+      }
+    };
+  }, []);
+
+  // @react-three/rapier 2.2 does not watch density-only prop updates after mount.
+  const prevDensity = useRef(density);
+  useEffect(() => {
+    if (prevDensity.current === density) return;
+    prevDensity.current = density;
+    const col = primaryRef.current;
+    if (sensor || !col || world.getCollider(col.handle) !== col) return;
+    if (unitCustomMp) {
+      const scaled = scaleMassProperties(unitCustomMp, density ?? 1);
+      col.setMassProperties(
+        scaled.mass,
+        scaled.centerOfMass,
+        scaled.principalAngularInertia,
+        scaled.angularInertiaLocalFrame,
+      );
+    } else {
+      const next = density ?? 1;
+      naturalDensityByCollider.set(col, next);
+      col.setDensity(next);
+    }
+    col.parent()?.recomputeMassPropertiesFromColliders();
+  }, [density, sensor, unitCustomMp, world]);
+
   const hasMeshRef = geo?.node !== undefined || geo?.mesh !== undefined;
   if (!geo || (geo.shape !== undefined) === hasMeshRef)
     return skip("expected either a shape reference or a node/mesh reference");
@@ -220,65 +591,79 @@ function KhrCollider({
     return skip("missing physics material or filter");
   const collisionGroups = filter ? resolveCollisionGroups(world, filter) : defaultCollisionGroups;
   if (collisionGroups === null) return skip("Rapier collision groups exhausted");
-  const props = {
-    position: position.toArray(),
-    quaternion: quaternion.toArray(),
+
+  const posTuple = position.toArray() as [number, number, number];
+  const quatTuple = quaternion.toArray() as [number, number, number, number];
+  const friction = mat ? (mat.dynamicFriction ?? mat.staticFriction ?? 0.6) : undefined;
+  const restitution = mat ? (mat.restitution ?? 0) : undefined;
+  const frictionCombineRule = mat?.frictionCombine ? rules[mat.frictionCombine] : undefined;
+  const restitutionCombineRule = mat?.restitutionCombine ? rules[mat.restitutionCombine] : undefined;
+
+  const baseProps = {
+    ref: bindPrimary,
+    position: posTuple,
+    quaternion: quatTuple,
     sensor,
     name: item.name,
     ...(sensor
-      ? { density: 0, onIntersectionEnter, onIntersectionExit }
+      ? { onIntersectionEnter, onIntersectionExit }
       : { onCollisionEnter, onCollisionExit, onContactForce }),
     ...(collisionGroups !== undefined && { collisionGroups }),
-    ...(mat && { friction: mat.dynamicFriction ?? mat.staticFriction ?? 0.6, restitution: mat.restitution ?? 0 }),
-    ...(mat?.frictionCombine && { frictionCombineRule: rules[mat.frictionCombine] }),
-    ...(mat?.restitutionCombine && { restitutionCombineRule: rules[mat.restitutionCombine] }),
+    ...(friction !== undefined && { friction }),
+    ...(restitution !== undefined && { restitution }),
+    ...(frictionCombineRule !== undefined && { frictionCombineRule }),
+    ...(restitutionCombineRule !== undefined && { restitutionCombineRule }),
   };
+  const standardProps = {
+    ...baseProps,
+    ...(sensor ? { density: 0 } : density !== undefined ? { density } : {}),
+  };
+
   if (buffers)
     return hasMeshRef && geo.convexHull ? (
-      <ConvexHullCollider {...props} args={[buffers.points]} />
+      <ConvexHullCollider {...standardProps} args={[buffers.points]} />
     ) : (
-      <TrimeshCollider {...props} args={[buffers.points, buffers.indices]} />
+      <TrimeshCollider
+        {...standardProps}
+        args={[buffers.points, buffers.indices, TRIMESH_FIX_INTERNAL_EDGES] as unknown as [Float32Array, Uint32Array]}
+      />
     );
   if (!shape) return skip("missing shape " + geo.shape);
   if (taperedCapsule) {
-    const offsetPos = (dy: number) => position.clone().add(new Vector3(0, dy, 0).applyQuaternion(quaternion)).toArray();
-    const mp = taperedCapsule.massProps;
+    const offsetPos = (dy: number): [number, number, number] =>
+      position.clone().add(new Vector3(0, dy, 0).applyQuaternion(quaternion)).toArray() as [number, number, number];
     if (taperedCapsule.kind === "ball") {
-      return <BallCollider {...props} position={offsetPos(taperedCapsule.y)} args={[taperedCapsule.radius]} />;
+      return <BallCollider {...standardProps} position={offsetPos(taperedCapsule.y)} args={[taperedCapsule.radius]} />;
     }
     if (taperedCapsule.kind === "capsule") {
-      return <CapsuleCollider {...props} args={[taperedCapsule.halfHeight, taperedCapsule.radius]} />;
+      return <CapsuleCollider {...standardProps} args={[taperedCapsule.halfHeight, taperedCapsule.radius]} />;
     }
-    const coneQuat = taperedCapsule.cone.flipX
+    const coneQuat = (taperedCapsule.cone.flipX
       ? quaternion.clone().multiply(new Quaternion(1, 0, 0, 0)).toArray()
-      : quaternion.toArray();
+      : quatTuple) as [number, number, number, number];
+    const coneProps = {
+      ...baseProps,
+      ref: bindZeroCone,
+      density: 0,
+    };
     return (
       <>
         <BallCollider
-          {...props}
-          {...(!sensor && {
-            massProperties: {
-              mass: mp.volume,
-              centerOfMass: { x: 0, y: mp.centerY - taperedCapsule.ball.y, z: 0 },
-              principalAngularInertia: { x: mp.ixx, y: mp.iyy, z: mp.ixx },
-              angularInertiaLocalFrame: { x: 0, y: 0, z: 0, w: 1 },
-            },
-          })}
+          {...baseProps}
+          {...(sensor ? { density: 0 } : { massProperties: scaleMassProperties(unitCustomMp!, density ?? 1) })}
           position={offsetPos(taperedCapsule.ball.y)}
           args={[taperedCapsule.ball.radius]}
         />
         {taperedCapsule.cone.borderRadius > 0 ? (
           <RoundConeCollider
-            {...props}
-            {...(!sensor && { density: 0 })}
+            {...coneProps}
             position={offsetPos(taperedCapsule.cone.y)}
             quaternion={coneQuat}
             args={[taperedCapsule.cone.halfHeight, taperedCapsule.cone.baseRadius, taperedCapsule.cone.borderRadius]}
           />
         ) : (
           <ConeCollider
-            {...props}
-            {...(!sensor && { density: 0 })}
+            {...coneProps}
             position={offsetPos(taperedCapsule.cone.y)}
             quaternion={coneQuat}
             args={[taperedCapsule.cone.halfHeight, taperedCapsule.cone.baseRadius]}
@@ -290,19 +675,8 @@ function KhrCollider({
   if (hullFallback)
     return (
       <ConvexHullCollider
-        {...props}
-        {...(!sensor && {
-          massProperties: {
-            mass: hullFallback.mp.volume,
-            centerOfMass: { x: 0, y: hullFallback.mp.centerY, z: 0 },
-            principalAngularInertia: {
-              x: hullFallback.mp.ixx,
-              y: hullFallback.mp.iyy,
-              z: hullFallback.mp.izz,
-            },
-            angularInertiaLocalFrame: { x: 0, y: 0, z: 0, w: 1 },
-          },
-        })}
+        {...baseProps}
+        {...(sensor ? { density: 0 } : { massProperties: scaleMassProperties(unitCustomMp!, density ?? 1) })}
         args={[hullFallback.points]}
       />
     );
@@ -310,12 +684,12 @@ function KhrCollider({
     case "box": {
       const [w, h, d] = shape.box?.size ?? [1, 1, 1];
       if (!(w > 0 && h > 0 && d > 0)) return skip("invalid box dimensions");
-      return <CuboidCollider {...props} args={[(w * x) / 2, (h * y) / 2, (d * z) / 2]} />;
+      return <CuboidCollider {...standardProps} args={[(w * x) / 2, (h * y) / 2, (d * z) / 2]} />;
     }
     case "sphere": {
       const radius = shape.sphere?.radius ?? 0.5;
       if (!(radius > 0)) return skip("invalid sphere radius");
-      return <BallCollider {...props} args={[radius * rScale]} />;
+      return <BallCollider {...standardProps} args={[radius * rScale]} />;
     }
     case "capsule":
     case "cylinder": {
@@ -325,15 +699,40 @@ function KhrCollider({
         return skip(`Invalid ${shape.type} dimensions at shape ${geo.shape}`);
       const half = (height * y) / 2;
       if (shape.type === "cylinder" && radiusTop === 0)
-        return <ConeCollider {...props} args={[half, radiusBottom * rScale]} />;
+        return <ConeCollider {...standardProps} args={[half, radiusBottom * rScale]} />;
       if (shape.type === "cylinder" && radiusBottom === 0) {
-        const flipped = quaternion.clone().multiply(new Quaternion(1, 0, 0, 0));
-        return <ConeCollider {...props} quaternion={flipped.toArray()} args={[half, radiusTop * rScale]} />;
+        const flipped = quaternion.clone().multiply(new Quaternion(1, 0, 0, 0)).toArray() as [number, number, number, number];
+        return <ConeCollider {...standardProps} quaternion={flipped} args={[half, radiusTop * rScale]} />;
       }
       return shape.type === "capsule" ? (
-        <CapsuleCollider {...props} args={[half, radiusTop * rScale]} />
+        <CapsuleCollider {...standardProps} args={[half, radiusTop * rScale]} />
       ) : (
-        <CylinderCollider {...props} args={[half, radiusTop * rScale]} />
+        <CylinderCollider {...standardProps} args={[half, radiusTop * rScale]} />
+      );
+    }
+    case "plane": {
+      const { sizeX = 0, sizeZ = 0, doubleSided = false } = shape.plane ?? {};
+      if (sizeX !== 0 || sizeZ !== 0) return skip("invalid plane dimensions");
+      if (doubleSided) return skip("double-sided infinite plane is unsupported by Rapier HalfSpace");
+      return (
+        <KhrHalfSpaceCollider
+          name={item.name}
+          position={posTuple}
+          quaternion={quatTuple}
+          sensor={sensor}
+          collisionGroups={collisionGroups}
+          friction={friction}
+          restitution={restitution}
+          frictionCombineRule={frictionCombineRule}
+          restitutionCombineRule={restitutionCombineRule}
+          parentBody={parentBody}
+          onCollider={onCollider}
+          onIntersectionEnter={onIntersectionEnter}
+          onIntersectionExit={onIntersectionExit}
+          onCollisionEnter={onCollisionEnter}
+          onCollisionExit={onCollisionExit}
+          onContactForce={onContactForce}
+        />
       );
     }
     default:
@@ -341,8 +740,26 @@ function KhrCollider({
   }
 }
 
-export function KhrGlb({
-  src,
+function assetHasInfinitePlane(asset: KhrParsedAsset): boolean {
+  const shapes = asset.shapes;
+  if (!shapes?.length) return false;
+  for (const body of asset.bodies) {
+    for (const col of body.colliders) {
+      const idx = col.data.geometry?.shape;
+      if (idx === undefined) continue;
+      const s = shapes[idx];
+      if (s?.type === "plane" && (s.plane?.sizeX ?? 0) === 0 && (s.plane?.sizeZ ?? 0) === 0 && !s.plane?.doubleSided) {
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
+/** Declarative R3F + Rapier mount for a pre-parsed `KhrParsedAsset` (no URL / `GLTFLoader` step). */
+export function KhrScene({
+  asset,
+  density,
   ref,
   onAsset,
   onIntersectionEnter,
@@ -351,19 +768,23 @@ export function KhrGlb({
   onCollisionExit,
   onContactForce,
   ...props
-}: KhrGlbProps) {
-  const gltf = useLoader(GLTFLoader, src);
-  const asset = useMemo(() => readScene<RapierRigidBody, RAPIER.ImpulseJoint>(gltf, src), [gltf, src]);
+}: KhrSceneProps) {
+  const { world } = useRapier();
+  const hasInfinitePlane = useMemo(() => assetHasInfinitePlane(asset), [asset]);
+  const [halfSpaceReadyFor, setHalfSpaceReadyFor] = useState<KhrParsedAsset | null>(null);
+  const collidersReady = !hasInfinitePlane || halfSpaceReadyFor === asset;
+
   useEffect(() => {
-    for (const { ref: bodyRef, motion, scale } of asset.bodies) {
-      if (!motion || !bodyRef.current) continue;
-      applyBodyMotion(bodyRef.current, motion, scale);
+    if (hasInfinitePlane && halfSpaceReadyFor !== asset) {
+      setHalfSpaceReadyFor(asset);
     }
-  }, [asset]);
+  }, [asset, hasInfinitePlane, halfSpaceReadyFor]);
+
   useEffect(() => {
-    onAsset?.(asset);
-  }, [asset, onAsset]);
-  useEffect(() => {
+    for (const { ref: bodyRef, motion } of asset.bodies) {
+      if (!motion || !isLiveRapierBody(world, bodyRef.current)) continue;
+      applyKhrBodyVelocities(bodyRef.current, motion);
+    }
     return () => {
       const skeletons = new Set<Skeleton>();
       for (const root of [asset.scene, ...asset.bodies.map((b) => b.object)]) {
@@ -374,7 +795,21 @@ export function KhrGlb({
       }
       skeletons.forEach((s) => s.dispose());
     };
-  }, [asset]);
+  }, [asset, world]);
+
+  useEffect(() => {
+    if (!collidersReady) return;
+    for (const { ref: bodyRef, motion, scale } of asset.bodies) {
+      if (!motion || !isLiveRapierBody(world, bodyRef.current)) continue;
+      applyKhrBodyMass(bodyRef.current, motion, { scale, density });
+    }
+  }, [asset, density, world, collidersReady]);
+
+  useEffect(() => {
+    if (!collidersReady) return;
+    onAsset?.(asset);
+  }, [asset, onAsset, collidersReady]);
+
   return (
     <group {...props} ref={ref} dispose={null}>
       <primitive object={asset.scene} />
@@ -403,6 +838,8 @@ export function KhrGlb({
               key={`${item.index}:${item.sensor ? "s" : "c"}:${i}`}
               item={item}
               asset={asset}
+              density={density}
+              parentBody={bodyRef}
               onIntersectionEnter={onIntersectionEnter}
               onIntersectionExit={onIntersectionExit}
               onCollisionEnter={onCollisionEnter}
@@ -417,4 +854,11 @@ export function KhrGlb({
       ))}
     </group>
   );
+}
+
+/** Loads a `.glb` / `.gltf` URL via R3F `useLoader(GLTFLoader)` and mounts it as a `<KhrScene />`. */
+export function KhrGlb({ src, extendLoader, ...props }: KhrGlbProps) {
+  const gltf = useLoader(GLTFLoader, src, extendLoader);
+  const asset = useMemo(() => readScene<RapierRigidBody, RAPIER.ImpulseJoint>(gltf, src), [gltf, src]);
+  return <KhrScene {...props} asset={asset} />;
 }

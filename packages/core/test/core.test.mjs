@@ -12,6 +12,7 @@ import {
   ensureHeadlessFileReader,
   exportKhrGlb,
   extractColliderBuffers,
+  hideColliderOnly,
   loadKhrGlb,
   parseGlbJson,
   readScene,
@@ -819,4 +820,116 @@ test("core 11: bakeKhrClearance preserves reversed parent->child sweep parity, e
   assert.ok(Math.abs(worldAxis.x) < 1e-6 && Math.abs(worldAxis.y - -1) < 1e-6 && Math.abs(worldAxis.z) < 1e-6);
   const antipodalBaked = bakeKhrClearance(antipodalBundle);
   assert.ok(Math.min(...antipodalBaked.clearance.map((b) => b.center[1])) < -0.15, "antipodal [0, -1, 0] sweeps downward into -Y");
+});
+
+test("core 12: AnimationClip round-trip, hideColliderOnly in readScene, and KHR_implicit_shapes infinite vs finite plane contract", async () => {
+  const scene = new THREE.Scene();
+  const actor = new THREE.Group();
+  actor.name = "AnimatedActor";
+  const visual = new THREE.Mesh(new THREE.BoxGeometry(0.6, 1.6, 0.4));
+  visual.name = "VisualMesh";
+  const proxy = new THREE.Mesh(new THREE.BoxGeometry(0.7, 1.7, 0.5));
+  proxy.name = "ColliderProxy";
+  proxy.userData.khrColliderOnly = true;
+  hideColliderOnly(proxy);
+  assert.equal(proxy.material.visible, false);
+  assert.equal(proxy.visible, true);
+  actor.add(visual, proxy);
+  scene.add(actor);
+
+  const groundInf = new THREE.Object3D();
+  groundInf.name = "InfiniteGround";
+  const groundFin = new THREE.Object3D();
+  groundFin.name = "FinitePad";
+  scene.add(groundInf, groundFin);
+
+  const walkClip = new THREE.AnimationClip("Walk", 1.0, [
+    new THREE.VectorKeyframeTrack("AnimatedActor.position", [0, 0.5, 1.0], [0, 0, 0, 0, 0.2, 0.5, 0, 0, 1.0]),
+  ]);
+  const spinClip = new THREE.AnimationClip("Spin", 0.5, [
+    new THREE.QuaternionKeyframeTrack(
+      "VisualMesh.quaternion",
+      [0, 0.5],
+      [0, 0, 0, 1, 0, Math.SQRT1_2, 0, Math.SQRT1_2],
+    ),
+  ]);
+  scene.animations = [walkClip, spinClip];
+
+  const glb = await exportKhrGlb(scene, [
+    {
+      nodeName: "InfiniteGround",
+      collider: { shape: { type: "plane", sizeX: 0, sizeZ: 0, doubleSided: false }, friction: 0.8 },
+    },
+    {
+      nodeName: "FinitePad",
+      collider: { shape: { type: "plane", sizeX: 10, sizeZ: 6, doubleSided: true }, friction: 0.6 },
+    },
+    {
+      nodeName: "AnimatedActor",
+      motion: { mass: 75 },
+    },
+    {
+      nodeName: "ColliderProxy",
+      collider: { meshNodeName: "ColliderProxy", convexHull: true },
+    },
+  ]);
+
+  assert.equal(validateKhrGlb(glb).valid, true);
+
+  // 1) Verify direct loadKhrGlb preserves animations, hides khrColliderOnly, and extracts plane buffers properly
+  const loaded = await loadKhrGlb(glb);
+  assert.equal(loaded.animations.length, 2, "loadKhrGlb preserves AnimationClip[] on asset.animations");
+  assert.equal(loaded.scene.animations.length, 2, "loadKhrGlb populates asset.scene.animations");
+  assert.deepEqual(
+    loaded.animations.map((c) => c.name).sort(),
+    ["Spin", "Walk"],
+  );
+
+  // 2) Verify readScene directly (as called by <KhrGlb /> via useLoader(GLTFLoader)) ALSO hides khrColliderOnly & preserves animations
+  const gltf = await parseGltfHeadless(new Uint8Array(glb));
+  const parsed = readScene(gltf, "actor.glb");
+  assert.equal(parsed.animations.length, 2, "readScene preserves gltf.animations");
+  const parsedActor = parsed.bodies.find((b) => b.object.name === "AnimatedActor");
+  assert.ok(parsedActor);
+  const parsedProxy = parsedActor.object.getObjectByName("ColliderProxy");
+  const parsedVisual = parsedActor.object.getObjectByName("VisualMesh");
+  assert.ok(parsedProxy && parsedVisual);
+  assert.equal(parsedProxy.material.visible, false, "readScene automatically hides khrColliderOnly mesh materials");
+  assert.equal(parsedProxy.visible, true, "khrColliderOnly node stays visible for GLTFExporter round-trips");
+  assert.equal(parsedVisual.material.visible, true, "visual mesh material remains visible");
+
+  // Sample animation clip on cloned dynamic body (LoopOnce + clampWhenFinished so t=0.5 holds final keyframe instead of wrapping to 0)
+  const mixer = new THREE.AnimationMixer(parsedActor.object);
+  const spinAction = mixer.clipAction(parsed.animations.find((c) => c.name === "Spin"));
+  spinAction.setLoop(THREE.LoopOnce, 1);
+  spinAction.clampWhenFinished = true;
+  spinAction.play();
+  mixer.update(0.5);
+  assert.ok(Math.abs(parsedVisual.quaternion.y - Math.SQRT1_2) < 1e-4, "Spin AnimationClip drives cloned VisualMesh");
+
+  // 3) Verify KHR_implicit_shapes plane extraction: infinite (0, 0) -> undefined; finite (10, 6) -> quad; half-infinite/negative -> error string
+  const fixedBody = parsed.bodies.find((b) => !b.motion);
+  assert.ok(fixedBody);
+  const infCol = fixedBody.colliders.find((c) => c.name === "InfiniteGround");
+  const finCol = fixedBody.colliders.find((c) => c.name === "FinitePad");
+  assert.ok(infCol && finCol);
+  assert.equal(extractColliderBuffers(infCol, parsed), undefined, "infinite plane returns undefined (analytical HalfSpace)");
+  const finBuf = extractColliderBuffers(finCol, parsed);
+  assert.ok(finBuf && typeof finBuf !== "string", "finite plane returns quad trimesh buffers");
+  assert.equal(finBuf.points.length, 12);
+  assert.equal(finBuf.indices.length, 12, "doubleSided finite plane emits 4 triangles (12 indices)");
+
+  const mutatedShapes = [
+    { type: "plane", plane: { sizeX: 4, sizeZ: 0, doubleSided: false } },
+    { type: "plane", plane: { sizeX: -1, sizeZ: 2, doubleSided: false } },
+  ];
+  const mockAsset = { ...parsed, shapes: mutatedShapes };
+  assert.equal(
+    extractColliderBuffers({ ...infCol, data: { geometry: { shape: 0 } } }, mockAsset),
+    "half-infinite plane",
+  );
+  assert.equal(
+    extractColliderBuffers({ ...infCol, data: { geometry: { shape: 1 } } }, mockAsset),
+    "invalid plane dimensions",
+  );
 });

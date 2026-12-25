@@ -35,9 +35,9 @@ export async function mount(element) {
   };
 }
 
-export function Stepper() {
+export function Stepper({ priority } = {}) {
   const { step } = useRapier();
-  useFrame(() => step(1 / 60));
+  useFrame((_, delta) => step(delta), priority);
   return null;
 }
 

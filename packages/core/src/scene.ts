@@ -1,5 +1,6 @@
-import { Line, Material, Matrix4, Mesh, Points, Quaternion, SkinnedMesh, Texture, Vector3, type Object3D } from "three";
+import { type AnimationClip, Line, Material, Matrix4, Mesh, Points, Quaternion, SkinnedMesh, Texture, Vector3, type Object3D } from "three";
 import { GLTFLoader, type GLTF, type GLTFLoaderPlugin, type GLTFParser } from "three/examples/jsm/loaders/GLTFLoader.js";
+import { MeshoptDecoder } from "three/examples/jsm/libs/meshopt_decoder.module.js";
 import { clone } from "three/examples/jsm/utils/SkeletonUtils.js";
 import { hideColliderOnly } from "./colliderOnly.js";
 import { ensureHeadlessFileReader, scanGlbChunks, validateDocument, validateGlbHeader } from "./glb.js";
@@ -72,6 +73,13 @@ export async function loadKhrGlb<TBody = unknown, TJoint = unknown>(
   if (issues.length) throw new KhrValidationError(issues.join("; "));
 
   const loader = options.loader ?? new GLTFLoader();
+  if (!options.loader) {
+    try {
+      loader.setMeshoptDecoder(MeshoptDecoder);
+    } catch {
+      // Optional in runtimes without WebAssembly support
+    }
+  }
   const headless = isHeadlessTextureEnv();
   const plugin = (parser: GLTFParser): GLTFLoaderPlugin => {
     const report = validateDocument(parser.json, binChunkLength);
@@ -88,10 +96,7 @@ export async function loadKhrGlb<TBody = unknown, TJoint = unknown>(
     loader.unregister(plugin);
   }
   const gltf = await pending;
-  const asset = readScene<TBody, TJoint>(gltf, options.src ?? "embedded glTF");
-  asset.scene.traverse(hideColliderOnly);
-  for (const b of asset.bodies) b.object.traverse(hideColliderOnly);
-  return asset;
+  return readScene<TBody, TJoint>(gltf, options.src ?? "embedded glTF");
 }
 
 function local<TBody>(body: KhrParsedBody<TBody>, node: Object3D): KhrLocalFrame {
@@ -103,7 +108,11 @@ function local<TBody>(body: KhrParsedBody<TBody>, node: Object3D): KhrLocalFrame
 }
 
 export function readScene<TBody = unknown, TJoint = unknown>(
-  { parser, scene: sourceScene }: GLTF,
+  {
+    parser,
+    scene: sourceScene,
+    animations: sourceAnimations,
+  }: Pick<GLTF, "parser" | "scene"> & { animations?: readonly AnimationClip[] },
   src: string,
 ): KhrParsedAsset<TBody, TJoint> {
   const warned = new Set<string>();
@@ -117,6 +126,11 @@ export function readScene<TBody = unknown, TJoint = unknown>(
   }
   sourceScene.updateMatrixWorld(true);
   const scene = clone(sourceScene);
+  const animations = sourceAnimations?.length ? [...sourceAnimations] : [...sourceScene.animations];
+  if (animations.length && !scene.animations.length) {
+    scene.animations = [...animations];
+  }
+  scene.traverse(hideColliderOnly);
   scene.updateMatrixWorld(true);
   const physics: KhrRootPhysicsExt = parser.json.extensions?.KHR_physics_rigid_bodies ?? {};
   const implicit: KhrRootShapesExt = parser.json.extensions?.KHR_implicit_shapes ?? {};
@@ -297,7 +311,7 @@ export function readScene<TBody = unknown, TJoint = unknown>(
     object.updateMatrix();
   }
   if (!fixed.colliders.length && !joints.some((j) => j.first === fixed || j.second === fixed)) bodies.shift();
-  return { scene, nodes, meshes, bodies, joints, physics, shapes: implicit.shapes, parser, warn };
+  return { scene, animations, nodes, meshes, bodies, joints, physics, shapes: implicit.shapes, parser, warn };
 }
 
 export function extractColliderBuffers<TBody, TJoint>(
@@ -310,8 +324,12 @@ export function extractColliderBuffers<TBody, TJoint>(
   const shape = geo.shape === undefined ? undefined : asset.shapes?.[geo.shape];
   const [x, , z] = scale.toArray().map(Math.abs);
   if (shape?.type === "plane") {
-    const { sizeX, sizeZ, doubleSided } = shape.plane ?? {};
-    if (!sizeX || !sizeZ) return "infinite plane";
+    const { sizeX = 0, sizeZ = 0, doubleSided } = shape.plane ?? {};
+    if (!(sizeX >= 0 && sizeZ >= 0 && Number.isFinite(sizeX) && Number.isFinite(sizeZ))) {
+      return "invalid plane dimensions";
+    }
+    if ((sizeX > 0) !== (sizeZ > 0)) return "half-infinite plane";
+    if (sizeX === 0) return undefined;
     const w = (sizeX * x) / 2,
       d = (sizeZ * z) / 2;
     return {

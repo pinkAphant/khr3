@@ -1,4 +1,4 @@
-import type { Object3D, Quaternion, Vector3 } from "three";
+import type { AnimationClip, Object3D, Quaternion, Vector3 } from "three";
 
 type XYZ = [number, number, number];
 type Round = { height?: number; radiusTop?: number; radiusBottom?: number };
@@ -148,6 +148,7 @@ export interface KhrParsedJoint<TBody = unknown, TJoint = unknown> {
 
 export interface KhrParsedAsset<TBody = unknown, TJoint = unknown> {
   scene: Object3D;
+  animations: AnimationClip[];
   nodes: Map<number, { source: Object3D; node: Object3D; owner: KhrParsedBody<TBody> }>;
   meshes: Map<number, Object3D>;
   bodies: KhrParsedBody<TBody>[];
