@@ -4,7 +4,7 @@ import { zlibSync } from "three/examples/jsm/libs/fflate.module.js";
 import * as WebGLTextureUtils from "three/examples/jsm/utils/WebGLTextureUtils.js";
 import { GLTFExporter, type GLTFExporterOptions } from "three/examples/jsm/exporters/GLTFExporter.js";
 import { readUnitQuat, readFiniteVec3 } from "./inertia.js";
-import { bytesToBase64, decodeMotion, ensureHeadlessFileReader, packJsonToGlb, patchGlbJsonChunk } from "./glb.js";
+import { bytesToBase64, decodeMotion, ensureHeadlessFileReader, type MutableGltfJson, packJsonToGlb, patchGlbJsonChunk } from "./glb.js";
 import {
     COMBINE_MODES,
     isFiniteNum,
@@ -529,11 +529,45 @@ export async function exportSceneToRawGlb(
     return serializeExportRootToRawGlb(root, options);
 }
 
+const TEMP_NODE_ID_KEY = "__khrNodeId";
+
+export function isObject3D(v: unknown): v is THREE.Object3D {
+    return isObj(v) && (v as { isObject3D?: boolean }).isObject3D === true;
+}
+
+function collectVisibleSceneObjects(root: THREE.Object3D): Map<string, THREE.Object3D[]> {
+    const byName = new Map<string, THREE.Object3D[]>();
+    const visit = (obj: THREE.Object3D): void => {
+        if (!obj.visible)
+            return;
+        if (obj.name) {
+            const list = byName.get(obj.name);
+            if (list)
+                list.push(obj);
+            else
+                byName.set(obj.name, [obj]);
+        }
+        for (const child of obj.children)
+            visit(child);
+    };
+    if (root instanceof THREE.Scene) {
+        for (const child of root.children)
+            visit(child);
+    }
+    else {
+        visit(root);
+    }
+    return byName;
+}
+
 // The draft measures the connected frame in the joint node's coordinates.
 // Put the joint on the parent so positive targets move the child along +axis.
-function attachmentFrames(root: THREE.Object3D, name: string, joint: NonNullable<KhrExportNodeSpec["joint"]>) {
-    const child = root.getObjectByName(name)!;
-    const parent = root.getObjectByName(joint.connectedNodeName)!;
+function attachmentFrames(
+    child: THREE.Object3D,
+    parent: THREE.Object3D,
+    label: string,
+    joint: NonNullable<KhrExportNodeSpec["joint"]>,
+): Array<{ translation: number[]; rotation: number[] }> {
     const pose = (frame?: KhrAttachmentFrame) => ({
         p: new THREE.Vector3(...readFiniteVec3(frame?.translation ?? [0, 0, 0], "frame.translation")),
         q: new THREE.Quaternion(...readUnitQuat(frame?.rotation ?? [0, 0, 0, 1], "frame.rotation")),
@@ -545,7 +579,7 @@ function attachmentFrames(root: THREE.Object3D, name: string, joint: NonNullable
             .multiply(child.getWorldQuaternion(new THREE.Quaternion())).multiply(b.q),
     };
     if (joint.kind === "revolute" || joint.kind === "prismatic") {
-        const { primary, unit } = normalizeJointAxis(joint.axis ?? [1, 0, 0], joint.kind, name);
+        const { primary, unit } = normalizeJointAxis(joint.axis ?? [1, 0, 0], joint.kind, label);
         const basis = new THREE.Vector3().setComponent(primary, 1);
         const turn = new THREE.Quaternion().setFromUnitVectors(basis, new THREE.Vector3(...unit));
         a.q.multiply(turn);
@@ -554,163 +588,293 @@ function attachmentFrames(root: THREE.Object3D, name: string, joint: NonNullable
     return [a, b].map(({ p, q }) => ({ translation: p.toArray(), rotation: q.normalize().toArray() }));
 }
 
+export interface KhrSpecPatchContext {
+    gltf: MutableGltfJson;
+    specs: readonly KhrExportNodeSpec[];
+    sceneExtras?: Record<string, unknown>;
+    objectToNodeIdx: ReadonlyMap<THREE.Object3D, number>;
+    visibleByName: ReadonlyMap<string, readonly THREE.Object3D[]>;
+    nodeIdxToObject?: ReadonlyMap<number, THREE.Object3D>;
+    onNodeExtras?: (nodeIdx: number, extras: Record<string, unknown>) => void;
+    onNodeExtensions?: (nodeIdx: number, extensions: Record<string, unknown>) => void;
+    onJointAttachmentNodes?: (
+        connIdx: number,
+        firstIdx: number,
+        firstPose: { translation: number[]; rotation: number[] },
+        targetIdx: number,
+        connectedIdx: number,
+        connectedPose: { translation: number[]; rotation: number[] },
+    ) => void;
+}
+
+export function applyKhrSpecsToGltf(ctx: KhrSpecPatchContext): void {
+    const { gltf, specs, sceneExtras, objectToNodeIdx, visibleByName, nodeIdxToObject } = ctx;
+    const nodes = (gltf.nodes ??= []);
+    const nameToIndices = new Map<string, number[]>();
+    nodes.forEach((n, idx) => {
+        if (!n.name)
+            return;
+        const list = nameToIndices.get(n.name);
+        if (list)
+            list.push(idx);
+        else
+            nameToIndices.set(n.name, [idx]);
+    });
+
+    const resolveTarget = (
+        obj: unknown,
+        name: string | undefined,
+        role: string,
+    ): { idx: number; object: THREE.Object3D; label: string } => {
+        if (obj !== undefined) {
+            if (!isObject3D(obj))
+                throw new KhrValidationError(`exportKhrGlb: ${role} must be a THREE.Object3D`);
+            const label = name || obj.name || "<unnamed>";
+            const idx = objectToNodeIdx.get(obj);
+            if (idx === undefined)
+                throw new KhrValidationError(`exportKhrGlb: missing scene node "${label}"`);
+            return { idx, object: obj, label };
+        }
+        if (name === undefined) {
+            throw new KhrValidationError(`exportKhrGlb: ${role} requires node or nodeName`);
+        }
+        const list = nameToIndices.get(name);
+        if (!list || list.length === 0)
+            throw new KhrValidationError(`exportKhrGlb: missing scene node "${name}"`);
+        if (list.length > 1)
+            throw new KhrValidationError(`exportKhrGlb: ambiguous duplicate scene node "${name}" (${list.length} matches)`);
+        const idx = list[0]!;
+        const foundObj = nodeIdxToObject?.get(idx) ?? visibleByName.get(name)?.[0];
+        if (!foundObj)
+            throw new KhrValidationError(`exportKhrGlb: missing scene node "${name}"`);
+        return { idx, object: foundObj, label: name };
+    };
+
+    const shapes: Record<string, unknown>[] = [];
+    const shapeMap = new Map<string, number>();
+    const materials: Record<string, unknown>[] = [];
+    const matMap = new Map<string, number>();
+    const filters: Record<string, unknown>[] = [];
+    const filterMap = new Map<string, number>();
+    const joints: Record<string, unknown>[] = [];
+    const jointMap = new Map<string, number>();
+    const seenSpecNodeIndices = new Set<number>();
+    const used = new Set(gltf.extensionsUsed ?? []);
+    let hasPhysics = false;
+
+    for (const spec of specs) {
+        if (!isObj(spec))
+            throw new KhrValidationError("exportKhrGlb: spec must be an object");
+        const target = resolveTarget(spec.node, spec.nodeName, "spec");
+        if (seenSpecNodeIndices.has(target.idx)) {
+            throw new KhrValidationError(`exportKhrGlb: duplicate spec for node "${target.label}"`);
+        }
+        seenSpecNodeIndices.add(target.idx);
+        const node = nodes[target.idx]!;
+        if (spec.extras) {
+            node.extras = { ...node.extras, ...spec.extras };
+            ctx.onNodeExtras?.(target.idx, spec.extras);
+        }
+        if (spec.extensions !== undefined) {
+            if (!isObj(spec.extensions))
+                throw new KhrValidationError(`exportKhrGlb: extensions on "${target.label}" must be an object`);
+            if (
+                Object.hasOwn(spec.extensions, "KHR_physics_rigid_bodies") &&
+                spec.extensions.KHR_physics_rigid_bodies !== undefined &&
+                (spec.motion !== undefined || spec.collider !== undefined || spec.trigger !== undefined || spec.joint !== undefined)
+            ) {
+                throw new KhrValidationError(`exportKhrGlb: node "${target.label}" cannot specify both extensions.KHR_physics_rigid_bodies and motion/collider/trigger/joint`);
+            }
+            node.extensions = { ...node.extensions, ...spec.extensions };
+            for (const extName of Object.keys(spec.extensions))
+                used.add(extName);
+            ctx.onNodeExtensions?.(target.idx, spec.extensions);
+        }
+
+        const khr: Record<string, unknown> = {};
+        if (spec.motion) {
+            hasPhysics = true;
+            khr.motion = encodeMotion(spec.motion, spec.nodeName ?? target.label);
+        }
+        if (spec.collider) {
+            hasPhysics = true;
+            const col: Record<string, unknown> = {};
+            const hasMeshRef = spec.collider.meshNode !== undefined || spec.collider.meshNodeName !== undefined;
+            if (spec.collider.shape !== undefined && (hasMeshRef || spec.collider.convexHull !== undefined)) {
+                throw new KhrValidationError(`exportKhrGlb: collider on "${target.label}" cannot specify both implicit shape and meshNodeName/convexHull`);
+            }
+            if (spec.collider.shape) {
+                col.geometry = { shape: internJson(shapes, shapeMap, encodeShape(spec.collider.shape, target.label)) };
+            }
+            else if (spec.collider.meshNode !== undefined || spec.collider.meshNodeName) {
+                if (typeof spec.collider.convexHull !== "boolean") {
+                    throw new KhrValidationError(`exportKhrGlb: mesh collider on "${target.label}" requires explicit boolean convexHull`);
+                }
+                const meshTarget = resolveTarget(
+                    spec.collider.meshNode,
+                    spec.collider.meshNodeName,
+                    `collider.meshNode on "${target.label}"`,
+                );
+                col.geometry = {
+                    node: meshTarget.idx,
+                    convexHull: spec.collider.convexHull,
+                };
+            }
+            else {
+                throw new KhrValidationError(`exportKhrGlb: collider on "${target.label}" requires shape or meshNodeName`);
+            }
+            const mat = encodePhysicsMaterial(spec.collider, target.label);
+            if (mat)
+                col.physicsMaterial = internJson(materials, matMap, mat);
+            const filter = encodeCollisionFilter(spec.collider, target.label);
+            if (filter)
+                col.collisionFilter = internJson(filters, filterMap, filter);
+            khr.collider = col;
+        }
+        if (spec.trigger) {
+            hasPhysics = true;
+            const t = spec.trigger;
+            const hasTriggerMesh = t.meshNode !== undefined || t.meshNodeName !== undefined;
+            if (Number(t.shape !== undefined) + Number(hasTriggerMesh) !== 1) {
+                throw new KhrValidationError(`exportKhrGlb: trigger on "${target.label}" requires exactly one of shape or meshNodeName`);
+            }
+            if (t.shape !== undefined) {
+                if (t.convexHull !== undefined)
+                    throw new KhrValidationError(`exportKhrGlb: trigger on "${target.label}" sets convexHull without meshNodeName`);
+                khr.trigger = { geometry: { shape: internJson(shapes, shapeMap, encodeShape(t.shape, target.label)) } };
+            }
+            else {
+                if (typeof t.convexHull !== "boolean")
+                    throw new KhrValidationError(`exportKhrGlb: mesh trigger on "${target.label}" requires explicit boolean convexHull`);
+                const trigMesh = resolveTarget(t.meshNode, t.meshNodeName, `trigger.meshNode on "${target.label}"`);
+                khr.trigger = { geometry: { node: trigMesh.idx, convexHull: t.convexHull } };
+            }
+            const filter = encodeCollisionFilter(t, target.label);
+            if (filter)
+                (khr.trigger as Record<string, unknown>).collisionFilter = internJson(filters, filterMap, filter);
+        }
+        if (spec.joint) {
+            hasPhysics = true;
+            const connTarget = resolveTarget(
+                spec.joint.connectedNode,
+                spec.joint.connectedNodeName,
+                `joint.connectedNode on "${target.label}"`,
+            );
+            if (connTarget.idx === target.idx) {
+                throw new KhrValidationError(`exportKhrGlb: joint on "${target.label}" cannot connect to itself`);
+            }
+            const jIdx = internJson(joints, jointMap, encodeJoint(spec.joint, target.label));
+            const [a, b] = attachmentFrames(target.object, connTarget.object, target.label, spec.joint);
+            const connectedNode = nodes.push(b) - 1;
+            const joint = { joint: jIdx, connectedNode, enableCollision: spec.joint.enableCollision ?? false };
+            const first = nodes.push({ ...a, extensions: { KHR_physics_rigid_bodies: { joint } } }) - 1;
+            (nodes[connTarget.idx]!.children ??= []).push(first);
+            (node.children ??= []).push(connectedNode);
+            ctx.onJointAttachmentNodes?.(connTarget.idx, first, a, target.idx, connectedNode, b);
+        }
+        if (Object.keys(khr).length > 0) {
+            node.extensions = {
+                ...node.extensions,
+                KHR_physics_rigid_bodies: khr,
+            };
+        }
+    }
+
+    const scene = gltf.scenes?.[gltf.scene ?? 0] ?? gltf;
+    if (sceneExtras || scene.extras)
+        scene.extras = { ...scene.extras, ...sceneExtras };
+    gltf.extensions ??= {};
+    if (shapes.length > 0) {
+        used.add("KHR_implicit_shapes");
+        gltf.extensions.KHR_implicit_shapes = { shapes };
+    }
+    if (hasPhysics) {
+        used.add("KHR_physics_rigid_bodies");
+        gltf.extensions.KHR_physics_rigid_bodies = {
+            ...(materials.length > 0 ? { physicsMaterials: materials } : {}),
+            ...(filters.length > 0 ? { collisionFilters: filters } : {}),
+            ...(joints.length > 0 ? { physicsJoints: joints } : {}),
+        };
+    }
+    if (used.size > 0)
+        gltf.extensionsUsed = [...used];
+}
+
 export async function exportKhrGlb(
     root: THREE.Object3D,
     specs: readonly KhrExportNodeSpec[],
     sceneExtras?: Record<string, unknown>,
 ): Promise<ArrayBuffer> {
-    const rawBuf = await serializeExportRootToRawGlb(root, { animations: root.animations ?? [] });
+    const taggedObjToId = new Map<THREE.Object3D, number>();
+    const savedUserData = new Map<THREE.Object3D, Record<string, unknown>>();
+    let nextNodeId = 1;
+    const tagObject = (obj: unknown, role: string): void => {
+        if (obj === undefined)
+            return;
+        if (!isObject3D(obj))
+            throw new KhrValidationError(`exportKhrGlb: ${role} must be a THREE.Object3D`);
+        if (obj === root && root instanceof THREE.Scene)
+            return;
+        if (taggedObjToId.has(obj))
+            return;
+        const id = nextNodeId++;
+        taggedObjToId.set(obj, id);
+        savedUserData.set(obj, obj.userData);
+        obj.userData = { ...obj.userData, [TEMP_NODE_ID_KEY]: id };
+    };
+
+    let rawBuf: ArrayBuffer;
+    try {
+        for (const spec of specs) {
+            if (!isObj(spec))
+                throw new KhrValidationError("exportKhrGlb: spec must be an object");
+            tagObject(spec.node, "spec.node");
+            tagObject(spec.collider?.meshNode, "collider.meshNode");
+            tagObject(spec.trigger?.meshNode, "trigger.meshNode");
+            tagObject(spec.joint?.connectedNode, "joint.connectedNode");
+        }
+        rawBuf = await serializeExportRootToRawGlb(root, { animations: root.animations ?? [] });
+    }
+    finally {
+        for (const [obj, prevUserData] of savedUserData) {
+            obj.userData = prevUserData;
+        }
+    }
+
+    const visibleByName = collectVisibleSceneObjects(root);
 
     return patchGlbJsonChunk(rawBuf, (gltf) => {
         const nodes = gltf.nodes ?? [];
-        const nameToIndices = new Map<string, number[]>();
+        const idToNodeIdx = new Map<number, number>();
         nodes.forEach((n, idx) => {
-            if (!n.name)
-                return;
-            const list = nameToIndices.get(n.name);
-            if (list)
-                list.push(idx);
-            else
-                nameToIndices.set(n.name, [idx]);
+            if (isObj(n.extras) && typeof n.extras[TEMP_NODE_ID_KEY] === "number") {
+                idToNodeIdx.set(n.extras[TEMP_NODE_ID_KEY], idx);
+                delete n.extras[TEMP_NODE_ID_KEY];
+                if (Object.keys(n.extras).length === 0)
+                    delete n.extras;
+            }
         });
-        const requireNodeIdx = (name: string): number => {
-            const list = nameToIndices.get(name);
-            if (!list || list.length === 0)
-                throw new KhrValidationError(`exportKhrGlb: missing scene node "${name}"`);
-            if (list.length > 1)
-                throw new KhrValidationError(`exportKhrGlb: ambiguous duplicate scene node "${name}" (${list.length} matches)`);
-            return list[0];
-        };
-
-        const shapes: Record<string, unknown>[] = [];
-        const shapeMap = new Map<string, number>();
-        const materials: Record<string, unknown>[] = [];
-        const matMap = new Map<string, number>();
-        const filters: Record<string, unknown>[] = [];
-        const filterMap = new Map<string, number>();
-        const joints: Record<string, unknown>[] = [];
-        const jointMap = new Map<string, number>();
-        const seenSpecNodes = new Set<string>();
-        const used = new Set(gltf.extensionsUsed ?? []);
-        let hasPhysics = false;
-
-        for (const spec of specs) {
-            if (seenSpecNodes.has(spec.nodeName)) {
-                throw new KhrValidationError(`exportKhrGlb: duplicate spec for node "${spec.nodeName}"`);
-            }
-            seenSpecNodes.add(spec.nodeName);
-            const node = nodes[requireNodeIdx(spec.nodeName)];
-            if (spec.extras)
-                node.extras = { ...node.extras, ...spec.extras };
-            if (spec.extensions !== undefined) {
-                if (!isObj(spec.extensions))
-                    throw new KhrValidationError(`exportKhrGlb: extensions on "${spec.nodeName}" must be an object`);
-                if (
-                    Object.hasOwn(spec.extensions, "KHR_physics_rigid_bodies") &&
-                    spec.extensions.KHR_physics_rigid_bodies !== undefined &&
-                    (spec.motion !== undefined || spec.collider !== undefined || spec.trigger !== undefined || spec.joint !== undefined)
-                ) {
-                    throw new KhrValidationError(`exportKhrGlb: node "${spec.nodeName}" cannot specify both extensions.KHR_physics_rigid_bodies and motion/collider/trigger/joint`);
-                }
-                node.extensions = { ...node.extensions, ...spec.extensions };
-                for (const extName of Object.keys(spec.extensions))
-                    used.add(extName);
-            }
-
-            const khr: Record<string, unknown> = {};
-            if (spec.motion) {
-                hasPhysics = true;
-                khr.motion = encodeMotion(spec.motion, spec.nodeName);
-            }
-            if (spec.collider) {
-                hasPhysics = true;
-                const col: Record<string, unknown> = {};
-                if (spec.collider.shape !== undefined && (spec.collider.meshNodeName !== undefined || spec.collider.convexHull !== undefined)) {
-                    throw new KhrValidationError(`exportKhrGlb: collider on "${spec.nodeName}" cannot specify both implicit shape and meshNodeName/convexHull`);
-                }
-                if (spec.collider.shape) {
-                    col.geometry = { shape: internJson(shapes, shapeMap, encodeShape(spec.collider.shape, spec.nodeName)) };
-                }
-                else if (spec.collider.meshNodeName) {
-                    if (typeof spec.collider.convexHull !== "boolean") {
-                        throw new KhrValidationError(`exportKhrGlb: mesh collider on "${spec.nodeName}" requires explicit boolean convexHull`);
-                    }
-                    col.geometry = {
-                        node: requireNodeIdx(spec.collider.meshNodeName),
-                        convexHull: spec.collider.convexHull,
-                    };
-                }
-                else {
-                    throw new KhrValidationError(`exportKhrGlb: collider on "${spec.nodeName}" requires shape or meshNodeName`);
-                }
-                const mat = encodePhysicsMaterial(spec.collider, spec.nodeName);
-                if (mat)
-                    col.physicsMaterial = internJson(materials, matMap, mat);
-                const filter = encodeCollisionFilter(spec.collider, spec.nodeName);
-                if (filter)
-                    col.collisionFilter = internJson(filters, filterMap, filter);
-                khr.collider = col;
-            }
-            if (spec.trigger) {
-                hasPhysics = true;
-                const t = spec.trigger;
-                if (Number(t.shape !== undefined) + Number(t.meshNodeName !== undefined) !== 1) {
-                    throw new KhrValidationError(`exportKhrGlb: trigger on "${spec.nodeName}" requires exactly one of shape or meshNodeName`);
-                }
-                if (t.shape !== undefined) {
-                    if (t.convexHull !== undefined)
-                        throw new KhrValidationError(`exportKhrGlb: trigger on "${spec.nodeName}" sets convexHull without meshNodeName`);
-                    khr.trigger = { geometry: { shape: internJson(shapes, shapeMap, encodeShape(t.shape, spec.nodeName)) } };
-                }
-                else {
-                    if (typeof t.convexHull !== "boolean")
-                        throw new KhrValidationError(`exportKhrGlb: mesh trigger on "${spec.nodeName}" requires explicit boolean convexHull`);
-                    khr.trigger = { geometry: { node: requireNodeIdx(t.meshNodeName!), convexHull: t.convexHull } };
-                }
-                const filter = encodeCollisionFilter(t, spec.nodeName);
-                if (filter)
-                    (khr.trigger as Record<string, unknown>).collisionFilter = internJson(filters, filterMap, filter);
-            }
-            if (spec.joint) {
-                hasPhysics = true;
-                if (spec.joint.connectedNodeName === spec.nodeName) {
-                    throw new KhrValidationError(`exportKhrGlb: joint on "${spec.nodeName}" cannot connect to itself`);
-                }
-                const connIdx = requireNodeIdx(spec.joint.connectedNodeName);
-                const jIdx = internJson(joints, jointMap, encodeJoint(spec.joint, spec.nodeName));
-                const [a, b] = attachmentFrames(root, spec.nodeName, spec.joint);
-                const connectedNode = nodes.push(b) - 1;
-                const joint = { joint: jIdx, connectedNode, enableCollision: spec.joint.enableCollision ?? false };
-                const first = nodes.push({ ...a, extensions: { KHR_physics_rigid_bodies: { joint } } }) - 1;
-                (nodes[connIdx].children ??= []).push(first);
-                (node.children ??= []).push(connectedNode);
-            }
-            if (Object.keys(khr).length > 0) {
-                node.extensions = {
-                    ...node.extensions,
-                    KHR_physics_rigid_bodies: khr,
-                };
+        for (const sc of gltf.scenes ?? []) {
+            if (isObj(sc.extras) && TEMP_NODE_ID_KEY in sc.extras) {
+                delete sc.extras[TEMP_NODE_ID_KEY];
+                if (Object.keys(sc.extras).length === 0)
+                    delete sc.extras;
             }
         }
+        const objectToNodeIdx = new Map<THREE.Object3D, number>();
+        for (const [obj, id] of taggedObjToId) {
+            const idx = idToNodeIdx.get(id);
+            if (idx !== undefined)
+                objectToNodeIdx.set(obj, idx);
+        }
 
-        const scene = gltf.scenes?.[gltf.scene ?? 0] ?? gltf;
-        if (sceneExtras || scene.extras)
-            scene.extras = { ...scene.extras, ...sceneExtras };
-        gltf.extensions ??= {};
-        if (shapes.length > 0) {
-            used.add("KHR_implicit_shapes");
-            gltf.extensions.KHR_implicit_shapes = { shapes };
-        }
-        if (hasPhysics) {
-            used.add("KHR_physics_rigid_bodies");
-            gltf.extensions.KHR_physics_rigid_bodies = {
-                ...(materials.length > 0 ? { physicsMaterials: materials } : {}),
-                ...(filters.length > 0 ? { collisionFilters: filters } : {}),
-                ...(joints.length > 0 ? { physicsJoints: joints } : {}),
-            };
-        }
-        if (used.size > 0)
-            gltf.extensionsUsed = [...used];
+        applyKhrSpecsToGltf({
+            gltf,
+            specs,
+            sceneExtras,
+            objectToNodeIdx,
+            visibleByName,
+        });
     });
 }
 

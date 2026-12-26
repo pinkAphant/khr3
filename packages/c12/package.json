@@ -1,6 +1,6 @@
 {
   "name": "@khr3/c12",
-  "version": "0.22.1",
+  "version": "0.23.0",
   "description": "Exact cyclotomic transforms, sockets, modular placement, support and blueprint validation.",
   "license": "MIT",
   "type": "module",
@@ -11,6 +11,22 @@
     ".": {
       "types": "./dist/index.d.ts",
       "import": "./dist/index.js"
+    },
+    "./scalar": {
+      "types": "./dist/scalar.d.ts",
+      "import": "./dist/scalar.js"
+    },
+    "./rotation": {
+      "types": "./dist/rotation.d.ts",
+      "import": "./dist/rotation.js"
+    },
+    "./transform": {
+      "types": "./dist/transform.d.ts",
+      "import": "./dist/transform.js"
+    },
+    "./furnish": {
+      "types": "./dist/furnish.d.ts",
+      "import": "./dist/furnish.js"
     },
     "./package.json": "./package.json"
   },

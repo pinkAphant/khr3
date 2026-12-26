@@ -21,6 +21,7 @@ export {
   type KhrTriggerDesc,
 } from "./schema.js";
 export {
+  compileKhrScene,
   createHeadlessTexturePlugin,
   disposeSceneResources,
   extractColliderBuffers,

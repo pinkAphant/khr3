@@ -67,6 +67,8 @@ export type KhrSceneProps = Omit<ThreeElements["group"], "children" | "ref"> &
   KhrGlbHandlers & {
     ref?: Ref<Group>;
     asset: KhrParsedAsset;
+    fixed?: boolean;
+    density?: number;
     onAsset?: (asset: KhrParsedAsset) => void;
   };
 

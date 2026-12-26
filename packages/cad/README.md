@@ -56,8 +56,8 @@ Implicit helpers (`implicit.ts`):
 - `implicitCollider(spec)` — promotes `convexHull` colliders to `box`, `sphere`, `cylinder`, or `capsule` when vertices match full extrema or circular rings.
 
 Assembly helpers (`assembly.ts`):
-- `createKhrAsset(name?)` — builds a scene, `addBody`, `addTrigger`, `addSocket`, and exports GLB via `@khr3/core` (`'fixed'` bodies omit `motion` so KHR and Rapier mount genuine static `RigidBodyType.Fixed` colliders).
-- `attachColliders(bodyNode, colliders, options?)` — mounts inline implicit or `khrColliderOnly` child mesh colliders onto `bodyNode`.
+- `createKhrAsset(name?)` — builds a scene, `addBody`, `addTrigger`, `addSocket`, compiles synchronously in memory via `asset.compile()` (`compileKhrScene`), and exports GLB via `asset.toGlb()` (`'fixed'` bodies omit `motion` so KHR and Rapier mount genuine static `RigidBodyType.Fixed` colliders).
+- `attachColliders(bodyNode, colliders, options?)` — mounts inline implicit or `khrColliderOnly` child mesh colliders onto `bodyNode` with direct `Object3D` references.
 
 ## 2. Solids with polygons, open bores, arches, doorways, and cutouts (`profileSolid`)
 

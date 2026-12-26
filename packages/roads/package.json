@@ -1,6 +1,6 @@
 {
   "name": "@khr3/roads",
-  "version": "0.22.1",
+  "version": "0.23.0",
   "description": "Seeded splines, road routing, banking, branches and clearance queries",
   "license": "MIT",
   "type": "module",

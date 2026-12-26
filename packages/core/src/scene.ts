@@ -1,10 +1,11 @@
-import { type AnimationClip, Line, Material, Matrix4, Mesh, Points, Quaternion, SkinnedMesh, Texture, Vector3, type Object3D } from "three";
+import { type AnimationClip, Group, Line, Material, Matrix4, Mesh, Object3D, Points, Quaternion, Scene, SkinnedMesh, Texture, Vector3 } from "three";
 import { GLTFLoader, type GLTF, type GLTFLoaderPlugin, type GLTFParser } from "three/examples/jsm/loaders/GLTFLoader.js";
 import { MeshoptDecoder } from "three/examples/jsm/libs/meshopt_decoder.module.js";
 import { clone } from "three/examples/jsm/utils/SkeletonUtils.js";
 import { hideColliderOnly } from "./colliderOnly.js";
-import { ensureHeadlessFileReader, scanGlbChunks, validateDocument, validateGlbHeader } from "./glb.js";
-import { KhrValidationError } from "./types.js";
+import { applyKhrSpecsToGltf, isObject3D } from "./exporter.js";
+import { ensureHeadlessFileReader, type MutableGltfJson, type RawGltfJson, scanGlbChunks, validateDocument, validateGlbHeader } from "./glb.js";
+import { isObj, type KhrExportNodeSpec, KhrValidationError } from "./types.js";
 import type {
   KhrLocalFrame,
   KhrMeshBuffers,
@@ -99,6 +100,213 @@ export async function loadKhrGlb<TBody = unknown, TJoint = unknown>(
   return readScene<TBody, TJoint>(gltf, options.src ?? "embedded glTF");
 }
 
+const KNOWN_GLTFLOADER_NODE_EXTENSIONS = new Set([
+  "KHR_physics_rigid_bodies",
+  "KHR_implicit_shapes",
+  "KHR_lights_punctual",
+]);
+
+function cloneJsonExtras(raw: Record<string, unknown> | undefined): Record<string, unknown> {
+  if (!raw || Object.keys(raw).length === 0) return {};
+  try {
+    const parsed = JSON.parse(JSON.stringify(raw)) as unknown;
+    return isObj(parsed) ? parsed : {};
+  } catch {
+    return {};
+  }
+}
+
+/**
+ * Compiles a live Three.js `Object3D` hierarchy and `KhrExportNodeSpec[]` directly in memory into the
+ * canonical `KhrParsedAsset` representation without binary `.glb` or texture serialization overhead.
+ */
+export function compileKhrScene<TBody = unknown, TJoint = unknown>(
+  root: Object3D,
+  specs: readonly KhrExportNodeSpec[],
+  sceneExtras?: Record<string, unknown>,
+): KhrParsedAsset<TBody, TJoint> {
+  if (!isObject3D(root)) {
+    throw new KhrValidationError("compileKhrScene: root must be a THREE.Object3D");
+  }
+  root.updateMatrixWorld(true);
+  const clonedRoot = clone(root);
+
+  const objectToNodeIdx = new Map<Object3D, number>();
+  const nodeIdxToObject = new Map<number, Object3D>();
+  const nodeIdxToCloned = new Map<number, Object3D>();
+  const visibleByName = new Map<string, Object3D[]>();
+  const associations = new Map<unknown, { nodes?: number; meshes?: number } | undefined>();
+  const gltfNodes: NonNullable<MutableGltfJson["nodes"]> = [];
+  const gltfMeshes: Array<Record<string, unknown>> = [];
+  const meshKeyToIdx = new Map<object, Map<unknown, number>>();
+
+  const internMesh = (obj: Object3D): number | undefined => {
+    const geom = (obj as Mesh).geometry as object | undefined;
+    const isRenderable = (obj as Mesh).isMesh || (obj as Line).isLine || (obj as Points).isPoints;
+    if (!isRenderable || !geom) return undefined;
+    const matKey: unknown = (obj as Mesh).material;
+    let byMat = meshKeyToIdx.get(geom);
+    if (!byMat) {
+      byMat = new Map<unknown, number>();
+      meshKeyToIdx.set(geom, byMat);
+    }
+    let idx = byMat.get(matKey);
+    if (idx === undefined) {
+      idx = gltfMeshes.push({ ...(obj.name ? { name: obj.name } : {}), primitives: [{}] }) - 1;
+      byMat.set(matKey, idx);
+    }
+    return idx;
+  };
+
+  const buildNode = (orig: Object3D, cloned: Object3D): number | null => {
+    if (!orig.visible) {
+      cloned.removeFromParent();
+      return null;
+    }
+    if (!orig.matrixAutoUpdate) {
+      orig.matrix.decompose(cloned.position, cloned.quaternion, cloned.scale);
+      cloned.matrixAutoUpdate = true;
+    }
+    if (orig.name) {
+      const list = visibleByName.get(orig.name);
+      if (list) list.push(orig);
+      else visibleByName.set(orig.name, [orig]);
+    }
+
+    const nodeDef: NonNullable<MutableGltfJson["nodes"]>[number] = {};
+    if (orig.name !== "") nodeDef.name = String(orig.name);
+    if (orig.position.x !== 0 || orig.position.y !== 0 || orig.position.z !== 0) {
+      nodeDef.translation = orig.position.toArray();
+    }
+    if (orig.quaternion.x !== 0 || orig.quaternion.y !== 0 || orig.quaternion.z !== 0 || orig.quaternion.w !== 1) {
+      nodeDef.rotation = orig.quaternion.toArray();
+    }
+    if (orig.scale.x !== 1 || orig.scale.y !== 1 || orig.scale.z !== 1) {
+      (nodeDef as Record<string, unknown>).scale = orig.scale.toArray();
+    }
+    const extras = cloneJsonExtras(orig.userData);
+    cloned.userData = { ...extras };
+    if (Object.keys(extras).length > 0) nodeDef.extras = extras;
+
+    const meshIdx = internMesh(orig);
+    if (meshIdx !== undefined) nodeDef.mesh = meshIdx;
+
+    const nodeIdx = gltfNodes.push(nodeDef) - 1;
+    objectToNodeIdx.set(orig, nodeIdx);
+    nodeIdxToObject.set(nodeIdx, orig);
+    nodeIdxToCloned.set(nodeIdx, cloned);
+    associations.set(cloned, meshIdx === undefined ? { nodes: nodeIdx } : { nodes: nodeIdx, meshes: meshIdx });
+
+    const origChildren = orig.children;
+    const clonedChildren = [...cloned.children];
+    const childIndices: number[] = [];
+    for (let i = 0; i < origChildren.length; i++) {
+      const childIdx = buildNode(origChildren[i]!, clonedChildren[i]!);
+      if (childIdx !== null) childIndices.push(childIdx);
+    }
+    if (childIndices.length > 0) nodeDef.children = childIndices;
+    return nodeIdx;
+  };
+
+  const sourceScene = new Group();
+  const rootNodeIndices: number[] = [];
+  const sceneDef: { name?: string; nodes?: number[]; extras?: Record<string, unknown> } = {};
+  if (root instanceof Scene) {
+    if (root.name !== "") {
+      sourceScene.name = root.name;
+      sceneDef.name = root.name;
+    }
+    const rootExtras = cloneJsonExtras(root.userData);
+    if (Object.keys(rootExtras).length > 0) sceneDef.extras = rootExtras;
+    const origChildren = root.children;
+    const clonedChildren = [...clonedRoot.children];
+    for (let i = 0; i < origChildren.length; i++) {
+      const clonedChild = clonedChildren[i]!;
+      const childIdx = buildNode(origChildren[i]!, clonedChild);
+      if (childIdx !== null) {
+        sourceScene.add(clonedChild);
+        rootNodeIndices.push(childIdx);
+      }
+    }
+  } else {
+    sourceScene.name = "AuxScene";
+    sceneDef.name = "AuxScene";
+    const rootIdx = buildNode(root, clonedRoot);
+    if (rootIdx !== null) {
+      sourceScene.add(clonedRoot);
+      rootNodeIndices.push(rootIdx);
+    }
+  }
+  if (rootNodeIndices.length > 0) sceneDef.nodes = rootNodeIndices;
+
+  const gltf: MutableGltfJson & { asset: { version: string }; meshes?: Array<Record<string, unknown>> } = {
+    asset: { version: "2.0" },
+    scene: 0,
+    scenes: [sceneDef],
+    nodes: gltfNodes,
+    ...(gltfMeshes.length > 0 ? { meshes: gltfMeshes } : {}),
+  };
+
+  applyKhrSpecsToGltf({
+    gltf,
+    specs,
+    sceneExtras,
+    objectToNodeIdx,
+    visibleByName,
+    nodeIdxToObject,
+    onNodeExtras(nodeIdx, specExtras) {
+      const cloned = nodeIdxToCloned.get(nodeIdx);
+      if (cloned) {
+        cloned.userData = { ...cloned.userData, ...cloneJsonExtras(specExtras) };
+      }
+    },
+    onNodeExtensions(nodeIdx, specExtensions) {
+      const cloned = nodeIdxToCloned.get(nodeIdx);
+      if (!cloned) return;
+      const unknown: Record<string, unknown> = {};
+      for (const [k, v] of Object.entries(specExtensions)) {
+        if (!KNOWN_GLTFLOADER_NODE_EXTENSIONS.has(k)) unknown[k] = v;
+      }
+      if (Object.keys(unknown).length > 0) {
+        const clonedUnknown = cloneJsonExtras(unknown);
+        cloned.userData = {
+          ...cloned.userData,
+          gltfExtensions: { ...(isObj(cloned.userData.gltfExtensions) ? cloned.userData.gltfExtensions : {}), ...clonedUnknown },
+        };
+      }
+    },
+    onJointAttachmentNodes(connIdx, firstIdx, firstPose, targetIdx, connectedIdx, connectedPose) {
+      const clonedTarget = nodeIdxToCloned.get(targetIdx)!;
+      const bObj = new Object3D();
+      bObj.position.fromArray(connectedPose.translation);
+      bObj.quaternion.fromArray(connectedPose.rotation);
+      clonedTarget.add(bObj);
+      nodeIdxToCloned.set(connectedIdx, bObj);
+      associations.set(bObj, { nodes: connectedIdx });
+
+      const clonedConn = nodeIdxToCloned.get(connIdx)!;
+      const aObj = new Object3D();
+      aObj.position.fromArray(firstPose.translation);
+      aObj.quaternion.fromArray(firstPose.rotation);
+      clonedConn.add(aObj);
+      nodeIdxToCloned.set(firstIdx, aObj);
+      associations.set(aObj, { nodes: firstIdx });
+    },
+  });
+
+  if (sceneDef.extras) {
+    sourceScene.userData = cloneJsonExtras(sceneDef.extras);
+  }
+
+  const report = validateDocument(gltf as unknown as RawGltfJson, undefined);
+  if (!report.valid) {
+    throw new KhrValidationError(report.issues.join("; "));
+  }
+
+  const animations = (root.animations ?? []).map((clip) => clip.clone());
+  return readScene<TBody, TJoint>({ parser: { json: gltf as unknown as RawGltfJson, associations }, scene: sourceScene, animations }, "embedded glTF");
+}
+
 function local<TBody>(body: KhrParsedBody<TBody>, node: Object3D): KhrLocalFrame {
   const inverse = body.rotation.clone().invert();
   return {
@@ -112,7 +320,14 @@ export function readScene<TBody = unknown, TJoint = unknown>(
     parser,
     scene: sourceScene,
     animations: sourceAnimations,
-  }: Pick<GLTF, "parser" | "scene"> & { animations?: readonly AnimationClip[] },
+  }: {
+    parser: {
+      json: RawGltfJson;
+      associations: Map<unknown, { nodes?: number; meshes?: number } | undefined>;
+    };
+    scene: Object3D;
+    animations?: readonly AnimationClip[];
+  },
   src: string,
 ): KhrParsedAsset<TBody, TJoint> {
   const warned = new Set<string>();

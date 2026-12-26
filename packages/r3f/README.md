@@ -1,6 +1,6 @@
 # @khr3/r3f
 
-Thin declarative `KHR_physics_rigid_bodies` and `KHR_implicit_shapes` components (`<KhrGlb />`, `<KhrScene />`, `<KhrCollider />`, `<KhrJoint />`) for React Three Fiber and `@react-three/rapier`, powered by `@khr3/core`.
+Thin declarative `KHR_physics_rigid_bodies` and `KHR_implicit_shapes` components (`<KhrGlb />`, `<KhrScene />`, `<KhrCollider />`, `<KhrJoint />`) for React Three Fiber and `@react-three/rapier`, powered by `@khr3/core`. Supports kinematic-aware trigger sensors, exact scaled principal inertia tensors, and declarative `fixed` / `density` overrides on `<KhrScene />` and `<KhrGlb />`.
 
 ## Install
 

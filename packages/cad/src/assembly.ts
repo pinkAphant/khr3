@@ -1,9 +1,11 @@
 import {
+  compileKhrScene,
   exportKhrGlb,
   hideColliderOnly,
   type KhrColliderSpec,
   type KhrExportNodeSpec,
   type KhrImplicitShape,
+  type KhrParsedAsset,
   type QuatTuple,
   type Vec3Tuple,
 } from '@khr3/core';
@@ -74,7 +76,7 @@ export interface KhrBodyAuthorSpec {
   colliderMaterial?: KhrColliderMaterialSpec;
   /** `'fixed'` (static, default), `'kinematic'`, `'dynamic'`, or an explicit KHR `motion` object. */
   motion?: 'fixed' | 'kinematic' | 'dynamic' | NonNullable<KhrExportNodeSpec['motion']>;
-  /** KHR joint attaching this body to `connectedNodeName` (accepts `{ connectedNodeName, ...drivenAxis(...) }`). */
+  /** KHR joint attaching this body to `connectedNode` or `connectedNodeName` (accepts `{ connectedNode, ...drivenAxis(...) }` or `{ connectedNodeName, ...drivenAxis(...) }`). */
   joint?: NonNullable<KhrExportNodeSpec['joint']>;
   extras?: Record<string, unknown>;
 }
@@ -96,6 +98,7 @@ export interface KhrAssetBuilder {
   addBody(name: string, options?: KhrBodyAuthorSpec): Object3D;
   addTrigger(name: string, options: KhrTriggerAuthorSpec): Object3D;
   addSocket(name: string, options?: KhrSocketAuthorSpec): Object3D;
+  compile<TBody = unknown, TJoint = unknown>(sceneExtras?: Record<string, unknown>): KhrParsedAsset<TBody, TJoint>;
   toGlb(sceneExtras?: Record<string, unknown>): Promise<ArrayBuffer>;
 }
 
@@ -202,8 +205,10 @@ export function attachColliders(
       const mesh = makeMeshColliderNode(nodeName, col.shape, col.localPosition, col.localQuaternion);
       bodyNode.add(mesh);
       childSpecs.push({
+        node: mesh,
         nodeName,
         collider: {
+          meshNode: mesh,
           meshNodeName: nodeName,
           convexHull: col.shape.type === 'convexHull',
           ...matFields,
@@ -216,6 +221,7 @@ export function attachColliders(
       applyLocalPose(child, col.localPosition, col.localQuaternion);
       bodyNode.add(child);
       childSpecs.push({
+        node: child,
         nodeName,
         collider: {
           shape: structuredClone(col.shape),
@@ -368,6 +374,7 @@ export function createKhrAsset(name = 'Asset'): KhrAssetBuilder {
           bodyNode.add(partNode);
           if (p.collider !== false) {
             childSpecs.push({
+              node: partNode,
               nodeName: partName,
               collider: {
                 shape: structuredClone(p.shape),
@@ -391,7 +398,7 @@ export function createKhrAsset(name = 'Asset'): KhrAssetBuilder {
             const colNode = new Object3D();
             colNode.name = colNodeName;
             bodyNode.add(colNode);
-            childSpecs.push({ nodeName: colNodeName, collider: attached.inlineCollider });
+            childSpecs.push({ node: colNode, nodeName: colNodeName, collider: attached.inlineCollider });
           }
           childSpecs.push(...attached.childSpecs);
         }
@@ -437,6 +444,7 @@ export function createKhrAsset(name = 'Asset'): KhrAssetBuilder {
       );
       if (emitBodySpec) {
         specs.push({
+          node: bodyNode,
           nodeName: trimmed,
           ...(motion ? { motion } : {}),
           ...(inlineCollider ? { collider: inlineCollider } : {}),
@@ -469,8 +477,10 @@ export function createKhrAsset(name = 'Asset'): KhrAssetBuilder {
         );
         (options.parent ?? scene).add(mesh);
         specs.push({
+          node: mesh,
           nodeName: trimmed,
           trigger: {
+            meshNode: mesh,
             meshNodeName: trimmed,
             convexHull: options.shape.type === 'convexHull',
             ...filterFields,
@@ -486,6 +496,7 @@ export function createKhrAsset(name = 'Asset'): KhrAssetBuilder {
       (options.parent ?? scene).add(node);
 
       specs.push({
+        node,
         nodeName: trimmed,
         trigger: {
           shape: structuredClone(options.shape),
@@ -510,6 +521,12 @@ export function createKhrAsset(name = 'Asset'): KhrAssetBuilder {
       }
       (options.parent ?? scene).add(node);
       return node;
+    },
+
+    compile<TBody = unknown, TJoint = unknown>(
+      sceneExtras?: Record<string, unknown>,
+    ): KhrParsedAsset<TBody, TJoint> {
+      return compileKhrScene<TBody, TJoint>(scene, specs, sceneExtras);
     },
 
     toGlb(sceneExtras?: Record<string, unknown>): Promise<ArrayBuffer> {

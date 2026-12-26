@@ -380,7 +380,7 @@ test('computeSurfaceOffsets, panelPayload, polygon profileSolid, unbounded drive
     parts: [{ name: 'HoodBadge', shape: { type: 'sphere', radius: 0.03 }, position: [0, 0.02, 0.7] }],
     density: 1000,
     joint: {
-      connectedNodeName: 'Cab',
+      connectedNode: cabNode,
       ...drivenAxis({ kind: 'revolute', axis: [-1, 0, 0], limits: [0, 1.1], stiffness: 90, damping: 12 }),
     },
   });
@@ -400,10 +400,18 @@ test('computeSurfaceOffsets, panelPayload, polygon profileSolid, unbounded drive
     collisionSystems: ['intake'],
   });
 
+  const compiled = rig.compile({ tune: { massScale: 1 } });
   const glb = await rig.toGlb({ tune: { massScale: 1 } });
   const validation = validateKhrGlb(glb);
   assert.equal(validation.valid, true, validation.issues.join('; '));
   const loaded = await loadKhrGlb(glb);
+  assert.equal(compiled.bodies.length, loaded.bodies.length);
+  assert.equal(compiled.joints.length, loaded.joints.length);
+  assert.equal(compiled.scene.userData.tune?.massScale, 1);
+  assert.equal(compiled.scene.getObjectByName('Cab').userData.role, 'chassis');
+  assert.equal(compiled.scene.getObjectByName('IK_HoodLatch').userData.socketKind, 'latch');
+  assert.equal(bakeKhrClearance(compiled).solid.length, bakeKhrClearance(loaded).solid.length);
+  disposeSceneResources(compiled.scene);
   const fixedCab = loaded.bodies.find((b) => !b.motion);
   assert.ok(fixedCab);
   assert.equal(fixedCab.colliders.filter((c) => !c.sensor).length, 2);

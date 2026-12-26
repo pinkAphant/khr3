@@ -1,4 +1,5 @@
-import { COS12, SIN12, toFloat } from '@khr3/c12';
+import { COS12, SIN12 } from '@khr3/c12/rotation';
+import { toFloat } from '@khr3/c12/scalar';
 import type { KhrColliderSpec, Vec3Tuple } from '@khr3/core';
 import { BufferAttribute, BufferGeometry, ShapeUtils, Vector2 } from 'three';
 import type { Vec2 } from './types.js';

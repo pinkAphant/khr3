@@ -7,6 +7,7 @@ import * as THREE from "three";
 import { GLTFLoader } from "three/examples/jsm/loaders/GLTFLoader.js";
 import {
   bakeKhrClearance,
+  compileKhrScene,
   createHeadlessTexturePlugin,
   decomposeTaperedCapsule,
   ensureHeadlessFileReader,
@@ -932,4 +933,369 @@ test("core 12: AnimationClip round-trip, hideColliderOnly in readScene, and KHR_
     extractColliderBuffers({ ...infCol, data: { geometry: { shape: 1 } } }, mockAsset),
     "infinite plane",
   );
+});
+
+test("core 13: exportKhrGlb and compileKhrScene resolve direct Object3D pointers across duplicate and empty node names, restore userData, and strip __khrNodeId", async () => {
+  const scene = new THREE.Scene();
+
+  const dupA = new THREE.Mesh(new THREE.BoxGeometry(1, 0.4, 1));
+  dupA.name = "DupPart";
+  dupA.position.set(-1.5, 0, 0);
+  const frozenUserData = Object.freeze({ side: "left" });
+  dupA.userData = frozenUserData;
+
+  const dupB = new THREE.Mesh(new THREE.BoxGeometry(0.6, 0.6, 0.6));
+  dupB.name = "DupPart";
+  dupB.position.set(1.5, 0, 0);
+  dupB.userData = {};
+
+  // Unnamed rigid body with unnamed mesh collider child and unnamed mesh trigger child
+  const unnamedArm = new THREE.Group();
+  unnamedArm.name = "";
+  unnamedArm.position.set(-1.5, 0.8, 0);
+
+  const unnamedHull = new THREE.Mesh(new THREE.BoxGeometry(0.4, 1.2, 0.4));
+  unnamedHull.name = "";
+  unnamedHull.userData = { khrColliderOnly: true };
+  unnamedArm.add(unnamedHull);
+
+  const unnamedTrigMesh = new THREE.Mesh(new THREE.BoxGeometry(0.5, 0.5, 0.5));
+  unnamedTrigMesh.name = "";
+  unnamedTrigMesh.position.set(0, 0.7, 0);
+  unnamedArm.add(unnamedTrigMesh);
+
+  scene.add(dupA, dupB, unnamedArm);
+
+  const specs = [
+    {
+      node: dupA,
+      motion: { isKinematic: true },
+      collider: { shape: { type: "box", size: [1, 0.4, 1] }, friction: 0.7 },
+    },
+    {
+      node: dupB,
+      nodeName: "DupPart",
+      motion: { mass: 4 },
+      collider: { meshNode: dupB, convexHull: true },
+    },
+    {
+      node: unnamedArm,
+      motion: { mass: 2.5 },
+      collider: { meshNode: unnamedHull, convexHull: true, restitution: 0.2 },
+      trigger: { meshNode: unnamedTrigMesh, convexHull: true, collisionSystems: ["sensor"] },
+      joint: {
+        connectedNode: dupA,
+        kind: "revolute",
+        axis: [0, 0, 1],
+        limits: [-Math.PI / 3, Math.PI / 3],
+      },
+    },
+  ];
+
+  const glb = await exportKhrGlb(scene, specs);
+
+  // 1. Live userData references and keys are completely untouched / restored
+  assert.equal(dupA.userData, frozenUserData);
+  assert.deepEqual(dupB.userData, {});
+  assert.equal("__khrNodeId" in dupB.userData, false);
+  assert.equal("__khrNodeId" in unnamedArm.userData, false);
+  assert.equal("__khrNodeId" in unnamedHull.userData, false);
+  assert.equal("__khrNodeId" in unnamedTrigMesh.userData, false);
+
+  // 2. Raw GLB JSON validates and contains zero __khrNodeId anywhere (and empty extras are deleted)
+  assert.equal(validateKhrGlb(glb).valid, true);
+  const rawJson = parseGlbJson(glb);
+  assert.equal(JSON.stringify(rawJson).includes("__khrNodeId"), false, "no __khrNodeId leaked into GLB JSON");
+  const rawDupNodes = (rawJson.nodes ?? []).filter((n) => n.name === "DupPart");
+  assert.equal(rawDupNodes.length, 2);
+  assert.deepEqual(rawDupNodes[0].extras, { side: "left" });
+  assert.equal(rawDupNodes[1].extras, undefined, "empty node.extras deleted after stripping __khrNodeId");
+
+  // 3. Both loadKhrGlb and compileKhrScene produce 3 dynamic/kinematic bodies, 1 joint, and matching colliders/triggers
+  const loaded = await loadKhrGlb(glb);
+  const compiled = compileKhrScene(scene, specs);
+  for (const asset of [loaded, compiled]) {
+    assert.equal(asset.bodies.length, 3);
+    assert.equal(asset.joints.length, 1);
+    const armBody = asset.bodies.find((b) => b.motion?.mass === 2.5);
+    assert.ok(armBody);
+    assert.equal(armBody.colliders.length, 2);
+    const solidCol = armBody.colliders.find((c) => !c.sensor);
+    const sensorCol = armBody.colliders.find((c) => c.sensor);
+    assert.ok(solidCol && sensorCol);
+    const solidBuf = extractColliderBuffers(solidCol, asset);
+    const sensorBuf = extractColliderBuffers(sensorCol, asset);
+    assert.ok(solidBuf && typeof solidBuf !== "string" && solidBuf.points.length === 72);
+    assert.ok(sensorBuf && typeof sensorBuf !== "string" && sensorBuf.points.length === 72);
+  }
+
+  // 4. Error invariants hold identically across exportKhrGlb and compileKhrScene
+  await assert.rejects(
+    () => exportKhrGlb(scene, [{ nodeName: "DupPart", motion: { mass: 1 } }]),
+    /ambiguous duplicate scene node "DupPart"/,
+  );
+  assert.throws(
+    () => compileKhrScene(scene, [{ nodeName: "DupPart", motion: { mass: 1 } }]),
+    /ambiguous duplicate scene node "DupPart"/,
+  );
+
+  const detached = new THREE.Object3D();
+  detached.name = "Detached";
+  await assert.rejects(() => exportKhrGlb(scene, [{ node: detached, motion: { mass: 1 } }]), /missing scene node/);
+  assert.throws(() => compileKhrScene(scene, [{ node: detached, motion: { mass: 1 } }]), /missing scene node/);
+
+  await assert.rejects(
+    () => exportKhrGlb(scene, [{ node: dupA, joint: { connectedNode: dupA, kind: "fixed" } }]),
+    /cannot connect to itself/,
+  );
+  assert.throws(
+    () => compileKhrScene(scene, [{ node: dupA, joint: { connectedNode: dupA, kind: "fixed" } }]),
+    /cannot connect to itself/,
+  );
+
+  await assert.rejects(
+    () => exportKhrGlb(scene, [{ node: dupA, motion: { mass: 1 } }, { node: dupA, motion: { mass: 2 } }]),
+    /duplicate spec/,
+  );
+  assert.throws(
+    () => compileKhrScene(scene, [{ node: dupA, motion: { mass: 1 } }, { node: dupA, motion: { mass: 2 } }]),
+    /duplicate spec/,
+  );
+});
+
+test("core 14: compileKhrScene matches loadKhrGlb(await exportKhrGlb(root, specs, sceneExtras)) 1:1 across bodies, colliders, triggers, joints, animations, and extractColliderBuffers", async () => {
+  const scene = new THREE.Scene();
+  scene.name = "CanonicalParityScene";
+  scene.userData = { world: "archipelago", version: 3 };
+
+  const base = new THREE.Group();
+  base.name = "Base";
+  base.position.set(0, 0.5, 0);
+  const basePad = new THREE.Object3D();
+  basePad.name = "FinitePad";
+  basePad.position.set(0, -0.5, 0);
+  base.add(basePad);
+  scene.add(base);
+
+  const chassis = new THREE.Group();
+  chassis.name = "Chassis";
+  chassis.position.set(0, 1.2, 0.4);
+  chassis.quaternion.setFromAxisAngle(new THREE.Vector3(0, 1, 0), Math.PI / 6);
+  chassis.userData = { role: "chassis" };
+
+  const capsuleCol = new THREE.Object3D();
+  capsuleCol.name = "ChassisCapsule";
+  capsuleCol.position.set(0.2, 0.1, -0.15);
+  capsuleCol.quaternion.setFromAxisAngle(new THREE.Vector3(1, 0, 0), 0.3);
+  chassis.add(capsuleCol);
+
+  const hullProxy = new THREE.Mesh(new THREE.BoxGeometry(0.8, 0.3, 1.4));
+  hullProxy.name = "ChassisHull";
+  hullProxy.position.set(0, -0.1, 0);
+  hullProxy.userData = { khrColliderOnly: true };
+  chassis.add(hullProxy);
+  scene.add(chassis);
+
+  const mirroredTrim = new THREE.Mesh(new THREE.BoxGeometry(0.5, 0.4, 0.6));
+  mirroredTrim.name = "MirroredTrim";
+  mirroredTrim.scale.set(-1.5, 1.0, 1.2);
+  scene.add(mirroredTrim);
+
+  const arm = new THREE.Mesh(new THREE.BoxGeometry(0.9, 0.15, 0.15));
+  arm.name = "HingedArm";
+  arm.position.set(0.45, 1.5, 0.4);
+  scene.add(arm);
+
+  const slider = new THREE.Mesh(new THREE.BoxGeometry(0.2, 0.2, 0.2));
+  slider.name = "Slider";
+  slider.position.set(0, 0.8, 0);
+  scene.add(slider);
+
+  const zone = new THREE.Object3D();
+  zone.name = "TriggerZone";
+  zone.position.set(0, 2.0, 0);
+  scene.add(zone);
+
+  scene.animations = [
+    new THREE.AnimationClip("Pulse", 0.8, [
+      new THREE.VectorKeyframeTrack("Base.position", [0, 0.8], [0, 0.5, 0, 0, 0.6, 0]),
+    ]),
+  ];
+
+  const specs = [
+    {
+      node: base,
+      nodeName: "Base",
+      collider: {
+        shape: { type: "box", size: [2, 1, 2] },
+        staticFriction: 0.9,
+        dynamicFriction: 0.7,
+        restitution: 0.1,
+        frictionCombine: "maximum",
+        restitutionCombine: "minimum",
+        collisionSystems: ["static"],
+        collideWithSystems: ["dynamic", "sensor"],
+      },
+    },
+    {
+      node: basePad,
+      collider: { shape: { type: "plane", sizeX: 8, sizeZ: 6, doubleSided: true } },
+    },
+    {
+      node: chassis,
+      motion: {
+        mass: 18,
+        centerOfMass: [0, -0.05, 0.1],
+        inertiaDiagonal: [2.4, 3.8, 1.9],
+        inertiaOrientation: [0, 0, 0, 1],
+        linearVelocity: [0.5, 0, -0.25],
+        angularVelocity: [0, 0.2, 0],
+        gravityFactor: 0.95,
+      },
+      extras: { specTag: "primary" },
+    },
+    {
+      node: capsuleCol,
+      collider: {
+        shape: { type: "capsule", height: 0.6, radiusBottom: 0.25, radiusTop: 0.15 },
+        friction: 0.5,
+        collisionSystems: ["dynamic"],
+      },
+    },
+    {
+      node: hullProxy,
+      collider: { meshNode: hullProxy, convexHull: true, friction: 0.6 },
+    },
+    {
+      node: mirroredTrim,
+      motion: { mass: 4 },
+      collider: { meshNode: mirroredTrim, convexHull: false },
+    },
+    {
+      node: arm,
+      motion: { mass: 3 },
+      collider: { shape: { type: "box", size: [0.9, 0.15, 0.15] } },
+      joint: {
+        connectedNode: chassis,
+        kind: "revolute",
+        axis: [0, 1, 0],
+        frame: { translation: [-0.45, 0, 0] },
+        limits: [-Math.PI / 4, Math.PI / 2],
+        enableCollision: true,
+        drive: { mode: "acceleration", positionTarget: 0.25, stiffness: 60, damping: 8 },
+      },
+    },
+    {
+      node: slider,
+      motion: { mass: 1.5 },
+      collider: { shape: { type: "box", size: [0.2, 0.2, 0.2] } },
+      joint: {
+        connectedNode: base,
+        kind: "prismatic",
+        axis: [0, -1, 0],
+        limits: [0, 0.4],
+        drive: { mode: "force", velocityTarget: 0.5, damping: 4 },
+      },
+    },
+    {
+      node: zone,
+      trigger: {
+        shape: { type: "sphere", radius: 0.75 },
+        collisionSystems: ["sensor"],
+        notCollideWithSystems: ["static"],
+      },
+    },
+  ];
+  const sceneExtras = { buildStamp: "in-memory-parity" };
+
+  const baseChildCountBefore = base.children.length;
+  const chassisChildCountBefore = chassis.children.length;
+
+  const compiled = compileKhrScene(scene, specs, sceneExtras);
+  assert.equal(base.children.length, baseChildCountBefore, "compileKhrScene must not mutate root children");
+  assert.equal(chassis.children.length, chassisChildCountBefore, "compileKhrScene must not attach joint nodes to live root");
+  assert.equal(chassis.userData.specTag, undefined, "compileKhrScene must not mutate live node userData");
+  assert.equal(scene.userData.buildStamp, undefined, "compileKhrScene must not mutate live scene userData");
+
+  const reloaded = await loadKhrGlb(await exportKhrGlb(scene, specs, sceneExtras));
+
+  const assertNearArr = (a, b, tol = 1e-5) => {
+    assert.equal(a.length, b.length);
+    for (let i = 0; i < a.length; i++) {
+      assert.ok(Math.abs(a[i] - b[i]) <= tol, `index ${i}: ${a[i]} vs ${b[i]}`);
+    }
+  };
+  const assertQuatEquiv = (q1, q2, tol = 1e-5) => {
+    const dot = Math.abs(q1.x * q2.x + q1.y * q2.y + q1.z * q2.z + q1.w * q2.w);
+    assert.ok(Math.abs(1 - dot) <= tol, `quaternion mismatch: ${q1.toArray()} vs ${q2.toArray()}`);
+  };
+
+  assert.deepEqual(compiled.scene.userData, reloaded.scene.userData);
+  assert.deepEqual(compiled.physics, reloaded.physics);
+  assert.deepEqual(compiled.shapes, reloaded.shapes);
+  assert.equal(compiled.animations.length, reloaded.animations.length);
+  assert.equal(compiled.bodies.length, reloaded.bodies.length);
+  assert.equal(compiled.joints.length, reloaded.joints.length);
+
+  for (let i = 0; i < compiled.bodies.length; i++) {
+    const cb = compiled.bodies[i];
+    const rb = reloaded.bodies[i];
+    assert.equal(cb.object.name, rb.object.name);
+    assert.deepEqual(cb.motion, rb.motion);
+    assertNearArr(cb.position.toArray(), rb.position.toArray());
+    assertQuatEquiv(cb.rotation, rb.rotation);
+    assertNearArr(cb.scale.toArray(), rb.scale.toArray());
+    assert.equal(cb.colliders.length, rb.colliders.length);
+
+    if (cb.object.name === "Chassis") {
+      assert.equal(cb.object.userData.role, "chassis");
+      assert.equal(cb.object.userData.specTag, "primary");
+      const proxy = cb.object.getObjectByName("ChassisHull");
+      assert.ok(proxy);
+      assert.equal(proxy.material.visible, false, "compileKhrScene hides khrColliderOnly mesh material");
+      assert.equal(proxy.visible, true);
+    }
+
+    for (let k = 0; k < cb.colliders.length; k++) {
+      const cc = cb.colliders[k];
+      const rc = rb.colliders[k];
+      assert.equal(cc.name, rc.name);
+      assert.equal(cc.sensor, rc.sensor);
+      assert.deepEqual(cc.data, rc.data);
+      assertNearArr(cc.position.toArray(), rc.position.toArray());
+      assertQuatEquiv(cc.quaternion, rc.quaternion);
+      assertNearArr(cc.scale.toArray(), rc.scale.toArray());
+
+      const cBuf = extractColliderBuffers(cc, compiled);
+      const rBuf = extractColliderBuffers(rc, reloaded);
+      if (rBuf === undefined || typeof rBuf === "string") {
+        assert.equal(cBuf, rBuf);
+      } else {
+        assert.ok(cBuf && typeof cBuf !== "string");
+        assertNearArr(cBuf.points, rBuf.points, 1e-5);
+        assert.deepEqual([...cBuf.indices], [...rBuf.indices]);
+      }
+    }
+  }
+
+  for (let i = 0; i < compiled.joints.length; i++) {
+    const cj = compiled.joints[i];
+    const rj = reloaded.joints[i];
+    assert.equal(cj.first.object.name, rj.first.object.name);
+    assert.equal(cj.second.object.name, rj.second.object.name);
+    assert.equal(cj.contacts, rj.contacts);
+    assert.equal(cj.spherical, rj.spherical);
+    assert.equal(cj.axis, rj.axis);
+    assert.deepEqual(cj.bounds, rj.bounds);
+    assert.deepEqual(cj.drives, rj.drives);
+    assertNearArr(cj.a.position.toArray(), rj.a.position.toArray());
+    assertQuatEquiv(cj.a.quaternion, rj.a.quaternion);
+    assertNearArr(cj.b.position.toArray(), rj.b.position.toArray());
+    assertQuatEquiv(cj.b.quaternion, rj.b.quaternion);
+  }
+
+  const bakedCompiled = bakeKhrClearance(compiled);
+  const bakedReloaded = bakeKhrClearance(reloaded);
+  assert.equal(bakedCompiled.solid.length, bakedReloaded.solid.length);
+  assert.equal(bakedCompiled.clearance.length, bakedReloaded.clearance.length);
 });

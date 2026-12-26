@@ -316,6 +316,14 @@ test("r3f 7: 1-ULP TRS uniform scale stays analytical, hull fallbacks carry exac
   pin.position.set(12, 4, -2);
   root.add(pin);
 
+  // Non-uniformly scaled body with rotated inertiaOrientation and explicit inertiaDiagonal
+  const scaledRotInertiaQuat = new THREE.Quaternion().setFromEuler(new THREE.Euler(0.55, -0.85, 0.4)).normalize();
+  const scaledRotBody = new THREE.Object3D();
+  scaledRotBody.name = "ScaledRotatedInertia";
+  scaledRotBody.position.set(15, 0, 0);
+  scaledRotBody.scale.set(1.5, 2.5, 0.75);
+  root.add(scaledRotBody);
+
   const glb = await exportKhrGlb(root, [
     {
       nodeName: "JitterTapered",
@@ -349,6 +357,15 @@ test("r3f 7: 1-ULP TRS uniform scale stays analytical, hull fallbacks carry exac
       nodeName: "PinnedPendulum",
       motion: { mass: 0, centerOfMass: [0, -0.5, 0], gravityFactor: 0 },
       collider: { shape: { type: "box", size: [1, 2, 3] } },
+    },
+    {
+      nodeName: "ScaledRotatedInertia",
+      motion: {
+        mass: 10,
+        inertiaDiagonal: [3, 5, 7],
+        inertiaOrientation: scaledRotInertiaQuat.toArray(),
+      },
+      collider: { shape: { type: "box", size: [1, 1, 1] } },
     },
   ]);
 
@@ -423,6 +440,40 @@ test("r3f 7: 1-ULP TRS uniform scale stays analytical, hull fallbacks carry exac
   const offAxisBody = byName("OffAxisComBox");
   const boxI = [offAxisBody.principalInertia().x, offAxisBody.principalInertia().y, offAxisBody.principalInertia().z].sort((a, b) => a - b);
   assert.ok(Math.abs(boxI[0] - 5) < 1e-4 && Math.abs(boxI[1] - 10) < 1e-4 && Math.abs(boxI[2] - 13) < 1e-4);
+
+  // Verify exact 3x3 inertia tensor I' = tr(Sigma') I - Sigma' where Sigma' = S * R * diag(Mx, My, Mz) * R^T * S^T
+  const srBody = byName("ScaledRotatedInertia");
+  const srFrame = srBody.principalInertiaLocalFrame();
+  const srDiag = srBody.principalInertia();
+  const mRotSr = new THREE.Matrix3().setFromMatrix4(
+    new THREE.Matrix4().makeRotationFromQuaternion(new THREE.Quaternion(srFrame.x, srFrame.y, srFrame.z, srFrame.w)),
+  );
+  const actualSrTensor = mRotSr
+    .clone()
+    .multiply(new THREE.Matrix3().set(srDiag.x, 0, 0, 0, srDiag.y, 0, 0, 0, srDiag.z))
+    .multiply(mRotSr.clone().transpose());
+  const r0 = new THREE.Matrix3().setFromMatrix4(new THREE.Matrix4().makeRotationFromQuaternion(scaledRotInertiaQuat));
+  // For [Ix, Iy, Iz] = [3, 5, 7]: [Mx, My, Mz] = [0.5*(5+7-3), 0.5*(7+3-5), 0.5*(3+5-7)] = [4.5, 2.5, 0.5]
+  const sMat = new THREE.Matrix3().set(1.5, 0, 0, 0, 2.5, 0, 0, 0, 0.75);
+  const sigmaPrime = sMat
+    .clone()
+    .multiply(r0)
+    .multiply(new THREE.Matrix3().set(4.5, 0, 0, 0, 2.5, 0, 0, 0, 0.5))
+    .multiply(r0.clone().transpose())
+    .multiply(sMat);
+  const se = sigmaPrime.elements;
+  const trSigma = se[0] + se[4] + se[8];
+  const expectedSrTensor = new THREE.Matrix3().set(
+    trSigma - se[0], -se[3], -se[6],
+    -se[1], trSigma - se[4], -se[7],
+    -se[2], -se[5], trSigma - se[8],
+  );
+  for (let i = 0; i < 9; i++) {
+    assert.ok(
+      Math.abs(actualSrTensor.elements[i] - expectedSrTensor.elements[i]) < 1e-5,
+      `non-uniform scaled rotated 3x3 inertia tensor[${i}]: got ${actualSrTensor.elements[i]}, expected ${expectedSrTensor.elements[i]}`,
+    );
+  }
 
   // Live Rapier WASM rotational & impulsive dynamics on mass: 0 + custom centerOfMass = (0, -0.5, 0) + box [1, 2, 3] (V=6, I=[6.5, 5.0, 2.5]):
   const pinBody = byName("PinnedPendulum");
@@ -784,4 +835,97 @@ test("r3f 10: <KhrScene /> mounts pre-parsed KhrParsedAsset directly, binds grou
   await rigScene.unmount();
   assert.equal(liveColliders.size, 0);
   assert.equal(jointParsed.ref.current, null);
+});
+
+test("r3f 11: static KHR trigger sensors detect kinematic bodies without fixed-fixed false positives, and <KhrScene /> supports fixed & density overrides", async () => {
+  const root = new THREE.Scene();
+
+  const staticFloor = new THREE.Mesh(new THREE.BoxGeometry(4, 0.2, 4));
+  staticFloor.name = "StaticFloor";
+  root.add(staticFloor);
+
+  const staticZone = new THREE.Object3D();
+  staticZone.name = "StaticGoalTrigger";
+  root.add(staticZone);
+
+  const crate = new THREE.Mesh(new THREE.BoxGeometry(1, 2, 1)); // volume = 2
+  crate.name = "Crate";
+  crate.position.set(0, 6, 0);
+  root.add(crate);
+
+  const glb = await exportKhrGlb(root, [
+    {
+      node: staticFloor,
+      collider: { shape: { type: "box", size: [4, 0.2, 4] } },
+    },
+    {
+      node: staticZone,
+      trigger: { shape: { type: "box", size: [1, 1, 1] } },
+    },
+    {
+      node: crate,
+      motion: { mass: 50 },
+      collider: { shape: { type: "box", size: [1, 2, 1] } },
+    },
+  ]);
+
+  const asset = await loadKhrGlb(glb);
+  const kinRef = createRef();
+  const entered = [];
+  const exited = [];
+
+  const renderTree = (opts = {}) =>
+    physics([
+      createElement(Stepper),
+      createElement(
+        RigidBody,
+        { ref: kinRef, type: "kinematicPosition", colliders: false, position: [-3, 0, 0] },
+        createElement(CuboidCollider, { args: [0.25, 0.25, 0.25] }),
+      ),
+      createElement(r3fPkg.KhrScene, {
+        asset,
+        ...opts,
+        onIntersectionEnter: (payload) => entered.push(payload.other.rigidBodyObject?.name ?? "kin"),
+        onIntersectionExit: (payload) => exited.push(payload.other.rigidBodyObject?.name ?? "kin"),
+      }),
+    ]);
+
+  const scene = await mount(renderTree());
+  await scene.advance(3);
+  assert.equal(entered.length, 0, "co-located static floor must not trigger fixed-vs-fixed sensor overlap");
+
+  const crateBody = asset.bodies.find((b) => b.object.name === "Crate")?.ref.current;
+  assert.ok(crateBody);
+  assert.equal(crateBody.isDynamic(), true);
+  assert.ok(Math.abs(crateBody.mass() - 50) < 1e-4, `authored mass=${crateBody.mass()}`);
+
+  // Sweep kinematic mover into static trigger sensor and back out
+  kinRef.current.setNextKinematicTranslation({ x: 0, y: 0, z: 0 });
+  await scene.advance(2);
+  assert.equal(entered.length, 1, "kinematic mover entering static KHR trigger fires onIntersectionEnter");
+
+  kinRef.current.setNextKinematicTranslation({ x: 3, y: 0, z: 0 });
+  await scene.advance(2);
+  assert.equal(exited.length, 1, "kinematic mover leaving static KHR trigger fires onIntersectionExit");
+
+  // Density override replaces authored mass (volume 2 * density 7 = 14) without stacking +50 kg
+  await scene.update(renderTree({ density: 7 }));
+  await scene.advance(1);
+  const crateDensityBody = asset.bodies.find((b) => b.object.name === "Crate")?.ref.current;
+  assert.ok(Math.abs(crateDensityBody.mass() - 14) < 1e-4, `density override mass=${crateDensityBody.mass()}`);
+
+  // Clearing density override restores authored 50 kg mass
+  await scene.update(renderTree({ density: undefined }));
+  await scene.advance(1);
+  const crateRestoredBody = asset.bodies.find((b) => b.object.name === "Crate")?.ref.current;
+  assert.ok(Math.abs(crateRestoredBody.mass() - 50) < 1e-4, `restored authored mass=${crateRestoredBody.mass()}`);
+
+  // fixed={true} pins dynamic KHR body as fixed static body while keeping visual object intact
+  await scene.update(renderTree({ fixed: true }));
+  await scene.advance(5);
+  const crateFixedBody = asset.bodies.find((b) => b.object.name === "Crate")?.ref.current;
+  assert.equal(crateFixedBody.isFixed(), true);
+  assert.equal(asset.bodies.find((b) => b.object.name === "Crate")?.object.visible, true);
+
+  await scene.unmount();
 });

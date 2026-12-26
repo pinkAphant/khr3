@@ -69,8 +69,15 @@ export interface KhrAttachmentFrame {
     rotation?: [number, number, number, number];
 }
 
-export interface KhrExportNodeSpec {
-    nodeName: string;
+export type KhrExportNodeTarget =
+    | { node: import("three").Object3D; nodeName?: string }
+    | { node?: import("three").Object3D; nodeName: string };
+
+export type KhrExportJointTarget =
+    | { connectedNode: import("three").Object3D; connectedNodeName?: string }
+    | { connectedNode?: import("three").Object3D; connectedNodeName: string };
+
+export interface KhrExportNodeFields {
     motion?: {
         isKinematic?: boolean;
         mass?: number;
@@ -83,6 +90,7 @@ export interface KhrExportNodeSpec {
     };
     collider?: {
         shape?: KhrImplicitShape;
+        meshNode?: import("three").Object3D;
         meshNodeName?: string;
         convexHull?: boolean;
         friction?: number;
@@ -95,17 +103,17 @@ export interface KhrExportNodeSpec {
         collideWithSystems?: string[];
         notCollideWithSystems?: string[];
     };
-    /** Exactly one of `shape` or `meshNodeName` (with `convexHull`). */
+    /** Exactly one of `shape` or `meshNode`/`meshNodeName` (with `convexHull`). */
     trigger?: {
         collisionSystems?: string[];
         collideWithSystems?: string[];
         notCollideWithSystems?: string[];
         shape?: KhrImplicitShape;
+        meshNode?: import("three").Object3D;
         meshNodeName?: string;
         convexHull?: boolean;
     };
-    joint?: {
-        connectedNodeName: string;
+    joint?: KhrExportJointTarget & {
         kind: "revolute" | "prismatic" | "fixed" | "spherical";
         /** Direction in the child attachment frame. */
         axis?: [number, number, number];
@@ -123,6 +131,8 @@ export interface KhrExportNodeSpec {
     extras?: Record<string, unknown>;
     extensions?: Record<string, unknown>;
 }
+
+export type KhrExportNodeSpec = KhrExportNodeTarget & KhrExportNodeFields;
 
 export const COMBINE_MODES = new Set<KhrCombineMode>(["average", "minimum", "maximum", "multiply"]);
 export const isObj = (v: unknown): v is Record<string, unknown> => typeof v === "object" && v !== null && !Array.isArray(v);

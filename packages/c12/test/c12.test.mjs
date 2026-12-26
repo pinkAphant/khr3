@@ -837,3 +837,19 @@ test("15. End-to-end @khr3/core bakeKhrClearance -> @khr3/c12 furnishBuilding pi
   assert.equal(result.placed.length, 1);
   assert.ok(result.placed[0].pose.position[0] > 1.5);
 });
+
+test("subpath exports resolve scalar, rotation, transform, and furnish cleanly", async () => {
+  const scalarMod = await import("@khr3/c12/scalar");
+  const rotationMod = await import("@khr3/c12/rotation");
+  const transformMod = await import("@khr3/c12/transform");
+  const furnishMod = await import("@khr3/c12/furnish");
+  const rootMod = await import("@khr3/c12");
+
+  assert.equal(scalarMod.toFloat(rotationMod.COS12[2]), 0.5);
+  assert.equal(scalarMod.toFloat(rotationMod.SIN12[1]), 0.5);
+  assert.equal(scalarMod.toFloat(rotationMod.COS12[3]), 0);
+  assert.equal(transformMod.stepsToFloat(4), 1);
+  assert.equal(typeof furnishMod.furnishBuilding, "function");
+  assert.equal(rootMod.COS12, rotationMod.COS12);
+  assert.equal(rootMod.toFloat, scalarMod.toFloat);
+});
