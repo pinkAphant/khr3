@@ -101,8 +101,9 @@ function applyBodyMotion(
   hasDensityOverride: boolean,
   declarativeZeroDensity: boolean,
   baselines: WeakMap<RapierRigidBody, ColliderBaseline>,
+  applyInitialVelocity: boolean,
 ): void {
-  const wakeUp = Boolean(motion.linearVelocity || motion.angularVelocity);
+  const wakeUp = applyInitialVelocity && Boolean(motion.linearVelocity || motion.angularVelocity);
   if (wakeUp) {
     const rot = body.rotation();
     _quat.set(rot.x, rot.y, rot.z, rot.w);
@@ -326,7 +327,7 @@ export function KhrCollider({
       const tapered = radiusTop !== radiusBottom && !(shape.type === "cylinder" && (radiusTop === 0 || radiusBottom === 0));
       if (distorted || tapered) {
         const spec = { type: shape.type, height, radiusTop, radiusBottom };
-        return { points: roundHull(spec, scale), mp: roundHullMassProperties(spec, x, y, z) };
+        return { points: roundHull(spec, scale), mp: roundHullMassProperties(spec, scale.x, scale.y, scale.z) };
       }
     }
     return undefined;
@@ -503,6 +504,7 @@ export function KhrScene({
   ...props
 }: KhrSceneProps) {
   const baselinesRef = useRef<WeakMap<RapierRigidBody, ColliderBaseline>>(new WeakMap());
+  const initializedVelocitiesRef = useRef<WeakSet<RapierRigidBody>>(new WeakSet());
   const prevDensityRef = useRef<number | undefined>(density);
   if (prevDensityRef.current !== density) {
     prevDensityRef.current = density;
@@ -512,10 +514,13 @@ export function KhrScene({
     if (fixed) return;
     const hasDensityOverride = density !== undefined;
     const baselines = baselinesRef.current;
+    const initialized = initializedVelocitiesRef.current;
     for (const { ref: bodyRef, motion, scale } of asset.bodies) {
       if (!motion || !bodyRef.current) continue;
       const fullOverride = hasFullMotionOverride(motion, fixed, density);
-      applyBodyMotion(bodyRef.current, motion, scale, hasDensityOverride, fullOverride, baselines);
+      const applyInitialVelocity = !initialized.has(bodyRef.current);
+      if (applyInitialVelocity) initialized.add(bodyRef.current);
+      applyBodyMotion(bodyRef.current, motion, scale, hasDensityOverride, fullOverride, baselines, applyInitialVelocity);
     }
   }, [asset, fixed, density]);
   useEffect(() => {

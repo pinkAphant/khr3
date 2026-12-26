@@ -144,6 +144,87 @@ function junction(link: Intersection, radius: number) {
     return {arms,boundary,center};
 }
 
+function pointInTriXZ(p: Vec2, a: Vec2, b: Vec2, c: Vec2): boolean {
+    const c1 = cross(sub(b, a), sub(p, a));
+    const c2 = cross(sub(c, b), sub(p, b));
+    const c3 = cross(sub(a, c), sub(p, c));
+    const neg = c1 < -1e-12 || c2 < -1e-12 || c3 < -1e-12;
+    const pos = c1 > 1e-12 || c2 > 1e-12 || c3 > 1e-12;
+    return !(neg && pos);
+}
+
+/** Ear-clipping triangulation for a simple CCW XZ polygon (supports concave curved-host T-junctions). */
+function triangulateBoundary(points: readonly Point[]): Array<[Point, Point, Point]> {
+    const ring: Point[] = [];
+    for (const p of points) {
+        const prev = ring[ring.length - 1];
+        if (!prev || dist2(xz(prev), xz(p)) > eps) ring.push(p);
+    }
+    while (ring.length > 2 && dist2(xz(ring[0]!), xz(ring[ring.length - 1]!)) <= eps) {
+        ring.pop();
+    }
+    const n = ring.length;
+    if (n < 3) throw new ConstraintError("Folded or degenerate junction");
+
+    const pts2 = ring.map(xz);
+    let area2 = 0;
+    for (let i = 0; i < n; i++) area2 += cross(pts2[i]!, pts2[(i + 1) % n]!);
+    if (!(area2 > 0)) throw new ConstraintError("Folded or degenerate junction");
+
+    const indices = Array.from({ length: n }, (_, i) => i);
+    const tris: Array<[Point, Point, Point]> = [];
+    let guard = 0;
+    while (indices.length > 3 && guard++ < n * n) {
+        let clipped = false;
+        const m = indices.length;
+        for (let i = 0; i < m; i++) {
+            const a = indices[(i + m - 1) % m]!;
+            const b = indices[i]!;
+            const c = indices[(i + 1) % m]!;
+            const pa = pts2[a]!, pb = pts2[b]!, pc = pts2[c]!;
+            if (cross(sub(pb, pa), sub(pc, pa)) <= 1e-12) continue;
+            let inside = false;
+            for (let j = 0; j < m; j++) {
+                const u = indices[j]!;
+                if (u === a || u === b || u === c) continue;
+                if (pointInTriXZ(pts2[u]!, pa, pb, pc)) {
+                    inside = true;
+                    break;
+                }
+            }
+            if (!inside) {
+                tris.push([ring[a]!, ring[b]!, ring[c]!]);
+                indices.splice(i, 1);
+                clipped = true;
+                break;
+            }
+        }
+        if (!clipped) {
+            // Remove collinear vertex if present
+            let dropped = false;
+            for (let i = 0; i < indices.length; i++) {
+                const a = indices[(i + indices.length - 1) % indices.length]!;
+                const b = indices[i]!;
+                const c = indices[(i + 1) % indices.length]!;
+                if (Math.abs(cross(sub(pts2[b]!, pts2[a]!), sub(pts2[c]!, pts2[a]!))) <= 1e-12) {
+                    indices.splice(i, 1);
+                    dropped = true;
+                    break;
+                }
+            }
+            if (!dropped) throw new ConstraintError("Folded or degenerate junction");
+        }
+    }
+    if (indices.length === 3) {
+        const [a, b, c] = indices as [number, number, number];
+        if (cross(sub(pts2[b]!, pts2[a]!), sub(pts2[c]!, pts2[a]!)) > 0) {
+            tris.push([ring[a]!, ring[b]!, ring[c]!]);
+        }
+    }
+    if (!tris.length) throw new ConstraintError("Folded or degenerate junction");
+    return tris;
+}
+
 export function buildRoadNetwork(roads: readonly Road[], connections: readonly Intersection[] = [],
     options: {cornerRadius?:number} = {}) {
     const neighbors=new Map(roads.map(r=>[r,new Set<Road>()]));
@@ -181,7 +262,7 @@ export function buildRoadNetwork(roads: readonly Road[], connections: readonly I
             const to=arms.find(a=>a.road===road && a.sign>0)!.seam;
             cuts.get(road)!.push({from,to});
         }
-        for (let i=0; i<boundary.length; i++) face(center,boundary[i],boundary[(i+1)%boundary.length]);
+        for (const [a, b, c] of triangulateBoundary(boundary)) face(a, b, c);
         return {center,link,seams:arms.map(a=>a.seam)};
     });
     for (const [road,intervals] of cuts) {

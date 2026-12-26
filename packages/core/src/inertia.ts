@@ -244,7 +244,7 @@ export function roundHullMassProperties(
         const jz = det * az * az * base.jx;
         return {
             volume: det * base.volume,
-            centerY: ay * base.centerY,
+            centerY: sy * base.centerY,
             ixx: jy + jz,
             iyy: jx + jz,
             izz: jy + jx,
@@ -257,7 +257,7 @@ export function roundHullMassProperties(
     const jz = det * az * az * base.jx;
     return {
         volume: det * base.volume,
-        centerY: ay * base.centerY,
+        centerY: sy * base.centerY,
         ixx: jy + jz,
         iyy: jx + jz,
         izz: jy + jx,

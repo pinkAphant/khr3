@@ -847,6 +847,7 @@ export function placeRoadBarriers(road: BarrierRoadLike, options: PlaceRoadBarri
         let start = 0;
         let guard = 0;
         const limit = Math.ceil(road.length / hop) + 16;
+        let firstOnSide: Pose | undefined;
         while (start < road.length - 1e-6 && guard++ < limit) {
             const blocked = gaps.find(([from, to]) => start >= from - 1e-6 && start < to - 1e-6);
             if (blocked) {
@@ -890,6 +891,9 @@ export function placeRoadBarriers(road: BarrierRoadLike, options: PlaceRoadBarri
                     extra += moduleLength * 0.05;
                     continue;
                 }
+                if (closed && firstOnSide && posesOverlap(firstOnSide, pose, halfLen, halfLat)) {
+                    break;
+                }
                 accepted = pose;
                 pitch = used;
                 break;
@@ -899,6 +903,7 @@ export function placeRoadBarriers(road: BarrierRoadLike, options: PlaceRoadBarri
                 start = ahead ? ahead[0] : start + moduleLength;
                 continue;
             }
+            if (!firstOnSide) firstOnSide = accepted;
             poses.push(accepted);
             start += pitch;
         }

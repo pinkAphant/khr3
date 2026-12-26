@@ -481,12 +481,12 @@ export function validateColliderGeometryRef(
 
 export type KhrTriggerDefRef =
     | { kind: "geometry"; geometry: ReturnType<typeof validateColliderGeometryRef>; collisionFilter?: number }
-    | { kind: "compound"; nodes: number[] };
+    | { kind: "compound"; nodes: number[]; collisionFilter?: number };
 
 /**
  * Validates a node's `KHR_physics_rigid_bodies.trigger` against the spec schema: exactly one of `geometry`
  * or `nodes`; `nodes` is a non-empty set of descendant nodes that themselves carry a `trigger`;
- * a compound trigger may not carry `collisionFilter`.
+ * optional `collisionFilter` must reference a valid entry in `collisionFilters`.
  */
 export function validateTriggerDef(
     trig: unknown,
@@ -504,9 +504,14 @@ export function validateTriggerDef(
     const hasNodes = trig.nodes !== undefined;
     if (hasGeometry === hasNodes)
         throw new KhrValidationError(`Node "${ownerName}" trigger must specify exactly one of geometry or nodes`);
+    let collisionFilter: number | undefined;
+    if (trig.collisionFilter !== undefined) {
+        const f = trig.collisionFilter;
+        if (typeof f !== "number" || !Number.isInteger(f) || f < 0 || f >= filtersCount)
+            throw new KhrValidationError(`Node "${ownerName}" trigger references out-of-bounds collisionFilter ${String(f)}`);
+        collisionFilter = f;
+    }
     if (hasNodes) {
-        if (trig.collisionFilter !== undefined)
-            throw new KhrValidationError(`Node "${ownerName}" compound trigger cannot specify collisionFilter`);
         if (!Array.isArray(trig.nodes) || trig.nodes.length === 0)
             throw new KhrValidationError(`Node "${ownerName}" trigger.nodes must be a non-empty array`);
         const seen = new Set<number>();
@@ -526,7 +531,9 @@ export function validateTriggerDef(
             if (!isObj(memberPhys) || memberPhys.trigger === undefined)
                 throw new KhrValidationError(`Node "${ownerName}" trigger.nodes entry ${n} has no trigger property`);
         }
-        return { kind: "compound", nodes: [...seen] };
+        return collisionFilter !== undefined
+            ? { kind: "compound", nodes: [...seen], collisionFilter }
+            : { kind: "compound", nodes: [...seen] };
     }
     const geometry = validateColliderGeometryRef(trig.geometry, ownerName, shapesCount, rawNodes.length, meshesCount, "trigger");
     if (geometry.kind === "mesh" && geometry.node !== undefined && geometry.mesh !== undefined) {
@@ -538,13 +545,9 @@ export function validateTriggerDef(
             );
         }
     }
-    if (trig.collisionFilter !== undefined) {
-        const f = trig.collisionFilter;
-        if (typeof f !== "number" || !Number.isInteger(f) || f < 0 || f >= filtersCount)
-            throw new KhrValidationError(`Node "${ownerName}" trigger references out-of-bounds collisionFilter ${String(f)}`);
-        return { kind: "geometry", geometry, collisionFilter: f };
-    }
-    return { kind: "geometry", geometry };
+    return collisionFilter !== undefined
+        ? { kind: "geometry", geometry, collisionFilter }
+        : { kind: "geometry", geometry };
 }
 
 /** One motion decoder for validation and export. KHR encodes infinity as zero. */

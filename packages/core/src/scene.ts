@@ -2,7 +2,7 @@ import { type AnimationClip, Group, Line, Material, Matrix4, Mesh, Object3D, Poi
 import { GLTFLoader, type GLTF, type GLTFLoaderPlugin, type GLTFParser } from "three/examples/jsm/loaders/GLTFLoader.js";
 import { MeshoptDecoder } from "three/examples/jsm/libs/meshopt_decoder.module.js";
 import { clone } from "three/examples/jsm/utils/SkeletonUtils.js";
-import { hideColliderOnly } from "./colliderOnly.js";
+import { HIDDEN_COLLIDER_MATERIAL, hideColliderOnly } from "./colliderOnly.js";
 import { applyKhrSpecsToGltf, isObject3D } from "./exporter.js";
 import { ensureHeadlessFileReader, type MutableGltfJson, type RawGltfJson, scanGlbChunks, validateDocument, validateGlbHeader } from "./glb.js";
 import { isObj, type KhrExportNodeSpec, KhrValidationError } from "./types.js";
@@ -175,14 +175,14 @@ export function compileKhrScene<TBody = unknown, TJoint = unknown>(
 
     const nodeDef: NonNullable<MutableGltfJson["nodes"]>[number] = {};
     if (orig.name !== "") nodeDef.name = String(orig.name);
-    if (orig.position.x !== 0 || orig.position.y !== 0 || orig.position.z !== 0) {
-      nodeDef.translation = orig.position.toArray();
+    if (cloned.position.x !== 0 || cloned.position.y !== 0 || cloned.position.z !== 0) {
+      nodeDef.translation = cloned.position.toArray();
     }
-    if (orig.quaternion.x !== 0 || orig.quaternion.y !== 0 || orig.quaternion.z !== 0 || orig.quaternion.w !== 1) {
-      nodeDef.rotation = orig.quaternion.toArray();
+    if (cloned.quaternion.x !== 0 || cloned.quaternion.y !== 0 || cloned.quaternion.z !== 0 || cloned.quaternion.w !== 1) {
+      nodeDef.rotation = cloned.quaternion.toArray();
     }
-    if (orig.scale.x !== 1 || orig.scale.y !== 1 || orig.scale.z !== 1) {
-      (nodeDef as Record<string, unknown>).scale = orig.scale.toArray();
+    if (cloned.scale.x !== 1 || cloned.scale.y !== 1 || cloned.scale.z !== 1) {
+      (nodeDef as Record<string, unknown>).scale = cloned.scale.toArray();
     }
     const extras = cloneJsonExtras(orig.userData);
     cloned.userData = { ...extras };
@@ -602,12 +602,24 @@ export function extractColliderBuffers<TBody, TJoint>(
   const error = collect(target, new Matrix4().makeScale(scale.x, scale.y, scale.z));
   if (error) return error;
   if (!vertices.length) return "empty collider mesh";
+  if (!geo.convexHull && indices.length < 3) return "empty collider trimesh";
   return { points: new Float32Array(vertices), indices: new Uint32Array(indices) };
 }
 
-/** Disposes geometries, materials, textures, and skeletons across one or more Three.js roots. */
-export function disposeSceneResources(roots: Object3D | readonly Object3D[]): void {
-  const list: readonly Object3D[] = Array.isArray(roots) ? roots : [roots as Object3D];
+type DisposableSceneInput = Object3D | Pick<KhrParsedAsset, "scene" | "bodies">;
+
+/** Disposes geometries, materials, textures, and skeletons across one or more Three.js roots or parsed assets. */
+export function disposeSceneResources(roots: DisposableSceneInput | readonly DisposableSceneInput[]): void {
+  const inputs: readonly DisposableSceneInput[] = Array.isArray(roots) ? roots : [roots as DisposableSceneInput];
+  const list = new Set<Object3D>();
+  for (const entry of inputs) {
+    if (isObject3D(entry)) {
+      list.add(entry);
+    } else if (entry) {
+      list.add(entry.scene);
+      for (const body of entry.bodies) list.add(body.object);
+    }
+  }
   const materials = new Set<Material>();
   const textures = new Set<Texture>();
   const skeletons = new Set<import("three").Skeleton>();
@@ -619,7 +631,7 @@ export function disposeSceneResources(roots: Object3D | readonly Object3D[]): vo
       const rawMat = (obj as Mesh).material;
       if (!rawMat) return;
       for (const m of Array.isArray(rawMat) ? rawMat : [rawMat]) {
-        if (!m) continue;
+        if (!m || m === HIDDEN_COLLIDER_MATERIAL) continue;
         materials.add(m);
         for (const val of Object.values(m)) {
           if (val instanceof Texture) textures.add(val);

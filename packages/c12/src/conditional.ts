@@ -202,9 +202,6 @@ export function previewConditionalDelta(
     kind: PieceKind,
     pose: PiecePose,
 ): ConditionalDelta {
-    if (kind !== "RoofSlope" && kind !== "RoofTriangleSlope" && kind !== "Wall" && kind !== "HalfWall" && kind !== "RoofGable" && kind !== "Doorway" && kind !== "WindowWall" && kind !== "WallFrame") {
-        return { added: [], removedIds: [] };
-    }
     const before = resolveConditionalPieces(index);
     const beforeMap = new Map(before.map((c) => [c.id, c]));
     const draft = createPlacementIndex([

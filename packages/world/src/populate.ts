@@ -775,7 +775,9 @@ export function populateWorld<
 
     const corridors = new Map<CorridorId, NormalizedCorridor>();
     if (schema.corridors) {
-        for (const [id, input] of Object.entries(schema.corridors) as [CorridorId, CorridorInput | undefined][]) {
+        const sortedCorridors = (Object.entries(schema.corridors) as [CorridorId, CorridorInput | undefined][])
+            .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0));
+        for (const [id, input] of sortedCorridors) {
             if (input !== undefined) {
                 corridors.set(id, normalizeCorridor(input));
             }
@@ -810,7 +812,9 @@ export function populateWorld<
         else corridorsWithZones.set(rule.corridor, [rule]);
     }
 
-    for (const [corridorId, rules] of corridorsWithZones) {
+    const sortedZoneCorridors = Array.from(corridorsWithZones.entries())
+        .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0));
+    for (const [corridorId, rules] of sortedZoneCorridors) {
         const hostCorridor = corridors.get(corridorId);
         if (!hostCorridor) continue;
         const rng = createMulberry32(deriveSeed(schema.seed, `zone:${corridorId}`));
@@ -1180,7 +1184,9 @@ export function populateWorld<
         }
 
         const biomeBudgets = new Map<BiomeId, { activeTarget: number; totalTarget: number; activeCount: number; totalCount: number; rule: BiomeSpawnRule }>();
-        for (const [bId, rule] of Object.entries(arch.biomes) as [BiomeId, BiomeSpawnRule | undefined][]) {
+        const sortedBiomes = (Object.entries(arch.biomes) as [BiomeId, BiomeSpawnRule | undefined][])
+            .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0));
+        for (const [bId, rule] of sortedBiomes) {
             if (!rule || !(rule.density > 0)) continue;
             const unitMeasure = arch.placement.mode === "wilderness" ? areaHectares : corridorHectoMeters;
             const expected = rule.density * unitMeasure;

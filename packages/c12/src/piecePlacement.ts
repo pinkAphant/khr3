@@ -80,7 +80,24 @@ function peerSupportEdgeKeys(kind: PieceKind, pose: PiecePose): string[] {
     const tmpl: PieceKind = isTriangleSlab(kind) ? "FoundationTriangle" : "FoundationSquare";
     const edges = worldSockets(tmpl, pose).filter((s) => s.kind === "edge");
     if (kind === "RoofSlope") {
-        // Exclude the high ridge edge (+Z at y + STORY); only eave (-Z) and slanted side edges meet at base y.
+        // Exclude the high ridge edge (+Z at y + STORY); tag slanted rake edges separately from horizontal eave (-Z).
+        const ridgeYaw = wrapYaw(pose.yaw);
+        const eaveYaw = wrapYaw(pose.yaw + 6);
+        return edges
+            .filter((e) => wrapYaw(e.yaw) !== ridgeYaw)
+            .map((e) => {
+                const base = canonicalEdgeKey(e.mid, e.yaw);
+                return wrapYaw(e.yaw) === eaveYaw ? base : `${base}@rake:${ridgeYaw}`;
+            });
+    }
+    return edges.map((e) => canonicalEdgeKey(e.mid, e.yaw));
+}
+
+/** Base edge keys at `pose.pos.y` that can rest on a load-bearing wall top (or lower RoofSlope ridge). */
+function wallSupportEdgeKeys(kind: PieceKind, pose: PiecePose): string[] {
+    const tmpl: PieceKind = isTriangleSlab(kind) ? "FoundationTriangle" : "FoundationSquare";
+    const edges = worldSockets(tmpl, pose).filter((s) => s.kind === "edge");
+    if (kind === "RoofSlope") {
         const ridgeYaw = wrapYaw(pose.yaw);
         return edges
             .filter((e) => wrapYaw(e.yaw) !== ridgeYaw)
@@ -459,7 +476,7 @@ export function canPlaceWithIndex(index: PlacementIndex, kind: PieceKind, rawPos
 
     // Checks whether any load-bearing wall top (or lower RoofSlope ridge) reaches the slab's elevation along one of its base edges.
     const hasSupportingWallTop = (slabKind: PieceKind, slabPose: PiecePose): boolean => {
-        return peerSupportEdgeKeys(slabKind, slabPose).some((k) => index.wallTopEdgeKeys.has(k));
+        return wallSupportEdgeKeys(slabKind, slabPose).some((k) => index.wallTopEdgeKeys.has(k));
     };
 
     const hasAdjSlab = (slabKind: PieceKind, slabPose: PiecePose): boolean => {

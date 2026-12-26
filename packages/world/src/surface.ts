@@ -170,13 +170,17 @@ export function canPlaceOnTerrain(m: Heightfield, footprint: readonly (readonly 
 }
 
 export interface RoadSectionLike {
+    readonly s?: number;
     readonly pos: readonly [number, number, number];
+    readonly tangent?: readonly [number, number, number];
     readonly left: readonly [number, number, number];
     readonly halfWidth: number;
     readonly bank?: number;
 }
 
 export interface RoadLike {
+    readonly length?: number;
+    readonly closed?: boolean;
     closestPoint(x: number, z: number): RoadSectionLike;
 }
 
@@ -260,8 +264,14 @@ export function gradeTerrainAlongRoad(
                 throw new RangeError("Invalid or vertical road bank angle");
             const dx = x - sec.pos[0];
             const dz = z - sec.pos[2];
-            const dist = Math.hypot(dx, dz);
             const lateral = dx * sec.left[0] + dz * sec.left[2];
+            let dist = Math.hypot(dx, dz);
+            if (!road.closed && sec.tangent && sec.s !== undefined && road.length !== undefined) {
+                const along = dx * sec.tangent[0] + dz * sec.tangent[2];
+                if ((sec.s <= 1e-7 && along < -1e-7) || (sec.s >= road.length - 1e-7 && along > 1e-7)) {
+                    dist = Math.hypot(Math.abs(along), Math.max(0, Math.abs(lateral) - sec.halfWidth)) + sec.halfWidth;
+                }
+            }
             const clampedLateral = Math.max(-sec.halfWidth, Math.min(sec.halfWidth, lateral));
             const roadY = sec.pos[1] + clampedLateral * Math.tan(bank) - clearance;
 

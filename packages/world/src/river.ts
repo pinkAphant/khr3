@@ -589,6 +589,8 @@ function buildRiverFromPlan(
         if (dist > sec.halfWidth + 1e-7) return null;
         if (x < bounds.minX || x > bounds.maxX || z < bounds.minZ || z > bounds.maxZ) return null;
         const dx = x - sec.pos[0], dz = z - sec.pos[2];
+        const along = dx * sec.tangent[0] + dz * sec.tangent[2];
+        if ((s <= 1e-7 && along < -1e-7) || (s >= totalLength - 1e-7 && along > 1e-7)) return null;
         const lateral = dx * sec.left[0] + dz * sec.left[2];
         const bedY = terrainSurface(m, x, z).height;
         const fy = sec.grade;
@@ -859,7 +861,14 @@ export function carveRiverBed(
         for (let col = 0; col < terrain.columns; col++) {
             const x = coordinate(terrain.originX, terrain.spacing, col);
             const sec = river.closestPoint(x, z);
-            const dist = Math.hypot(x - sec.pos[0], z - sec.pos[2]);
+            const dx = x - sec.pos[0];
+            const dz = z - sec.pos[2];
+            let dist = Math.hypot(dx, dz);
+            const along = dx * sec.tangent[0] + dz * sec.tangent[2];
+            if ((sec.s <= 1e-7 && along < -1e-7) || (sec.s >= river.length - 1e-7 && along > 1e-7)) {
+                const lateral = Math.abs(dx * sec.left[0] + dz * sec.left[2]);
+                dist = Math.hypot(Math.abs(along), Math.max(0, lateral - sec.halfWidth)) + sec.halfWidth;
+            }
             const wetEdge = sec.halfWidth + cellPad;
             const waterY = sec.pos[1];
             const shoreBedY = waterY - shoreSubmergence;
