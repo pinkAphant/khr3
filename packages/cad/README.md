@@ -1,6 +1,6 @@
 # @khr3/cad
 
-Headless `KHR_implicit_shapes` and `KHR_physics_rigid_bodies` authoring kernel for Three.js. Runs in Node or the browser with zero React, DOM, or Rapier dependencies. All dimensions use SI units (`m`, `kg`, `kg/m^3`, `rad`).
+Build jointed glTF `KHR_implicit_shapes` and `KHR_physics_rigid_bodies` assemblies in Three.js using SI units (`m`, `kg`, `kg/m^3`, `rad`). Runs in Node or the browser with zero React, DOM, or Rapier dependencies.
 
 ```sh
 npm install three @khr3/core @khr3/c12 @khr3/cad
@@ -8,7 +8,7 @@ npm install three @khr3/core @khr3/c12 @khr3/cad
 
 ## 1. Author `KHR_implicit_shapes` and jointed assemblies (`createKhrAsset`)
 
-Author `KhrImplicitShape` descriptors (`box`, `sphere`, `cylinder` including cones/frustums, `capsule` including tapered capsules, and `plane`) directly as the source of truth. `createKhrAsset` builds matching Three.js visual meshes and `KhrExportNodeSpec[]`, leaving compound center of mass and inertia tensor derivation to Parry/Rapier from the exported colliders.
+Author `KhrImplicitShape` descriptors (`box`, `sphere`, `cylinder` including cones/frustums, `capsule` including tapered capsules, and `plane`) directly as the source of truth. `createKhrAsset` builds matching Three.js visual meshes and `KhrExportNodeSpec[]`, delegating uniform-density collider bodies to Parry/Rapier and baking exact divergence-theorem + Steiner `{ mass, centerOfMass, inertiaDiagonal, inertiaOrientation }` whenever mixed-density solids or decorative (`collider: false`) parts are authored.
 
 ```ts
 import { createKhrAsset, drivenAxis, profileSolid } from '@khr3/cad';
@@ -81,7 +81,7 @@ Supported `SolidProfile` kinds:
 
 ## 3. Shared-seam multi-part shells (`computeSurfaceOffsets`, `panelSolid`, `panelCells`, `panelPayload`)
 
-Compute angle-weighted inward unit-thickness miter vectors across creases with `computeSurfaceOffsets(positions, triangles)` and pass the shared indexed `ControlSurface` (`positions`, `offsets`, `triangles`, `faceTags`) to `panelSolid(surface, tag, thicknessM)` so independent articulated panels share identical mitered outer (`i`) and inner (`-1 - i`) seam coordinates. Pass the resulting solid to `panelPayload(solid, { pivot, densityKgM3, group })` to emit a pivot-local `{ geometry, colliders, volume, centerOfMass, mass }` payload ready for `createKhrAsset`.
+Compute triangulation-invariant inward unit-thickness miter vectors across creases with `computeSurfaceOffsets(positions, triangles)` and pass the shared indexed `ControlSurface` (`positions`, `offsets`, `triangles`, `faceTags`) to `panelSolid(surface, tag, thicknessM)` so independent articulated panels share identical mitered outer (`i`) and inner (`-1 - i`) seam coordinates, while `panelCells` decomposes concave coplanar shells into convex prism cells leaving notches and cutouts open. Pass the resulting solid to `panelPayload(solid, { pivot, densityKgM3, group })` to emit a pivot-local `{ geometry, colliders, volume, centerOfMass, mass, inertiaDiagonal, inertiaOrientation }` payload ready for `createKhrAsset`.
 
 ## 4. Parametric authoring, geometry utilities, and diagnostics
 

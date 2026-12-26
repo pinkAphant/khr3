@@ -1,6 +1,6 @@
 {
   "name": "@khr3/c12",
-  "version": "0.23.0",
+  "version": "0.24.0",
   "description": "Exact cyclotomic transforms, sockets, modular placement, support and blueprint validation.",
   "license": "MIT",
   "type": "module",
