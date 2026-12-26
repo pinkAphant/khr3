@@ -61,6 +61,7 @@ export interface KhrJointProps {
   link: KhrParsedJoint;
   firstRef?: RefObject<RapierRigidBody | null>;
   secondRef?: RefObject<RapierRigidBody | null>;
+  warn?: (message: string) => unknown;
 }
 
 export type KhrSceneProps = Omit<ThreeElements["group"], "children" | "ref"> &

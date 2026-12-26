@@ -381,18 +381,11 @@ export function bakeKhrClearance(
             const span = link.hi - link.lo;
             if (span <= 1e-8) return [{ mid: link.lo, halfDelta: 0 }];
             const isLeafActive = idx === lastActiveIdx;
-            if (!isLeafActive) {
-                const stepLim = link.kind === "revolute"
-                    ? Math.max(maxAngleStep * 2, Math.PI / 6)
-                    : Math.max(maxSlideStep * 2, 0.5);
-                const steps = Math.max(1, Math.min(8, Math.ceil(span / stepLim)));
-                const vals = new Set<number>([link.lo, link.hi]);
-                if (link.lo < 0 && link.hi > 0) vals.add(0);
-                for (let k = 1; k < steps; k++) vals.add(link.lo + (span * k) / steps);
-                return Array.from(vals).sort((a, b) => a - b).map((v) => ({ mid: v, halfDelta: 0 }));
-            }
-            const stepLim = link.kind === "revolute" ? maxAngleStep : maxSlideStep;
-            const steps = Math.max(1, Math.min(64, Math.ceil(span / stepLim)));
+            const stepLim = link.kind === "revolute"
+                ? (isLeafActive ? maxAngleStep : Math.max(maxAngleStep, Math.PI / 12))
+                : (isLeafActive ? maxSlideStep : Math.max(maxSlideStep, 0.25));
+            const maxSteps = isLeafActive ? 64 : 16;
+            const steps = Math.max(1, Math.min(maxSteps, Math.ceil(span / stepLim)));
             const out: { mid: number; halfDelta: number }[] = [];
             for (let k = 0; k < steps; k++) {
                 const a = link.lo + (span * k) / steps;
@@ -402,23 +395,24 @@ export function bakeKhrClearance(
             return out;
         });
 
+        type ActiveSweep = {
+            kind: "revolute" | "prismatic";
+            pivotScene: THREE.Vector3;
+            axisScene: THREE.Vector3;
+            halfDelta: number;
+        };
+
         const walk = (
             idx: number,
             parentSceneMat: THREE.Matrix4,
-            leafSweep: {
-                kind: "revolute" | "prismatic";
-                pivotScene: THREE.Vector3;
-                axisScene: THREE.Vector3;
-                halfDelta: number;
-            } | null,
+            sweeps: readonly ActiveSweep[],
         ) => {
             const link = chain[idx]!;
             const intervals = intervalsPerLink[idx]!;
-            const isLeafActive = idx === lastActiveIdx;
 
             let pivotScene: THREE.Vector3 | null = null;
             let axisScene: THREE.Vector3 | null = null;
-            if (isLeafActive && link.active) {
+            if (link.active) {
                 pivotScene = link.anchorInParent.clone().applyMatrix4(parentSceneMat);
                 const parentQuat = new THREE.Quaternion();
                 const tmpPos = new THREE.Vector3();
@@ -441,33 +435,52 @@ export function bakeKhrClearance(
                             : new THREE.Matrix4().makeRotationAxis(link.localAxis, iv.mid);
                 const relMat = link.f1.clone().multiply(delta).multiply(link.invF2);
                 const curSceneMat = parentSceneMat.clone().multiply(relMat);
-                const nextSweep = isLeafActive && link.active && pivotScene && axisScene
-                    ? {
-                        kind: link.kind as "revolute" | "prismatic",
-                        pivotScene,
-                        axisScene,
-                        halfDelta: iv.halfDelta,
-                    }
-                    : leafSweep;
+                const nextSweeps =
+                    link.active && pivotScene && axisScene && iv.halfDelta > 1e-9
+                        ? [
+                            ...sweeps,
+                            {
+                                kind: link.kind as "revolute" | "prismatic",
+                                pivotScene,
+                                axisScene,
+                                halfDelta: iv.halfDelta,
+                            },
+                        ]
+                        : sweeps;
 
                 if (idx + 1 < chain.length) {
-                    walk(idx + 1, curSceneMat, nextSweep);
+                    walk(idx + 1, curSceneMat, nextSweeps);
                 } else {
                     for (const col of solidColliders) {
                         const posed = colliderBoxPose(curSceneMat, col, asset);
                         if (!posed) continue;
-                        if (nextSweep && nextSweep.halfDelta > 1e-9) {
-                            clearance.push(
-                                sweptIntervalBox(
-                                    posed.mat,
-                                    posed.size,
-                                    nextSweep.kind,
-                                    nextSweep.pivotScene,
-                                    nextSweep.axisScene,
-                                    nextSweep.halfDelta,
+                        if (nextSweeps.length > 0) {
+                            let curMat = posed.mat;
+                            let curSize = posed.size;
+                            let box: KhrClearanceBox | null = null;
+                            for (let s = nextSweeps.length - 1; s >= 0; s--) {
+                                const sw = nextSweeps[s]!;
+                                box = sweptIntervalBox(
+                                    curMat,
+                                    curSize,
+                                    sw.kind,
+                                    sw.pivotScene,
+                                    sw.axisScene,
+                                    sw.halfDelta,
                                     `${label}:sweep`,
-                                ),
-                            );
+                                );
+                                if (s > 0) {
+                                    curMat = new THREE.Matrix4().compose(
+                                        new THREE.Vector3(...box.center),
+                                        box.rotation
+                                            ? new THREE.Quaternion(...box.rotation)
+                                            : new THREE.Quaternion(0, 0, 0, 1),
+                                        new THREE.Vector3(1, 1, 1),
+                                    );
+                                    curSize = box.size;
+                                }
+                            }
+                            clearance.push(box!);
                         } else {
                             clearance.push(rigidToBox(posed.mat, posed.size, `${label}:sweep`));
                         }
@@ -476,7 +489,7 @@ export function bakeKhrClearance(
             }
         };
 
-        walk(0, restByBody.get(chain[0]!.parent)!, null);
+        walk(0, restByBody.get(chain[0]!.parent)!, []);
     }
 
     return { solid, clearance };

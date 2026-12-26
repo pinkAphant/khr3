@@ -929,3 +929,135 @@ test("r3f 11: static KHR trigger sensors detect kinematic bodies without fixed-f
 
   await scene.unmount();
 });
+
+test("r3f 12: @khr3/cad decorative parts keep Rapier mass, concave L-panel leaves notch empty with exact Rapier CoM, and single-body mixed-density solids match native Rapier angular dynamics", async () => {
+  const { computeSurfaceOffsets, createKhrAsset, drivenAxis, panelPayload, panelSolid, profileSolid } =
+    await import("../../cad/dist/index.js");
+
+  const lPos = [
+    [0, 0, 0],
+    [2, 0, 0],
+    [2, 1, 0],
+    [1, 1, 0],
+    [1, 2, 0],
+    [0, 2, 0],
+  ];
+  const lTri = [
+    [0, 1, 3],
+    [1, 2, 3],
+    [0, 3, 5],
+    [3, 4, 5],
+  ];
+  const angle = panelPayload(
+    panelSolid(
+      { positions: lPos, triangles: lTri, faceTags: ["L", "L", "L", "L"], offsets: computeSurfaceOffsets(lPos, lTri) },
+      "L",
+      0.1,
+    ),
+    { densityKgM3: 10 },
+  );
+
+  const cube = profileSolid({
+    profile: { kind: "polygon", outline: [[-0.5, 0], [0.5, 0], [0.5, 1], [-0.5, 1]] },
+    name: "Solo",
+    densityKgM3: 100,
+    depthM: 1,
+  });
+
+  const rig = createKhrAsset();
+  rig.addBody("Angle", { motion: "dynamic", solid: angle });
+  rig.addBody("Decorated", {
+    position: [5, 0, 0],
+    motion: "dynamic",
+    solid: cube,
+    parts: [{ shape: { type: "sphere", radius: 0.01 }, collider: false }],
+  });
+  rig.addBody("Stand", { position: [10, 0, 0], parts: [{ shape: { type: "box", size: [0.2, 0.2, 0.2] } }] });
+  rig.addBody("CappedArm", {
+    position: [10, 1, 0],
+    motion: "dynamic",
+    parts: [{ shape: { type: "box", size: [0.2, 0.8, 0.2] } }],
+    joint: {
+      connectedNodeName: "Stand",
+      ...drivenAxis({ kind: "revolute", axis: [0, 0, 1], positionTarget: 1.0, stiffness: 500, damping: 10, maxForce: 5 }),
+    },
+  });
+
+  const warnings = [];
+  const compiled = rig.compile();
+  compiled.warn = (msg) => warnings.push(String(msg));
+  let resolveReady;
+  const ready = new Promise((r) => {
+    resolveReady = r;
+  });
+  const view = await mount(
+    physics([
+      createElement(Stepper),
+      createElement(r3fPkg.KhrScene, { asset: compiled, onAsset: resolveReady }),
+    ]),
+  );
+  await ready;
+
+  const angleBody = compiled.bodies.find((b) => b.object.name === "Angle")?.ref.current;
+  const colliders = Array.from({ length: angleBody.numColliders() }, (_, i) => angleBody.collider(i));
+  assert.equal(colliders.length, 2);
+  assert.equal(colliders.some((c) => c.containsPoint({ x: 1.25, y: 1.25, z: -0.05 })), false, "L-panel notch stays empty");
+  assert.equal(colliders.some((c) => c.containsPoint({ x: 0.5, y: 0.5, z: -0.05 })), true, "L-panel solid arm occupied");
+  assert.ok(Math.abs(angleBody.localCom().x - angle.centerOfMass[0]) < 1e-4, "Rapier CoM matches analytical L-panel CoM");
+
+  const decBody = compiled.bodies.find((b) => b.object.name === "Decorated")?.ref.current;
+  assert.ok(Math.abs(decBody.mass() - 100) < 1e-3, "decorative collider:false part leaves 100 kg solid mass intact");
+
+  // Single-body mixed-density compound solid (100 kg at x=-1, 900 kg at x=+1) matches native Rapier mass (1000), CoM (0.8), inertia trace (1220), and angular velocity (15/79 rad/s)
+  const pairRig = createKhrAsset();
+  const cL = profileSolid({
+    profile: { kind: "polygon", outline: [[-1.5, 0], [-0.5, 0], [-0.5, 1], [-1.5, 1]] },
+    name: "L",
+    densityKgM3: 100,
+    depthM: 1,
+  });
+  const cR = profileSolid({
+    profile: { kind: "polygon", outline: [[0.5, 0], [1.5, 0], [1.5, 1], [0.5, 1]] },
+    name: "R",
+    densityKgM3: 900,
+    depthM: 1,
+  });
+  pairRig.addBody("Bar", { motion: "dynamic", solid: [cL, cR] });
+  for (const pairAsset of [pairRig.compile(), await loadKhrGlb(await pairRig.toGlb())]) {
+    let resolvePair;
+    const pairReady = new Promise((r) => {
+      resolvePair = r;
+    });
+    const pairView = await mount(
+      physics(
+        [createElement(Stepper), createElement(r3fPkg.KhrScene, { asset: pairAsset, onAsset: resolvePair })],
+        { gravity: [0, 0, 0] },
+      ),
+    );
+    await pairReady;
+    const barBody = pairAsset.bodies[0].ref.current;
+    assert.ok(Math.abs(barBody.mass() - 1000) < 1e-3);
+    assert.ok(Math.abs(barBody.localCom().x - 0.8) < 1e-4);
+    const pInert = barBody.principalInertia();
+    assert.ok(Math.abs(pInert.x + pInert.y + pInert.z - 1220) < 1e-2);
+    barBody.applyTorqueImpulse({ x: 0, y: 0, z: 100 }, true);
+    assert.ok(
+      Math.abs(barBody.angvel().z - 15 / 79) < 1e-4,
+      `expected angvel.z=${15 / 79}, got ${barBody.angvel().z}`,
+    );
+    await pairView.unmount();
+  }
+  cL.geometry.dispose();
+  cR.geometry.dispose();
+
+  // Capped motor is preserved in parsed drives, warns via asset.warn, and is not mounted as an unbounded 500-stiffness servo
+  assert.equal(compiled.joints[0].drives[0].maxForce, 5);
+  assert.equal(warnings.some((w) => w.includes("maxForce")), true);
+  await view.advance(5);
+  const armBody = compiled.bodies.find((b) => b.object.name === "CappedArm")?.ref.current;
+  assert.ok(Math.abs(armBody.angvel().z) < 1e-4, "unsupported maxForce cap does not drive unbounded Rapier torque");
+
+  await view.unmount();
+  angle.geometry.dispose();
+  cube.geometry.dispose();
+});

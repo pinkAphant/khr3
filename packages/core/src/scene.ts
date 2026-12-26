@@ -493,10 +493,10 @@ export function readScene<TBody = unknown, TJoint = unknown>(
     if (
       drives.length > 1 ||
       drives.some(
-        (d) => free.size !== 1 || d.axis + (d.type === "angular" ? 3 : 0) !== axis || d.maxForce !== undefined,
+        (d) => free.size !== 1 || d.axis + (d.type === "angular" ? 3 : 0) !== axis,
       )
     ) {
-      warn(`Node ${index}: skipped motor on joint ${data.joint} — unsupported axis, drive count or force cap`);
+      warn(`Node ${index}: skipped motor on joint ${data.joint} — unsupported axis or drive count`);
       drives = [];
     }
     return [

@@ -435,3 +435,147 @@ test('computeSurfaceOffsets, panelPayload, polygon profileSolid, unbounded drive
   lBracket.geometry.dispose();
   disposeSceneResources(rig.scene);
 });
+
+test('decorative parts preserve solid mass, thin panels stay unrounded, crease offsets hold exact gauge, L-panels partition convexly, mixed single-body densities emit exact Steiner inertia, and failed addBody/addTrigger/addSocket calls stay atomic', async () => {
+  const unitCube = (x, densityKgM3, name) =>
+    profileSolid({
+      profile: {
+        kind: 'polygon',
+        outline: [
+          [x - 0.5, 0],
+          [x + 0.5, 0],
+          [x + 0.5, 1],
+          [x - 0.5, 1],
+        ],
+      },
+      name,
+      densityKgM3,
+      depthM: 1,
+    });
+
+  // 1. Visual-only parts (collider: false) must never drop solid.mass
+  for (const decorate of [false, true]) {
+    const rig = createKhrAsset();
+    const solo = unitCube(0, 100, 'Solo');
+    rig.addBody('Part', {
+      motion: 'dynamic',
+      solid: solo,
+      parts: decorate ? [{ shape: { type: 'sphere', radius: 0.01 }, collider: false }] : [],
+    });
+    assert.equal(rig.compile().bodies[0].motion.mass, 100);
+    solo.geometry.dispose();
+    disposeSceneResources(rig.scene);
+  }
+
+  // 2. Mixed collider densities on one dynamic body emit exact mass (1000 kg), CoM (x = 0.8 m), and Steiner inertia (trace = 1220 kg*m^2)
+  const left = unitCube(-1, 100, 'Left');
+  const right = unitCube(1, 900, 'Right');
+  const mixed = createKhrAsset();
+  mixed.addBody('Bar', { motion: 'dynamic', solid: [left, right] });
+  for (const out of [mixed.compile(), await loadKhrGlb(await mixed.toGlb())]) {
+    const m = out.bodies[0].motion;
+    assert.ok(Math.abs(m.mass - 1000) < 1e-6);
+    assert.ok(Math.abs(m.centerOfMass[0] - 0.8) < 1e-6);
+    const trace = m.inertiaDiagonal[0] + m.inertiaDiagonal[1] + m.inertiaDiagonal[2];
+    assert.ok(Math.abs(trace - 1220) < 1e-3, `expected inertia trace 1220, got ${trace}`);
+  }
+  left.geometry.dispose();
+  right.geometry.dispose();
+  disposeSceneResources(mixed.scene);
+
+  // 3. Sub-millimeter and fractional-millimeter sheets preserve exact thickness and zero degenerate triangles
+  for (const mm of [0.4, 1.2, 2]) {
+    const positions = [
+      [0, 0, 0],
+      [1, 0, 0],
+      [1, 1, 0],
+      [0, 1, 0],
+    ];
+    const triangles = [
+      [0, 1, 2],
+      [0, 2, 3],
+    ];
+    const offsets = computeSurfaceOffsets(positions, triangles);
+    const s = panelSolid({ positions, triangles, faceTags: ['A', 'A'], offsets }, 'A', mm / 1000);
+    const payload = panelPayload(s, { densityKgM3: 1000 });
+    assert.ok(Math.abs(payload.mass - mm) < 1e-6);
+    assert.equal(analyzeGeometry(payload.geometry).degenerateTriangleCount, 0);
+    payload.geometry.dispose();
+  }
+
+  // 4. Perpendicular crease gauge is invariant to asymmetric 90deg vs 45deg corner triangulation
+  const [creaseOffset] = computeSurfaceOffsets(
+    [
+      [0, 0, 0],
+      [1, 0, 0],
+      [0, 1, 0],
+      [1, 0, 1],
+    ],
+    [
+      [0, 1, 2],
+      [1, 0, 3],
+    ],
+  );
+  assert.ok(Math.abs(-creaseOffset[2] - 1) < 1e-9);
+  assert.ok(Math.abs(-creaseOffset[1] - 1) < 1e-9);
+
+  // 5. Concave L-panel partitions into 2 convex cells rather than 1 notch-filling hull
+  const lPos = [
+    [0, 0, 0],
+    [2, 0, 0],
+    [2, 1, 0],
+    [1, 1, 0],
+    [1, 2, 0],
+    [0, 2, 0],
+  ];
+  const lTri = [
+    [0, 1, 3],
+    [1, 2, 3],
+    [0, 3, 5],
+    [3, 4, 5],
+  ];
+  const lSolid = panelSolid(
+    { positions: lPos, triangles: lTri, faceTags: ['L', 'L', 'L', 'L'], offsets: computeSurfaceOffsets(lPos, lTri) },
+    'L',
+    0.1,
+  );
+  const lPayload = panelPayload(lSolid, { densityKgM3: 10 });
+  assert.equal(lPayload.colliders.length, 2);
+  assert.ok(Math.abs(lPayload.centerOfMass[0] - 5 / 6) < 1e-9);
+  lPayload.geometry.dispose();
+
+  // 6. Capped drivenAxis preserves maxForce through compile() and GLB round-trip
+  const capped = createKhrAsset();
+  const boxPart = { shape: { type: 'box', size: [0.02, 0.02, 0.02] } };
+  capped.addBody('Stand', { parts: [boxPart] });
+  capped.addBody('Arm', {
+    parts: [boxPart],
+    motion: 'dynamic',
+    joint: {
+      connectedNodeName: 'Stand',
+      ...drivenAxis({ kind: 'revolute', axis: [0, 1, 0], stiffness: 40, damping: 8, maxForce: 10 }),
+    },
+  });
+  for (const out of [capped.compile(), await loadKhrGlb(await capped.toGlb())]) {
+    assert.equal(out.joints[0].drives.length, 1);
+    assert.equal(out.joints[0].drives[0].maxForce, 10);
+  }
+  disposeSceneResources(capped.scene);
+
+  // 7. Failed addBody / addTrigger / addSocket calls never reserve names or leave orphan children in scene
+  const atomic = createKhrAsset();
+  assert.throws(() => atomic.addBody('Test', { density: -1 }), RangeError);
+  assert.doesNotThrow(() => atomic.addBody('Test', { density: 1, parts: [boxPart] }));
+  const brokenCube = unitCube(0, 100, 'Bad');
+  assert.throws(
+    () => atomic.addBody('Broken', { motion: 'dynamic', density: 300, solid: { ...brokenCube, mass: undefined } }),
+    RangeError,
+  );
+  assert.throws(() => atomic.addTrigger('Trig', { shape: { type: 'box', size: [-1, 1, 1] } }), RangeError);
+  assert.doesNotThrow(() => atomic.addTrigger('Trig', { shape: { type: 'box', size: [1, 1, 1] } }));
+  assert.throws(() => atomic.addSocket('Sock', { position: [Number.NaN, 0, 0] }), RangeError);
+  assert.doesNotThrow(() => atomic.addSocket('Sock', { position: [0, 0, 0] }));
+  assert.equal(atomic.scene.children.length, 3);
+  brokenCube.geometry.dispose();
+  disposeSceneResources(atomic.scene);
+});

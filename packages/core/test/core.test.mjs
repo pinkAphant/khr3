@@ -7,17 +7,21 @@ import * as THREE from "three";
 import { GLTFLoader } from "three/examples/jsm/loaders/GLTFLoader.js";
 import {
   bakeKhrClearance,
+  combineRigidMassProperties,
   compileKhrScene,
   createHeadlessTexturePlugin,
   decomposeTaperedCapsule,
+  diagonalizeSymmetricInertia,
   ensureHeadlessFileReader,
   exportKhrGlb,
   extractColliderBuffers,
   hideColliderOnly,
   loadKhrGlb,
   parseGlbJson,
+  polyhedronMassProperties,
   readScene,
   roundHullMassProperties,
+  scalePrincipalInertia,
   taperedCapsuleMassProperties,
   taperedCylinderMassProperties,
   validateGlbHeader,
@@ -1298,4 +1302,126 @@ test("core 14: compileKhrScene matches loadKhrGlb(await exportKhrGlb(root, specs
   const bakedReloaded = bakeKhrClearance(reloaded);
   assert.equal(bakedCompiled.solid.length, bakedReloaded.solid.length);
   assert.equal(bakedCompiled.clearance.length, bakedReloaded.clearance.length);
+});
+
+test("core 15: multi-axis serial bakeKhrClearance covers full 2D reachable envelope and readScene preserves authored maxForce drives", async () => {
+  const scene = new THREE.Scene();
+  const base = new THREE.Group();
+  base.name = "Base";
+  base.position.set(0, 0, -2);
+  const carriage = new THREE.Group();
+  carriage.name = "Carriage";
+  carriage.position.set(0, 0, -1);
+  const tip = new THREE.Group();
+  tip.name = "Tip";
+  tip.position.set(0, 0, 0);
+  scene.add(base, carriage, tip);
+
+  const specs = [
+    { node: base, collider: { shape: { type: "box", size: [0.02, 0.02, 0.02] } } },
+    {
+      node: carriage,
+      motion: { mass: 1 },
+      collider: { shape: { type: "box", size: [0.02, 0.02, 0.02] } },
+      joint: {
+        connectedNode: base,
+        kind: "prismatic",
+        axis: [1, 0, 0],
+        limits: [0, 1],
+        drive: { mode: "force", positionTarget: 0.5, stiffness: 40, damping: 8, maxForce: 10 },
+      },
+    },
+    {
+      node: tip,
+      motion: { mass: 1 },
+      collider: { shape: { type: "box", size: [0.02, 0.02, 0.02] } },
+      joint: {
+        connectedNode: carriage,
+        kind: "prismatic",
+        axis: [0, 1, 0],
+        limits: [0, 1],
+      },
+    },
+  ];
+
+  const insideBox = (box, xyz) =>
+    new THREE.Vector3(...xyz)
+      .sub(new THREE.Vector3(...box.center))
+      .applyQuaternion(new THREE.Quaternion(...(box.rotation ?? [0, 0, 0, 1])).invert())
+      .toArray()
+      .every((n, i) => Math.abs(n) <= box.size[i] / 2 + 1e-6);
+
+  for (const asset of [compileKhrScene(scene, specs), await loadKhrGlb(await exportKhrGlb(scene, specs))]) {
+    assert.equal(asset.joints[0].drives.length, 1);
+    assert.equal(asset.joints[0].drives[0].maxForce, 10);
+    for (const maxSlideStepMeters of [0.5, 0.01]) {
+      const boxes = bakeKhrClearance(asset, { maxSlideStepMeters });
+      const all = [...boxes.solid, ...boxes.clearance];
+      assert.equal(all.some((b) => insideBox(b, [0, 0.5, 0])), true);
+      assert.equal(all.some((b) => insideBox(b, [0.25, 0.5, 0])), true);
+      assert.equal(all.some((b) => insideBox(b, [0.75, 0.85, 0])), true);
+      assert.equal(all.some((b) => insideBox(b, [1.2, 0.5, 0])), false);
+    }
+  }
+});
+
+test("core 16: diagonalizeSymmetricInertia, scalePrincipalInertia, polyhedronMassProperties, and combineRigidMassProperties hold < 1e-13 accuracy including repeated eigenvalues", () => {
+  // 1. Degenerate repeated eigenvalues [5, 5, 2] rotated by SO(3) quaternion
+  const qRot = new THREE.Quaternion().setFromEuler(new THREE.Euler(0.73, -1.12, 0.49)).normalize();
+  const rMat = new THREE.Matrix3().setFromMatrix4(new THREE.Matrix4().makeRotationFromQuaternion(qRot));
+  const origTensor = rMat.clone().multiply(new THREE.Matrix3().set(5, 0, 0, 0, 5, 0, 0, 0, 2)).multiply(rMat.clone().transpose());
+  const te = origTensor.elements;
+  const { inertiaDiagonal, inertiaOrientation } = diagonalizeSymmetricInertia(te[0], te[4], te[8], te[1], te[2], te[5]);
+  const vMat = new THREE.Matrix3().setFromMatrix4(
+    new THREE.Matrix4().makeRotationFromQuaternion(new THREE.Quaternion(...inertiaOrientation)),
+  );
+  assert.ok(Math.abs(vMat.determinant() - 1) < 1e-14, "principal frame is strictly proper SO(3)");
+  const rebuilt = vMat
+    .clone()
+    .multiply(new THREE.Matrix3().set(inertiaDiagonal[0], 0, 0, 0, inertiaDiagonal[1], 0, 0, 0, inertiaDiagonal[2]))
+    .multiply(vMat.clone().transpose());
+  for (let i = 0; i < 9; i++) {
+    assert.ok(Math.abs(rebuilt.elements[i] - te[i]) < 1e-13);
+  }
+
+  // 2. polyhedronMassProperties on shifted box [-1.5, -0.5] x [0, 1] x [-0.5, 0.5] at density 100
+  const boxGeo = new THREE.BoxGeometry(1, 1, 1);
+  boxGeo.translate(-1, 0.5, 0);
+  const posAttr = boxGeo.getAttribute("position").array;
+  const idxAttr = boxGeo.getIndex().array;
+  const leftMp = polyhedronMassProperties(posAttr, idxAttr, 100);
+  assert.ok(Math.abs(leftMp.volume - 1) < 1e-14);
+  assert.ok(Math.abs(leftMp.mass - 100) < 1e-12);
+  assert.ok(Math.hypot(leftMp.centerOfMass[0] - -1, leftMp.centerOfMass[1] - 0.5, leftMp.centerOfMass[2]) < 1e-14);
+  for (const d of leftMp.inertiaDiagonal) assert.ok(Math.abs(d - 100 / 6) < 1e-12);
+  boxGeo.dispose();
+
+  // 3. combineRigidMassProperties on 100 kg cube at x=-1 + 900 kg cube at x=+1 => mass 1000, CoM.x = 0.8, I = [500/3, 1580/3, 1580/3]
+  const combined = combineRigidMassProperties([
+    leftMp,
+    { mass: 900, centerOfMass: [1, 0.5, 0], inertiaDiagonal: [150, 150, 150] },
+  ]);
+  assert.ok(Math.abs(combined.mass - 1000) < 1e-12);
+  assert.ok(Math.hypot(combined.centerOfMass[0] - 0.8, combined.centerOfMass[1] - 0.5, combined.centerOfMass[2]) < 1e-14);
+  const sortedI = [...combined.inertiaDiagonal].sort((a, b) => a - b);
+  assert.ok(Math.abs(sortedI[0] - 500 / 3) < 1e-11);
+  assert.ok(Math.abs(sortedI[1] - 1580 / 3) < 1e-11);
+  assert.ok(Math.abs(sortedI[2] - 1580 / 3) < 1e-11);
+  assert.ok(Math.abs(sortedI[0] + sortedI[1] + sortedI[2] - 1220) < 1e-11);
+
+  // 4. scalePrincipalInertia matches exact 3x3 covariance S * R * diag(Mx, My, Mz) * R^T * S^T
+  const frame = new THREE.Quaternion().setFromEuler(new THREE.Euler(0.55, -0.85, 0.4)).normalize();
+  const r0 = new THREE.Matrix3().setFromMatrix4(new THREE.Matrix4().makeRotationFromQuaternion(frame));
+  const outI = new THREE.Vector3();
+  scalePrincipalInertia(3, 5, 7, 2.25, 6.25, 0.5625, frame, outI);
+  const sMat = new THREE.Matrix3().set(1.5, 0, 0, 0, 2.5, 0, 0, 0, 0.75);
+  const sigma = sMat.clone().multiply(r0).multiply(new THREE.Matrix3().set(4.5, 0, 0, 0, 2.5, 0, 0, 0, 0.5)).multiply(r0.clone().transpose()).multiply(sMat);
+  const se = sigma.elements;
+  const tr = se[0] + se[4] + se[8];
+  const expected = new THREE.Matrix3().set(tr - se[0], -se[3], -se[6], -se[1], tr - se[4], -se[7], -se[2], -se[5], tr - se[8]);
+  const rOut = new THREE.Matrix3().setFromMatrix4(new THREE.Matrix4().makeRotationFromQuaternion(frame));
+  const actual = rOut.clone().multiply(new THREE.Matrix3().set(outI.x, 0, 0, 0, outI.y, 0, 0, 0, outI.z)).multiply(rOut.clone().transpose());
+  for (let i = 0; i < 9; i++) {
+    assert.ok(Math.abs(actual.elements[i] - expected.elements[i]) < 1e-13);
+  }
 });

@@ -340,6 +340,13 @@ export function profileSolid({ profile, name, depthM, densityKgM3 }: ProfileSoli
   const centerOfMass: Vec3Tuple = horizontal
     ? [0, 0, 0]
     : [momentX / (3 * area2), momentY / (3 * area2), 0];
-  const volume = (cylinder ? Math.PI * r * r : area2 / 2) * depthM;
-  return { geometry, cells, colliders, volume, centerOfMass, mass: volume * densityKgM3 };
+  const volume = cylinder ? Math.PI * r * r * depthM : (area2 / 2) * depthM;
+  return {
+    geometry,
+    cells,
+    colliders,
+    volume,
+    centerOfMass,
+    mass: volume * densityKgM3,
+  };
 }

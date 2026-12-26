@@ -17,7 +17,7 @@ import {
   type RapierRigidBody,
 } from "@react-three/rapier";
 import type RAPIER from "@dimforge/rapier3d-compat";
-import { Matrix4, Quaternion, Skeleton, SkinnedMesh, Vector3 } from "three";
+import { Quaternion, Skeleton, SkinnedMesh, Vector3 } from "three";
 import { GLTFLoader } from "three/examples/jsm/loaders/GLTFLoader.js";
 import {
   decomposeTaperedCapsule,
@@ -26,6 +26,7 @@ import {
   readScene,
   roundHull,
   roundHullMassProperties,
+  scalePrincipalInertia,
 } from "@khr3/core";
 import type {
   KhrColliderProps,
@@ -48,111 +49,14 @@ const ZERO_VEC = { x: 0, y: 0, z: 0 } as const;
 const _vec = new Vector3();
 const _center = new Vector3();
 const _inertia = new Vector3();
-const _priorCom = new Vector3();
-const _priorInertia = new Vector3();
 const _quat = new Quaternion();
 const _frame = new Quaternion();
-const _priorFrame = new Quaternion();
-const _rotMat4 = new Matrix4();
 
-function scalePrincipalInertia(
-  ix: number,
-  iy: number,
-  iz: number,
-  sx2: number,
-  sy2: number,
-  sz2: number,
-  frame: Quaternion,
-  outInertia: Vector3,
-): void {
-  const mx = Math.max(0, 0.5 * (iy + iz - ix));
-  const my = Math.max(0, 0.5 * (iz + ix - iy));
-  const mz = Math.max(0, 0.5 * (ix + iy - iz));
-  if (Math.abs(sx2 - sy2) <= 1e-12 * (sx2 + sy2) && Math.abs(sx2 - sz2) <= 1e-12 * (sx2 + sz2)) {
-    const s2 = (sx2 + sy2 + sz2) / 3;
-    outInertia.set((my + mz) * s2, (mz + mx) * s2, (mx + my) * s2);
-    return;
-  }
-  _rotMat4.makeRotationFromQuaternion(frame);
-  const e = _rotMat4.elements;
-  // Columns of R in Three.js column-major Matrix4: c0=(e0,e1,e2), c1=(e4,e5,e6), c2=(e8,e9,e10)
-  const r00 = e[0], r10 = e[1], r20 = e[2];
-  const r01 = e[4], r11 = e[5], r21 = e[6];
-  const r02 = e[8], r12 = e[9], r22 = e[10];
-  // Scaled second-moment covariance Sigma' = S * R * diag(mx, my, mz) * R^T * S^T
-  const s00 = sx2 * (mx * r00 * r00 + my * r01 * r01 + mz * r02 * r02);
-  const s11 = sy2 * (mx * r10 * r10 + my * r11 * r11 + mz * r12 * r12);
-  const s22 = sz2 * (mx * r20 * r20 + my * r21 * r21 + mz * r22 * r22);
-  const sxy = Math.sqrt(sx2 * sy2);
-  const sxz = Math.sqrt(sx2 * sz2);
-  const syz = Math.sqrt(sy2 * sz2);
-  const s01 = sxy * (mx * r00 * r10 + my * r01 * r11 + mz * r02 * r12);
-  const s02 = sxz * (mx * r00 * r20 + my * r01 * r21 + mz * r02 * r22);
-  const s12 = syz * (mx * r10 * r20 + my * r11 * r21 + mz * r12 * r22);
-  // Inertia tensor I' = tr(Sigma') * I_3 - Sigma'
-  let a00 = s11 + s22, a11 = s00 + s22, a22 = s00 + s11;
-  let a01 = -s01, a02 = -s02, a12 = -s12;
-  const trace = a00 + a11 + a22;
-  if (Math.abs(a01) + Math.abs(a02) + Math.abs(a12) <= 1e-15 * Math.max(1, trace)) {
-    frame.set(0, 0, 0, 1);
-    outInertia.set(Math.max(0, a00), Math.max(0, a11), Math.max(0, a22));
-    return;
-  }
-  // Exact 3x3 symmetric Jacobi eigensolver accumulating V in SO(3)
-  let v00 = 1, v01 = 0, v02 = 0;
-  let v10 = 0, v11 = 1, v12 = 0;
-  let v20 = 0, v21 = 0, v22 = 1;
-  const tol = 1e-15 * Math.max(1, trace);
-  for (let sweep = 0; sweep < 10; sweep++) {
-    if (Math.abs(a01) + Math.abs(a02) + Math.abs(a12) <= tol) break;
-    // (0, 1)
-    if (Math.abs(a01) > tol * 0.1) {
-      const tau = (a11 - a00) / (2 * a01);
-      const t = tau >= 0 ? 1 / (tau + Math.hypot(1, tau)) : -1 / (-tau + Math.hypot(1, tau));
-      const c = 1 / Math.hypot(1, t);
-      const s = t * c;
-      const n00 = a00 - t * a01, n11 = a11 + t * a01;
-      const n02 = c * a02 - s * a12, n12 = s * a02 + c * a12;
-      a00 = n00; a11 = n11; a01 = 0; a02 = n02; a12 = n12;
-      let t0 = c * v00 - s * v01, t1 = s * v00 + c * v01; v00 = t0; v01 = t1;
-      t0 = c * v10 - s * v11; t1 = s * v10 + c * v11; v10 = t0; v11 = t1;
-      t0 = c * v20 - s * v21; t1 = s * v20 + c * v21; v20 = t0; v21 = t1;
-    }
-    // (0, 2)
-    if (Math.abs(a02) > tol * 0.1) {
-      const tau = (a22 - a00) / (2 * a02);
-      const t = tau >= 0 ? 1 / (tau + Math.hypot(1, tau)) : -1 / (-tau + Math.hypot(1, tau));
-      const c = 1 / Math.hypot(1, t);
-      const s = t * c;
-      const n00 = a00 - t * a02, n22 = a22 + t * a02;
-      const n01 = c * a01 - s * a12, n12 = s * a01 + c * a12;
-      a00 = n00; a22 = n22; a02 = 0; a01 = n01; a12 = n12;
-      let t0 = c * v00 - s * v02, t2 = s * v00 + c * v02; v00 = t0; v02 = t2;
-      t0 = c * v10 - s * v12; t2 = s * v10 + c * v12; v10 = t0; v12 = t2;
-      t0 = c * v20 - s * v22; t2 = s * v20 + c * v22; v20 = t0; v22 = t2;
-    }
-    // (1, 2)
-    if (Math.abs(a12) > tol * 0.1) {
-      const tau = (a22 - a11) / (2 * a12);
-      const t = tau >= 0 ? 1 / (tau + Math.hypot(1, tau)) : -1 / (-tau + Math.hypot(1, tau));
-      const c = 1 / Math.hypot(1, t);
-      const s = t * c;
-      const n11 = a11 - t * a12, n22 = a22 + t * a12;
-      const n01 = c * a01 - s * a02, n02 = s * a01 + c * a02;
-      a11 = n11; a22 = n22; a12 = 0; a01 = n01; a02 = n02;
-      let t1 = c * v01 - s * v02, t2 = s * v01 + c * v02; v01 = t1; v02 = t2;
-      t1 = c * v11 - s * v12; t2 = s * v11 + c * v12; v11 = t1; v12 = t2;
-      t1 = c * v21 - s * v22; t2 = s * v21 + c * v22; v21 = t1; v22 = t2;
-    }
-  }
-  _rotMat4.set(
-    v00, v01, v02, 0,
-    v10, v11, v12, 0,
-    v20, v21, v22, 0,
-    0, 0, 0, 1,
-  );
-  frame.setFromRotationMatrix(_rotMat4).normalize();
-  outInertia.set(Math.max(0, a00), Math.max(0, a11), Math.max(0, a22));
+interface ColliderBaseline {
+  readonly mass: number;
+  readonly com: Vector3;
+  readonly inertia: Vector3;
+  readonly frame: Quaternion;
 }
 
 export function resolveCollisionGroups(world: RAPIER.World, filter: KhrCollisionFilter) {
@@ -178,7 +82,26 @@ export function resolveCollisionGroups(world: RAPIER.World, filter: KhrCollision
   return interactionGroups(members, filter.collideWithSystems?.map(bit));
 }
 
-function applyBodyMotion(body: RapierRigidBody, motion: KhrMotion, scale: Vector3, hasDensityOverride: boolean): boolean {
+function hasFullMotionOverride(motion: KhrMotion | undefined, fixed: boolean, density: number | undefined): boolean {
+  return Boolean(
+    !fixed &&
+      density === undefined &&
+      motion &&
+      !motion.isKinematic &&
+      motion.mass !== undefined &&
+      motion.centerOfMass !== undefined &&
+      motion.inertiaDiagonal !== undefined,
+  );
+}
+
+function applyBodyMotion(
+  body: RapierRigidBody,
+  motion: KhrMotion,
+  scale: Vector3,
+  hasDensityOverride: boolean,
+  declarativeZeroDensity: boolean,
+  baselines: WeakMap<RapierRigidBody, ColliderBaseline>,
+): void {
   const wakeUp = Boolean(motion.linearVelocity || motion.angularVelocity);
   if (wakeUp) {
     const rot = body.rotation();
@@ -186,77 +109,103 @@ function applyBodyMotion(body: RapierRigidBody, motion: KhrMotion, scale: Vector
     if (motion.linearVelocity) body.setLinvel(_vec.set(...motion.linearVelocity).applyQuaternion(_quat), true);
     if (motion.angularVelocity) body.setAngvel(_vec.set(...motion.angularVelocity).applyQuaternion(_quat), true);
   }
-  if (motion.isKinematic) return false;
-  if (motion.mass === 0) {
-    body.lockTranslations(true, wakeUp);
-  }
-  const priorMass = body.mass();
-  const pc = body.localCom();
-  _priorCom.set(pc.x, pc.y, pc.z);
-  const pf = body.principalInertiaLocalFrame();
-  _priorFrame.set(pf.x, pf.y, pf.z, pf.w);
-  const pi = body.principalInertia();
-  _priorInertia.set(pi.x, pi.y, pi.z);
+  if (motion.isKinematic) return;
 
   body.setAdditionalMassProperties(0, ZERO_VEC, ZERO_VEC, IDENTITY_QUAT, false);
   body.recomputeMassPropertiesFromColliders();
   if (hasDensityOverride) {
-    return false;
+    return;
   }
-  if (motion.mass === undefined && !motion.centerOfMass && !motion.inertiaDiagonal && !motion.inertiaOrientation) {
-    return false;
+  const hasExplicitFrame = Boolean(motion.centerOfMass || motion.inertiaDiagonal || motion.inertiaOrientation);
+  if (motion.mass === undefined && !hasExplicitFrame) {
+    return;
   }
+
   const colliderMass = body.mass();
   const colliderInertia = body.principalInertia();
-  const reusePrior =
-    colliderMass === 0 &&
-    colliderInertia.x === 0 &&
-    colliderInertia.y === 0 &&
-    colliderInertia.z === 0 &&
-    (priorMass > 0 || _priorInertia.lengthSq() > 0);
-  const original = reusePrior ? priorMass : colliderMass;
+  if (!declarativeZeroDensity && (colliderMass > 0 || colliderInertia.x > 0 || colliderInertia.y > 0 || colliderInertia.z > 0)) {
+    const lc = body.localCom();
+    const lf = body.principalInertiaLocalFrame();
+    baselines.set(body, {
+      mass: colliderMass,
+      com: new Vector3(lc.x, lc.y, lc.z),
+      inertia: new Vector3(colliderInertia.x, colliderInertia.y, colliderInertia.z),
+      frame: new Quaternion(lf.x, lf.y, lf.z, lf.w),
+    });
+  }
+
+  // Uniform mass-only specification: scale Rapier's native collider-derived mass & inertia without zeroing colliders.
+  if (motion.mass !== undefined && motion.mass > 0 && !hasExplicitFrame) {
+    const baseMass = baselines.get(body)?.mass ?? colliderMass;
+    if (baseMass > 0) {
+      body.setAdditionalMass(motion.mass - baseMass, wakeUp);
+    } else {
+      body.setAdditionalMassProperties(motion.mass, ZERO_VEC, ZERO_VEC, IDENTITY_QUAT, wakeUp);
+    }
+    body.recomputeMassPropertiesFromColliders();
+    return;
+  }
+
+  const base = baselines.get(body);
+  const original = base?.mass ?? colliderMass;
   const mass = motion.mass ?? original;
-  if (!(mass >= 0)) return false;
-  if (mass === 0 && motion.mass === undefined && !motion.inertiaDiagonal) return false;
+  if (!(mass >= 0)) return;
+  if (mass === 0 && motion.mass === undefined && !motion.inertiaDiagonal) return;
   const ratio = motion.mass !== undefined && motion.mass > 0 && original > 0 ? motion.mass / original : 1;
+
   if (motion.centerOfMass) {
     _center.set(...motion.centerOfMass).multiply(scale);
-  } else if (reusePrior) {
-    _center.copy(_priorCom);
+  } else if (base) {
+    _center.copy(base.com);
   } else {
     const prevCom = body.localCom();
     _center.set(prevCom.x, prevCom.y, prevCom.z);
   }
-  if (reusePrior) {
-    _frame.copy(_priorFrame);
+
+  if (base) {
+    _frame.copy(base.frame);
   } else {
     const baseFrame = body.principalInertiaLocalFrame();
     _frame.set(baseFrame.x, baseFrame.y, baseFrame.z, baseFrame.w);
   }
+
+  const sx = Number.isFinite(scale.x) && scale.x !== 0 ? Math.abs(scale.x) : 1;
+  const sy = Number.isFinite(scale.y) && scale.y !== 0 ? Math.abs(scale.y) : 1;
+  const sz = Number.isFinite(scale.z) && scale.z !== 0 ? Math.abs(scale.z) : 1;
+
+  let hasCustomOrientation = false;
   if (motion.inertiaOrientation) {
     _quat.set(...motion.inertiaOrientation);
-    if (_quat.lengthSq() > 1e-12) _frame.copy(_quat.normalize());
-  } else if (motion.inertiaDiagonal) {
-    _frame.set(0, 0, 0, 1);
+    if (_quat.lengthSq() > 1e-12) {
+      _quat.normalize();
+      hasCustomOrientation = true;
+    }
   }
+
   if (motion.inertiaDiagonal) {
+    if (hasCustomOrientation) {
+      _frame.copy(_quat);
+    } else {
+      _frame.set(0, 0, 0, 1);
+    }
     const [ix, iy, iz] = motion.inertiaDiagonal;
-    const sx2 = Number.isFinite(scale.x) && scale.x !== 0 ? scale.x * scale.x : 1;
-    const sy2 = Number.isFinite(scale.y) && scale.y !== 0 ? scale.y * scale.y : 1;
-    const sz2 = Number.isFinite(scale.z) && scale.z !== 0 ? scale.z * scale.z : 1;
-    scalePrincipalInertia(ix, iy, iz, sx2, sy2, sz2, _frame, _inertia);
-  } else if (reusePrior) {
-    _inertia.copy(_priorInertia).multiplyScalar(ratio);
+    scalePrincipalInertia(ix, iy, iz, sx * sx, sy * sy, sz * sz, _frame, _inertia);
   } else {
-    _inertia.set(colliderInertia.x * ratio, colliderInertia.y * ratio, colliderInertia.z * ratio);
+    if (hasCustomOrientation) {
+      _frame.copy(_quat);
+    }
+    const bi = base?.inertia ?? colliderInertia;
+    _inertia.set(bi.x * ratio, bi.y * ratio, bi.z * ratio);
   }
-  for (let i = 0; i < body.numColliders(); i++) body.collider(i).setDensity(0);
+
+  if (!declarativeZeroDensity) {
+    for (let i = 0; i < body.numColliders(); i++) body.collider(i).setDensity(0);
+  }
   body.setAdditionalMassProperties(mass, _center, _inertia, _frame, wakeUp);
   body.recomputeMassPropertiesFromColliders();
-  return true;
 }
 
-export function KhrJoint({ link, firstRef, secondRef }: KhrJointProps): null {
+export function KhrJoint({ link, firstRef, secondRef, warn }: KhrJointProps): null {
   const { rapier } = useRapier();
   const { first, second, a, b, contacts, axis, spherical, bounds, drives } = link;
   const descriptor = useMemo(() => {
@@ -279,6 +228,12 @@ export function KhrJoint({ link, firstRef, secondRef }: KhrJointProps): null {
     if (joint instanceof rapier.RevoluteImpulseJoint || joint instanceof rapier.PrismaticImpulseJoint) {
       if (bounds) joint.setLimits(...bounds);
       for (const drive of drives) {
+        if (drive.maxForce !== undefined && Number.isFinite(drive.maxForce)) {
+          warn?.(
+            `Joint ${link.index}: skipped motor drive with finite maxForce (${drive.maxForce}) — unsupported in Rapier 0.19`,
+          );
+          continue;
+        }
         joint.configureMotorModel(
           drive.mode === "force" ? rapier.MotorModel.ForceBased : rapier.MotorModel.AccelerationBased,
         );
@@ -295,7 +250,7 @@ export function KhrJoint({ link, firstRef, secondRef }: KhrJointProps): null {
         link.ref.current = null;
       }
     };
-  }, [link, rapier, ref, bounds, contacts, drives]);
+  }, [link, rapier, ref, bounds, contacts, drives, warn]);
   return null;
 }
 
@@ -324,7 +279,7 @@ export function KhrCollider({
   }, []);
   useEffect(() => {
     primaryRef.current?.parent()?.recomputeMassPropertiesFromColliders();
-  });
+  }, [item, asset, density]);
   useEffect(() => {
     return () => {
       primaryRef.current = null;
@@ -547,35 +502,22 @@ export function KhrScene({
   onContactForce,
   ...props
 }: KhrSceneProps) {
-  const overriddenBodiesRef = useRef<Set<RapierRigidBody>>(new Set());
+  const baselinesRef = useRef<WeakMap<RapierRigidBody, ColliderBaseline>>(new WeakMap());
+  const prevDensityRef = useRef<number | undefined>(density);
+  if (prevDensityRef.current !== density) {
+    prevDensityRef.current = density;
+    baselinesRef.current = new WeakMap();
+  }
   useEffect(() => {
-    const overridden = overriddenBodiesRef.current;
-    overridden.clear();
     if (fixed) return;
     const hasDensityOverride = density !== undefined;
+    const baselines = baselinesRef.current;
     for (const { ref: bodyRef, motion, scale } of asset.bodies) {
       if (!motion || !bodyRef.current) continue;
-      if (applyBodyMotion(bodyRef.current, motion, scale, hasDensityOverride)) {
-        overridden.add(bodyRef.current);
-      }
+      const fullOverride = hasFullMotionOverride(motion, fixed, density);
+      applyBodyMotion(bodyRef.current, motion, scale, hasDensityOverride, fullOverride, baselines);
     }
-    return () => {
-      overridden.clear();
-    };
   }, [asset, fixed, density]);
-  useEffect(() => {
-    for (const body of overriddenBodiesRef.current) {
-      let dirty = false;
-      for (let i = 0; i < body.numColliders(); i++) {
-        const col = body.collider(i);
-        if (col.mass() !== 0) {
-          col.setDensity(0);
-          dirty = true;
-        }
-      }
-      if (dirty) body.recomputeMassPropertiesFromColliders();
-    }
-  });
   useEffect(() => {
     onAsset?.(asset);
   }, [asset, onAsset]);
@@ -594,43 +536,47 @@ export function KhrScene({
   return (
     <group {...props} ref={ref} dispose={null}>
       <primitive object={asset.scene} />
-      {asset.bodies.map(({ object, motion, position, rotation, colliders, ref: bodyRef }) => (
-        <RigidBody
-          key={object.uuid}
-          ref={bodyRef as RefObject<RapierRigidBody>}
-          name={object.name}
-          colliders={false}
-          type={
-            fixed || !motion
-              ? "fixed"
-              : motion.isKinematic
-                ? motion.linearVelocity || motion.angularVelocity
-                  ? "kinematicVelocity"
-                  : "kinematicPosition"
-                : "dynamic"
-          }
-          position={position.toArray()}
-          quaternion={rotation.toArray()}
-          gravityScale={motion?.gravityFactor ?? 1}
-        >
-          {motion && <primitive object={object} />}
-          {colliders.map((item, i) => (
-            <KhrCollider
-              key={`${item.index}:${item.sensor ? "s" : "c"}:${i}`}
-              item={item}
-              asset={asset}
-              density={density}
-              onIntersectionEnter={onIntersectionEnter}
-              onIntersectionExit={onIntersectionExit}
-              onCollisionEnter={onCollisionEnter}
-              onCollisionExit={onCollisionExit}
-              onContactForce={onContactForce}
-            />
-          ))}
-        </RigidBody>
-      ))}
+      {asset.bodies.map(({ object, motion, position, rotation, colliders, ref: bodyRef }) => {
+        const colliderDensity = hasFullMotionOverride(motion, fixed, density) ? 0 : density;
+        return (
+          <RigidBody
+            key={object.uuid}
+            ref={bodyRef as RefObject<RapierRigidBody>}
+            name={object.name}
+            colliders={false}
+            type={
+              fixed || !motion
+                ? "fixed"
+                : motion.isKinematic
+                  ? motion.linearVelocity || motion.angularVelocity
+                    ? "kinematicVelocity"
+                    : "kinematicPosition"
+                  : "dynamic"
+            }
+            position={position.toArray()}
+            quaternion={rotation.toArray()}
+            gravityScale={motion?.gravityFactor ?? 1}
+            lockTranslations={!fixed && Boolean(motion && !motion.isKinematic && motion.mass === 0)}
+          >
+            {motion && <primitive object={object} />}
+            {colliders.map((item, i) => (
+              <KhrCollider
+                key={`${item.index}:${item.sensor ? "s" : "c"}:${i}`}
+                item={item}
+                asset={asset}
+                density={colliderDensity}
+                onIntersectionEnter={onIntersectionEnter}
+                onIntersectionExit={onIntersectionExit}
+                onCollisionEnter={onCollisionEnter}
+                onCollisionExit={onCollisionExit}
+                onContactForce={onContactForce}
+              />
+            ))}
+          </RigidBody>
+        );
+      })}
       {asset.joints.map((link) => (
-        <KhrJoint key={asset.scene.uuid + link.index} link={link} />
+        <KhrJoint key={asset.scene.uuid + link.index} link={link} warn={asset.warn} />
       ))}
     </group>
   );
