@@ -104,14 +104,21 @@ export function roadFromPoints(points: readonly V3[], halfWidth: number, step = 
   if (closed) {
     const first = samples[0];
     const last = samples[samples.length - 1];
+    const prev = dense[dense.length - 2];
+    const next = dense[1];
+    const tx = next[0] - prev[0], tz = next[2] - prev[2], tl = Math.hypot(tx, tz);
+    if (tl > 0) {
+      first.tangent = [tx / tl, 0, tz / tl];
+      first.left = [tz / tl, 0, -tx / tl];
+    }
     last.tangent = [...first.tangent];
     last.left = [...first.left];
   }
 
   const at = (s: number): RoadSample => {
     if (!Number.isFinite(s)) throw new RangeError("road: s must be finite");
-    if (closed && s === length) return samples[samples.length - 1];
     const c = closed ? ((s % length) + length) % length : clamp(s, 0, length);
+    if (c === 0) return samples[0];
     if (c === samples[samples.length - 1].s) return samples[samples.length - 1];
     let lo = 0;
     let hi = samples.length - 1;

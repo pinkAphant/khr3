@@ -100,3 +100,27 @@ console.log(path.at(path.length / 2).tangent, maxGrade(path));
 ```
 
 The spline `Road` takes a half-width in meters. Repeat the first point at the end for a closed path. Stations wrap on closed paths and clamp on open ones. `growRoad(seed, options)` generates a path from length, halfWidth, controlSpacing, maxTurn, maxGrade and hilliness. Use `seedFrom` to convert a name to a seed and `childSeed` for independent random streams.
+
+## Extrude walls and place modular barriers
+
+```ts
+import { extrudeRoadWall, placeRoadBarriers, roadJunctionGaps } from "@khr3/roads";
+
+const gaps = roadJunctionGaps(host, network.junctions);
+const wall = extrudeRoadWall(host, {
+  profile: [[0, 0], [0.4, 0], [0.4, 0.85], [0, 0.85]],
+  profileClosed: true,
+  side: "both",
+  gaps,
+});
+const barriers = placeRoadBarriers(host, {
+  side: "both",
+  length: 3.0,
+  boxHalfExtents: [0.25, 0.45, 1.45],
+  gaps,
+});
+```
+
+- `roadJunctionGaps(road, junctions)` — computes open `[from, to]` station intervals trimmed by network junctions along `road`.
+- `extrudeRoadWall(road, options)` — sweeps a 2D `[outward, up]` profile along `"left"`, `"right"`, or `"both"` pavement edges, skipping `gaps` / `junctions`, sealing open span caps when `caps !== false`, and emitting indexed `{ positions, normals, uvs, indices, hulls }` ready for rendering and Rapier `ConvexHullCollider` spans.
+- `placeRoadBarriers(road, options)` — places non-overlapping modular barrier OBBs (`{ position, quaternion, length, boxHalfExtents, side, s }`) along banked or curved roads (including closed loops), automatically widening inner-curve pitch and pruning overlaps.

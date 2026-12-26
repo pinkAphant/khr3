@@ -55,4 +55,4 @@ export function Prop({ fixed = false }: { fixed?: boolean }) {
 
 - `<KhrGlb src={...} />` — loads a `.glb` via `GLTFLoader` and mounts its visual nodes, rigid bodies, colliders, trigger sensors, and impulse joints.
 - `<KhrScene asset={...} fixed? density? onAsset? />` — mounts an already-parsed `KhrParsedAsset`, supporting `fixed` and `density` overrides plus Rapier collision and sensor callbacks.
-- `<KhrCollider />` and `<KhrJoint />` — mount individual parsed KHR colliders (including two-radius tapered capsules via `Ball + RoundCone`) or joints onto your own `<RigidBody />` refs.
+- `<KhrCollider />` and `<KhrJoint />` — mount individual parsed KHR colliders (including two-radius tapered capsules via `Ball + RoundCone`) or joints onto your own `<RigidBody />` refs. In Rapier 0.19, `JointData.revolute` and `JointData.prismatic` share a single local axis/frame across both bodies, so bounded revolute, prismatic, and position-targeted joints require co-aligned body rest orientations (unbounded revolute bodies may differ only by rotation around the hinge axis).

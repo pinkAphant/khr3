@@ -11,6 +11,8 @@ import {
   extrudeRoadWall,
   placeRoadBarriers,
   roadJunctionGaps,
+  seedFrom,
+  childSeed,
 } from "../dist/index.js";
 
 const WALL = [[0, 0], [0.4, 0], [0.4, 0.8], [0, 0.8]];
@@ -320,5 +322,56 @@ test("6. banked straight ramps and curved turns triangulate with exact XZ mirror
       const bx = net.positions[c] - net.positions[a], bz = net.positions[c + 2] - net.positions[a + 2];
       assert.ok(az * bx - ax * bz > 0);
     }
+  }
+});
+
+test("7. concave curved-host T-junctions, periodic closed-loop at(length).s === 0, closed barrier non-overlap, and seed exports", () => {
+  // 1. seedFrom & childSeed re-exported cleanly
+  const s0 = seedFrom("metropolis-loop");
+  assert.equal(typeof s0, "number");
+  assert.notEqual(childSeed(s0, "north"), childSeed(s0, "south"));
+
+  // 2. Concave curved host road T-junction triangulates cleanly via ear-clipping on the outer concave arc
+  const curvedHost = connectRoad([[-3, 0, 0], [3, 0, 0]], [[37, 0, 40], [43, 0, 40]]);
+  const midS = curvedHost.length * 0.5;
+  const sec = curvedHost.at(midS);
+  // Branch exits from the inner ("right") side so the uninterrupted "left" outer arc bows past host.at(midS).pos
+  const outR = [sec.pos[0] - sec.left[0] * 35, 0, sec.pos[2] - sec.left[2] * 35];
+  const rightEnd = [
+    [outR[0] - sec.tangent[0] * 3, 0, outR[2] - sec.tangent[2] * 3],
+    [outR[0] + sec.tangent[0] * 3, 0, outR[2] + sec.tangent[2] * 3],
+  ];
+  const branchR = connectBranch(curvedHost, "right", midS - 4, midS + 4, rightEnd);
+  const netR = buildRoadNetwork([curvedHost, branchR.branch], [branchR]);
+  assert.ok(netR.indices.length >= 60);
+
+  // 3. Closed-loop spline road wraps at(loop.length).s === 0 with smooth seam tangent & non-overlapping barriers
+  const loopPts = [
+    [0, 0, 0],
+    [25, 0, 0],
+    [25, 0, 25],
+    [0, 0, 25],
+    [0, 0, 0],
+  ];
+  const loop = roadFromPoints(loopPts, 3, 0.5);
+  assert.equal(loop.closed, true);
+  assert.equal(loop.at(loop.length).s, 0);
+  assert.equal(loop.at(0).s, 0);
+  const tNeg = loop.at(loop.length - 0.02).tangent;
+  const tPos = loop.at(0.02).tangent;
+  assert.ok(tNeg[0] * tPos[0] + tNeg[2] * tPos[2] > 0.999, "closed-loop seam tangent must be continuous");
+
+  const loopBarriers = placeRoadBarriers(loop, {
+    side: "both",
+    length: 3.0,
+    boxHalfExtents: [0.25, 0.45, 1.45],
+  });
+  for (const side of ["left", "right"]) {
+    const onSide = loopBarriers.filter((b) => b.side === side);
+    assert.ok(onSide.length >= 10);
+    const first = onSide[0];
+    const last = onSide[onSide.length - 1];
+    const centerDist = Math.hypot(first.position[0] - last.position[0], first.position[2] - last.position[2]);
+    assert.ok(centerDist >= 2.8, `closed-loop seam barriers overlapped: dist=${centerDist}`);
   }
 });

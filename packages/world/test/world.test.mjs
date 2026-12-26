@@ -601,3 +601,68 @@ test("11. River boundary clip preserves exit direction, tilted groundTerrainPose
     assert.ok(d >= s.footprintRadius - 1e-3, `Corridor prop spilled onto road: dist=${d}, footR=${s.footprintRadius}`);
   }
 });
+
+test("12. Open-terminal road & river grading tapers cleanly without flat pavement overhang and populateWorld is key-order invariant", () => {
+  const cols = 61, rows = 61, spacing = 1;
+  const tile = { originX: -30, originZ: -30, columns: cols, rows, spacing, heights: new Float32Array(cols * rows) };
+  const deadEnd = connectRoad([[-3, 4, -5], [3, 4, -5]], [[-3, 4, 10], [3, 4, 10]]);
+  gradeTerrainAlongRoad(tile, deadEnd, { shoulderWidth: 2, maxSlope: 1, padCellDiagonal: false });
+  // Directly past terminal s = length (z = 12, 2 m beyond z = 10), flat pavement height (4.0) is NOT held as a semicircular pad (unclamped radial dist=2 <= halfWidth=3 would leave height=4.000); instead it slopes monotonically down along the quintic shoulder ramp (dynamicRun = 2 + 3.92/0.45 = 10.71 m, ending at z ≈ 20.7)
+  assert.ok(height(tile, 0, 12) < 3.85 && height(tile, 0, 17) < 1.0, `Expected shoulder slope past terminal z=10, got z12=${height(tile, 0, 12)}, z17=${height(tile, 0, 17)}`);
+  assert.equal(height(tile, 0, 22), 0);
+  assert.equal(height(tile, 0, -17), 0);
+  // Mid-road deck is graded at y = 4
+  assert.ok(Math.abs(height(tile, 0, 2) - 4) < 0.05);
+
+  const riverTile = { originX: -30, originZ: -30, columns: cols, rows, spacing, heights: new Float32Array(cols * rows).fill(5) };
+  const river = riverFromPoints(riverTile, [[0, -5], [0, 10]], { initialHalfWidth: 2.5, initialDepth: 1.5 });
+  carveRiverBed(riverTile, river, { bankWidth: 2, padCellDiagonal: false });
+  assert.equal(river.waterAt(0, -5.5), null, "waterAt must not flood upstream past s = 0");
+  assert.equal(river.waterAt(0, 10.5), null, "waterAt must not flood downstream past s = length");
+  assert.equal(height(riverTile, 0, -12), 5);
+  assert.ok(river.waterAt(0, 2) !== null);
+
+  // Key-order invariance in populateWorld across reversed corridor & biome object key insertion order
+  const roadA = connectRoad([[-2, 0, -15], [2, 0, -15]], [[-2, 0, 15], [2, 0, 15]]);
+  const roadB = connectRoad([[-15, 0, 2], [-15, 0, -2]], [[15, 0, 2], [15, 0, -2]]);
+  const flat = { originX: -30, originZ: -30, columns: cols, rows, spacing, heights: new Float32Array(cols * rows) };
+  const sampleBiome = (x) => (x < 0 ? "forest" : "meadow");
+  const pop1 = populateWorld(flat, {
+    seed: 99,
+    sampleBiome,
+    corridors: { alpha: roadA, beta: roadB },
+    zones: [
+      { zone: "shop", corridor: "alpha", biomes: { forest: 1, meadow: 1 }, frontage: [4, 6], depth: [4, 6] },
+      { zone: "shop", corridor: "beta", biomes: { forest: 1, meadow: 1 }, frontage: [4, 6], depth: [4, 6] },
+    ],
+    archetypes: [
+      {
+        archetype: "lamp",
+        grounding: { baseRadius: 0.4, skirtDepth: 0.2 },
+        clearanceRadius: 0.8,
+        placement: { mode: "wilderness", minSpacing: 4 },
+        biomes: { forest: { density: 20 }, meadow: { density: 20 } },
+      },
+    ],
+  });
+  const pop2 = populateWorld(flat, {
+    seed: 99,
+    sampleBiome,
+    corridors: { beta: roadB, alpha: roadA },
+    zones: [
+      { zone: "shop", corridor: "alpha", biomes: { meadow: 1, forest: 1 }, frontage: [4, 6], depth: [4, 6] },
+      { zone: "shop", corridor: "beta", biomes: { meadow: 1, forest: 1 }, frontage: [4, 6], depth: [4, 6] },
+    ],
+    archetypes: [
+      {
+        archetype: "lamp",
+        grounding: { baseRadius: 0.4, skirtDepth: 0.2 },
+        clearanceRadius: 0.8,
+        placement: { mode: "wilderness", minSpacing: 4 },
+        biomes: { meadow: { density: 20 }, forest: { density: 20 } },
+      },
+    ],
+  });
+  assert.deepEqual(pop1.lots, pop2.lots);
+  assert.deepEqual(pop1.slots, pop2.slots);
+});

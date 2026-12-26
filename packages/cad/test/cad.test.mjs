@@ -5,6 +5,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { BoxGeometry, SphereGeometry, CylinderGeometry, CapsuleGeometry, Group, Mesh } from 'three';
 import {
+  createKhrAsset,
   panelSolid,
   panelCells,
   dragLandmark,
@@ -165,4 +166,32 @@ test('cadValue, dragCadParam, primitiveCollider, panelCells and profileSolid uph
   });
   assert.equal(disk.colliders.length, 1);
   assert.equal(disk.colliders[0].shape.type, 'cylinder');
+});
+
+test('root README Doorway quick-start compiles and exports valid KHR .glb bytes', async () => {
+  const asset = createKhrAsset('Doorway');
+  const frameSolid = profileSolid({
+    name: 'Frame',
+    depthM: 0.12,
+    densityKgM3: 700,
+    profile: { kind: 'door', widthM: 1.1, heightM: 2.2, openingWidthM: 0.9, openingHeightM: 2.05 },
+  });
+  asset.addBody('Frame', { motion: 'fixed', solid: frameSolid });
+  asset.addBody('Door', {
+    position: [-0.45, -0.075, 0],
+    motion: 'dynamic',
+    density: 600,
+    parts: [{ name: 'Leaf', shape: { type: 'box', size: [0.88, 2.03, 0.04] }, position: [0.44, 0, 0] }],
+    joint: {
+      connectedNodeName: 'Frame',
+      ...drivenAxis({ kind: 'revolute', axis: [0, 1, 0], limits: [0, Math.PI * 0.6], stiffness: 40, damping: 8 }),
+    },
+  });
+
+  const compiled = asset.compile();
+  assert.equal(compiled.bodies.length, 2);
+  assert.equal(compiled.joints.length, 1);
+  const glbBytes = await asset.toGlb();
+  assert.ok(glbBytes.byteLength > 200);
+  frameSolid.geometry.dispose();
 });

@@ -48,4 +48,8 @@ Use `compileKhrScene(scene, specs, sceneExtras)` when you want the same `KhrPars
 | `decomposeTaperedCapsule(height, rBottom, rTop)` | Decompose a two-radius `KHR_implicit_shapes` capsule into an exact `Ball + RoundCone` pair and closed-form mass properties. |
 | `polyhedronMassProperties(positions, indices, density?)` | Exact divergence-theorem volume, center of mass, and principal inertia `(inertiaDiagonal, inertiaOrientation)` for a closed triangle mesh. |
 | `combineRigidMassProperties(parts)` | Parallel-axis (Steiner) composition and 3×3 Jacobi diagonalization across rigid parts. |
-| `bakeKhrClearance(glbOrAsset, options?)` | Compute resting and joint-swept OBB clearance envelopes across revolute and prismatic limits. |
+| `bakeKhrClearance(asset, options?)` | Compute resting and joint-swept OBB clearance envelopes across revolute and prismatic limits on a `KhrParsedAsset`. |
+
+## Joint rest-frame contract
+
+In Rapier 0.19, `JointData.revolute` and `JointData.prismatic` share one local axis/frame across both connected bodies. Accordingly, `readScene` requires bounded revolute, prismatic, and position-targeted motor joints to share co-aligned body rest orientations (unbounded revolute joints may differ strictly by rotation around the hinge axis itself).

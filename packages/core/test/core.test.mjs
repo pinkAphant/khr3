@@ -12,6 +12,7 @@ import {
   createHeadlessTexturePlugin,
   decomposeTaperedCapsule,
   diagonalizeSymmetricInertia,
+  disposeSceneResources,
   ensureHeadlessFileReader,
   exportKhrGlb,
   extractColliderBuffers,
@@ -1424,4 +1425,76 @@ test("core 16: diagonalizeSymmetricInertia, scalePrincipalInertia, polyhedronMas
   for (let i = 0; i < 9; i++) {
     assert.ok(Math.abs(actual.elements[i] - expected.elements[i]) < 1e-13);
   }
+});
+
+test("core 29: matrixAutoUpdate=false parity, negative sy roundHullMassProperties, empty trimesh guard, and disposeSceneResources", async () => {
+  // 1. compileKhrScene serializes decomposed matrix when matrixAutoUpdate === false
+  const root = new THREE.Scene();
+  const manual = new THREE.Mesh(new THREE.BoxGeometry(1, 1, 1));
+  manual.name = "ManualBody";
+  manual.matrixAutoUpdate = false;
+  manual.matrix.compose(
+    new THREE.Vector3(4, 5, 6),
+    new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(0, 1, 0), Math.PI * 0.5),
+    new THREE.Vector3(1, 1, 1),
+  );
+  root.add(manual);
+
+  const specs = [{ node: manual, motion: { mass: 10 }, collider: { shape: { type: "box", size: [1, 1, 1] } } }];
+  const inMem = compileKhrScene(root, specs);
+  const roundTrip = await loadKhrGlb(await exportKhrGlb(root, specs));
+  assert.deepEqual(
+    inMem.bodies[0].position.toArray().map((v) => Math.round(v * 1e5) / 1e5),
+    [4, 5, 6],
+  );
+  assert.ok(inMem.bodies[0].rotation.angleTo(roundTrip.bodies[0].rotation) < 1e-5);
+
+  // 2. roundHullMassProperties preserves signed sy on centerY for mirrored tapered shapes
+  const posMp = roundHullMassProperties({ type: "cylinder", height: 2, radiusBottom: 1.2, radiusTop: 0.4 }, 1, 2, 1);
+  const negMp = roundHullMassProperties({ type: "cylinder", height: 2, radiusBottom: 1.2, radiusTop: 0.4 }, 1, -2, 1);
+  assert.ok(posMp.centerY < 0 && negMp.centerY > 0);
+  assert.ok(Math.abs(negMp.centerY + posMp.centerY) < 1e-12);
+
+  // 3. extractColliderBuffers rejects zero-index trimesh instead of passing empty Uint32Array(0)
+  const emptyIdxGeo = new THREE.BufferGeometry();
+  emptyIdxGeo.setAttribute("position", new THREE.Float32BufferAttribute([0, 0, 0, 1, 0, 0, 0, 1, 0], 3));
+  emptyIdxGeo.setIndex([]);
+  const emptyMesh = new THREE.Mesh(emptyIdxGeo);
+  const emptyScene = new THREE.Scene();
+  emptyScene.add(emptyMesh);
+  const fakeAsset = { scene: emptyScene, nodes: new Map([[0, { source: emptyMesh }]]), meshes: new Map() };
+  const bufErr = extractColliderBuffers(
+    { scale: new THREE.Vector3(1, 1, 1), data: { geometry: { node: 0, convexHull: false } } },
+    fakeAsset,
+  );
+  assert.equal(bufErr, "empty collider trimesh");
+
+  // 4. disposeSceneResources disposes detached dynamic body meshes while preserving HIDDEN_COLLIDER_MATERIAL singleton
+  const colOnlyMesh = new THREE.Mesh(new THREE.BoxGeometry(0.5, 0.5, 0.5));
+  colOnlyMesh.name = "HiddenCol";
+  colOnlyMesh.userData.khrColliderOnly = true;
+  hideColliderOnly(colOnlyMesh);
+  manual.add(colOnlyMesh);
+  const assetWithHidden = compileKhrScene(root, specs);
+  let bodyGeoDisposed = false;
+  let hiddenMatDisposed = false;
+  const detachedMesh = assetWithHidden.bodies[0].object;
+  detachedMesh.geometry.addEventListener("dispose", () => {
+    bodyGeoDisposed = true;
+  });
+  const hiddenMat = assetWithHidden.bodies[0].object.getObjectByName("HiddenCol").material;
+  const origDispose = hiddenMat.dispose;
+  hiddenMat.dispose = () => {
+    hiddenMatDisposed = true;
+  };
+  try {
+    disposeSceneResources(assetWithHidden);
+  } finally {
+    hiddenMat.dispose = origDispose;
+  }
+  assert.equal(bodyGeoDisposed, true, "detached dynamic body geometry must be disposed");
+  assert.equal(hiddenMatDisposed, false, "shared HIDDEN_COLLIDER_MATERIAL singleton must survive disposeSceneResources");
+  manual.geometry.dispose();
+  colOnlyMesh.geometry.dispose();
+  emptyIdxGeo.dispose();
 });

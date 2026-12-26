@@ -27,6 +27,7 @@ asset.addBody("Frame", {
   solid: profileSolid({
     name: "Frame",
     depthM: 0.12,
+    densityKgM3: 700,
     profile: { kind: "door", widthM: 1.1, heightM: 2.2, openingWidthM: 0.9, openingHeightM: 2.05 },
   }),
 });
@@ -37,7 +38,7 @@ asset.addBody("Door", {
   parts: [{ name: "Leaf", shape: { type: "box", size: [0.88, 2.03, 0.04] }, position: [0.44, 0, 0] }],
   joint: {
     connectedNodeName: "Frame",
-    ...drivenAxis({ kind: "revolute", axis: [0, 1, 0], limits: [0, Math.PI * 0.6] }),
+    ...drivenAxis({ kind: "revolute", axis: [0, 1, 0], limits: [0, Math.PI * 0.6], stiffness: 40, damping: 8 }),
   },
 });
 

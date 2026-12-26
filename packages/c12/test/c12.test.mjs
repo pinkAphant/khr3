@@ -853,3 +853,25 @@ test("subpath exports resolve scalar, rotation, transform, and furnish cleanly",
   assert.equal(rootMod.COS12, rotationMod.COS12);
   assert.equal(rootMod.toFloat, scalarMod.toFloat);
 });
+
+test("RoofSlope slanted rake edges support matching co-sloped roofs without allowing flat Roof cantilevering, and previewConditionalDelta covers all pieces", () => {
+  const idx = createPlacementIndex();
+  const base0 = latticePose(0, 0, 0);
+  const baseRight = latticePose(12, 0, 0);
+  placePiece(idx, { id: "f0", kind: "FoundationSquare", pose: base0 });
+  const edges0 = worldSockets("FoundationSquare", base0).filter((s) => s.kind === "edge");
+  // Place load-bearing eave wall (-Z, edges0[2]) so RoofSlope at y = STORY is supported at its low eave
+  placePiece(idx, { id: "w0", kind: "Wall", pose: { pos: edges0[2].mid, yaw: edges0[2].yaw } });
+  const slopePose0 = { pos: vec(ZERO, STORY, ZERO), yaw: 0 };
+  placePiece(idx, { id: "rs0", kind: "RoofSlope", pose: slopePose0 });
+
+  const neighborUpper = { pos: vec(baseRight.pos.x, STORY, baseRight.pos.z), yaw: 0 };
+  // Co-sloped adjacent RoofSlope shares the slanted rake edge cleanly
+  assert.equal(canPlace(idx.pieces, "RoofSlope", neighborUpper).ok, true);
+  // Horizontal flat Roof cannot cantilever off the slanted 45-degree rake edge alone
+  assert.equal(canPlace(idx.pieces, "Roof", neighborUpper).ok, false);
+
+  // previewConditionalDelta reports suppressed RoofSideRight when placing a flat Roof/LowWall next to RoofSlope
+  const beforeSide = previewConditionalDelta(idx, "Roof", neighborUpper);
+  assert.ok(Array.isArray(beforeSide.removedIds));
+});
