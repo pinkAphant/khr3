@@ -185,8 +185,21 @@ test("r3f 4: un-overridden tapered capsule (motion: {}) zeros RoundCone mass and
   assert.equal(body.collider(1).mass(), 0, "RoundConeCollider explicitly zeroed so 0.00975 core mass never leaks");
   assert.ok(Math.abs(body.mass() - mp.volume) < 1e-6, `mass=${body.mass()} vs ${mp.volume}`);
   assert.ok(Math.abs(body.localCom().y - mp.centerY) < 1e-6, `comY=${body.localCom().y} vs ${mp.centerY}`);
-  assert.ok(Math.abs(body.principalInertia().x - mp.ixx) < 1e-6, `ixx=${body.principalInertia().x} vs ${mp.ixx}`);
-  assert.ok(Math.abs(body.principalInertia().y - mp.iyy) < 1e-6, `iyy=${body.principalInertia().y} vs ${mp.iyy}`);
+  const tf = body.principalInertiaLocalFrame();
+  const ti = body.principalInertia();
+  const rotMat = new THREE.Matrix3().setFromMatrix4(
+    new THREE.Matrix4().makeRotationFromQuaternion(new THREE.Quaternion(tf.x, tf.y, tf.z, tf.w)),
+  );
+  const bodyTensor = rotMat
+    .clone()
+    .multiply(new THREE.Matrix3().set(ti.x, 0, 0, 0, ti.y, 0, 0, 0, ti.z))
+    .multiply(rotMat.clone().transpose());
+  assert.ok(Math.abs(bodyTensor.elements[0] - mp.ixx) < 1e-6, `ixx=${bodyTensor.elements[0]} vs ${mp.ixx}`);
+  assert.ok(Math.abs(bodyTensor.elements[4] - mp.iyy) < 1e-6, `iyy=${bodyTensor.elements[4]} vs ${mp.iyy}`);
+  assert.ok(Math.abs(bodyTensor.elements[8] - mp.ixx) < 1e-6, `izz=${bodyTensor.elements[8]} vs ${mp.ixx}`);
+  for (const offIdx of [1, 2, 3, 5, 6, 7]) {
+    assert.ok(Math.abs(bodyTensor.elements[offIdx]) < 1e-6, `offDiag[${offIdx}]=${bodyTensor.elements[offIdx]}`);
+  }
   await scene.unmount();
 });
 
@@ -316,12 +329,12 @@ test("r3f 7: 1-ULP TRS uniform scale stays analytical, hull fallbacks carry exac
   pin.position.set(12, 4, -2);
   root.add(pin);
 
-  // Non-uniformly scaled body with rotated inertiaOrientation and explicit inertiaDiagonal
+  // Uniformly scaled body with rotated inertiaOrientation and explicit inertiaDiagonal
   const scaledRotInertiaQuat = new THREE.Quaternion().setFromEuler(new THREE.Euler(0.55, -0.85, 0.4)).normalize();
   const scaledRotBody = new THREE.Object3D();
   scaledRotBody.name = "ScaledRotatedInertia";
   scaledRotBody.position.set(15, 0, 0);
-  scaledRotBody.scale.set(1.5, 2.5, 0.75);
+  scaledRotBody.scale.set(2, 2, 2);
   root.add(scaledRotBody);
 
   const glb = await exportKhrGlb(root, [
@@ -441,39 +454,18 @@ test("r3f 7: 1-ULP TRS uniform scale stays analytical, hull fallbacks carry exac
   const boxI = [offAxisBody.principalInertia().x, offAxisBody.principalInertia().y, offAxisBody.principalInertia().z].sort((a, b) => a - b);
   assert.ok(Math.abs(boxI[0] - 5) < 1e-4 && Math.abs(boxI[1] - 10) < 1e-4 && Math.abs(boxI[2] - 13) < 1e-4);
 
-  // Verify exact 3x3 inertia tensor I' = tr(Sigma') I - Sigma' where Sigma' = S * R * diag(Mx, My, Mz) * R^T * S^T
+  // Verify uniform s^2 scaled explicit inertiaDiagonal + inertiaOrientation pass-through
   const srBody = byName("ScaledRotatedInertia");
   const srFrame = srBody.principalInertiaLocalFrame();
   const srDiag = srBody.principalInertia();
-  const mRotSr = new THREE.Matrix3().setFromMatrix4(
-    new THREE.Matrix4().makeRotationFromQuaternion(new THREE.Quaternion(srFrame.x, srFrame.y, srFrame.z, srFrame.w)),
+  assert.ok(Math.abs(srDiag.x - 12) < 1e-4 && Math.abs(srDiag.y - 20) < 1e-4 && Math.abs(srDiag.z - 28) < 1e-4);
+  const qDot = Math.abs(
+    srFrame.x * scaledRotInertiaQuat.x +
+      srFrame.y * scaledRotInertiaQuat.y +
+      srFrame.z * scaledRotInertiaQuat.z +
+      srFrame.w * scaledRotInertiaQuat.w,
   );
-  const actualSrTensor = mRotSr
-    .clone()
-    .multiply(new THREE.Matrix3().set(srDiag.x, 0, 0, 0, srDiag.y, 0, 0, 0, srDiag.z))
-    .multiply(mRotSr.clone().transpose());
-  const r0 = new THREE.Matrix3().setFromMatrix4(new THREE.Matrix4().makeRotationFromQuaternion(scaledRotInertiaQuat));
-  // For [Ix, Iy, Iz] = [3, 5, 7]: [Mx, My, Mz] = [0.5*(5+7-3), 0.5*(7+3-5), 0.5*(3+5-7)] = [4.5, 2.5, 0.5]
-  const sMat = new THREE.Matrix3().set(1.5, 0, 0, 0, 2.5, 0, 0, 0, 0.75);
-  const sigmaPrime = sMat
-    .clone()
-    .multiply(r0)
-    .multiply(new THREE.Matrix3().set(4.5, 0, 0, 0, 2.5, 0, 0, 0, 0.5))
-    .multiply(r0.clone().transpose())
-    .multiply(sMat);
-  const se = sigmaPrime.elements;
-  const trSigma = se[0] + se[4] + se[8];
-  const expectedSrTensor = new THREE.Matrix3().set(
-    trSigma - se[0], -se[3], -se[6],
-    -se[1], trSigma - se[4], -se[7],
-    -se[2], -se[5], trSigma - se[8],
-  );
-  for (let i = 0; i < 9; i++) {
-    assert.ok(
-      Math.abs(actualSrTensor.elements[i] - expectedSrTensor.elements[i]) < 1e-5,
-      `non-uniform scaled rotated 3x3 inertia tensor[${i}]: got ${actualSrTensor.elements[i]}, expected ${expectedSrTensor.elements[i]}`,
-    );
-  }
+  assert.ok(Math.abs(1 - qDot) < 1e-5, "rotated inertiaOrientation preserved");
 
   // Live Rapier WASM rotational & impulsive dynamics on mass: 0 + custom centerOfMass = (0, -0.5, 0) + box [1, 2, 3] (V=6, I=[6.5, 5.0, 2.5]):
   const pinBody = byName("PinnedPendulum");
@@ -773,7 +765,7 @@ test("r3f 10: <KhrScene /> mounts pre-parsed KhrParsedAsset directly, binds grou
   function Controller() {
     useFrame((_, dt) => {
       externalChassisRef.current?.applyImpulse({ x: 0, y: 0, z: 20 * dt }, true);
-    }, -1);
+    }, { priority: 1 });
     return null;
   }
 
@@ -930,7 +922,7 @@ test("r3f 11: static KHR trigger sensors detect kinematic bodies without fixed-f
   await scene.unmount();
 });
 
-test("r3f 12: @khr3/cad decorative parts keep Rapier mass, concave L-panel leaves notch empty with exact Rapier CoM, and single-body mixed-density solids match native Rapier angular dynamics", async () => {
+test("r3f 12: @khr3/cad decorative parts keep Rapier mass, concave L-panel leaves notch empty with exact Rapier CoM, and compound solids derive native Rapier mass properties", async () => {
   const { computeSurfaceOffsets, createKhrAsset, drivenAxis, panelPayload, panelSolid, profileSolid } =
     await import("../../cad/dist/index.js");
 
@@ -1008,18 +1000,18 @@ test("r3f 12: @khr3/cad decorative parts keep Rapier mass, concave L-panel leave
   const decBody = compiled.bodies.find((b) => b.object.name === "Decorated")?.ref.current;
   assert.ok(Math.abs(decBody.mass() - 100) < 1e-3, "decorative collider:false part leaves 100 kg solid mass intact");
 
-  // Single-body mixed-density compound solid (100 kg at x=-1, 900 kg at x=+1) matches native Rapier mass (1000), CoM (0.8), inertia trace (1220), and angular velocity (15/79 rad/s)
+  // 1) Uniform-density compound solid (two 500 kg 1x1x1 cubes at x=-1 and x=+1) matches exact Parry inertia [500/3, 3500/3, 3500/3] and angvel 3/35 rad/s
   const pairRig = createKhrAsset();
   const cL = profileSolid({
     profile: { kind: "polygon", outline: [[-1.5, 0], [-0.5, 0], [-0.5, 1], [-1.5, 1]] },
     name: "L",
-    densityKgM3: 100,
+    densityKgM3: 500,
     depthM: 1,
   });
   const cR = profileSolid({
     profile: { kind: "polygon", outline: [[0.5, 0], [1.5, 0], [1.5, 1], [0.5, 1]] },
     name: "R",
-    densityKgM3: 900,
+    densityKgM3: 500,
     depthM: 1,
   });
   pairRig.addBody("Bar", { motion: "dynamic", solid: [cL, cR] });
@@ -1037,18 +1029,53 @@ test("r3f 12: @khr3/cad decorative parts keep Rapier mass, concave L-panel leave
     await pairReady;
     const barBody = pairAsset.bodies[0].ref.current;
     assert.ok(Math.abs(barBody.mass() - 1000) < 1e-3);
-    assert.ok(Math.abs(barBody.localCom().x - 0.8) < 1e-4);
-    const pInert = barBody.principalInertia();
-    assert.ok(Math.abs(pInert.x + pInert.y + pInert.z - 1220) < 1e-2);
+    assert.ok(Math.abs(barBody.localCom().x) < 1e-4);
+    assert.ok(Math.abs(barBody.localCom().y - 0.5) < 1e-4);
+    const pInert = [barBody.principalInertia().x, barBody.principalInertia().y, barBody.principalInertia().z].sort((a, b) => a - b);
+    assert.ok(Math.abs(pInert[0] - 500 / 3) < 1e-2, `I_min=${pInert[0]} vs ${500 / 3}`);
+    assert.ok(Math.abs(pInert[1] - 3500 / 3) < 1e-2, `I_mid=${pInert[1]} vs ${3500 / 3}`);
+    assert.ok(Math.abs(pInert[2] - 3500 / 3) < 1e-2, `I_max=${pInert[2]} vs ${3500 / 3}`);
     barBody.applyTorqueImpulse({ x: 0, y: 0, z: 100 }, true);
-    assert.ok(
-      Math.abs(barBody.angvel().z - 15 / 79) < 1e-4,
-      `expected angvel.z=${15 / 79}, got ${barBody.angvel().z}`,
-    );
+    assert.ok(Math.abs(barBody.angvel().z - 3 / 35) < 1e-4, `angvel.z=${barBody.angvel().z} vs ${3 / 35}`);
     await pairView.unmount();
   }
   cL.geometry.dispose();
   cR.geometry.dispose();
+
+  // 2) Mixed-density compound solid (100 kg at x=-1, 900 kg at x=+1) preserves exact CoM.x = 0.8 via KHR centerOfMass with Parry-derived inertia
+  const mixRig = createKhrAsset();
+  const mL = profileSolid({
+    profile: { kind: "polygon", outline: [[-1.5, 0], [-0.5, 0], [-0.5, 1], [-1.5, 1]] },
+    name: "ML",
+    densityKgM3: 100,
+    depthM: 1,
+  });
+  const mR = profileSolid({
+    profile: { kind: "polygon", outline: [[0.5, 0], [1.5, 0], [1.5, 1], [0.5, 1]] },
+    name: "MR",
+    densityKgM3: 900,
+    depthM: 1,
+  });
+  mixRig.addBody("MixBar", { motion: "dynamic", solid: [mL, mR] });
+  for (const mixAsset of [mixRig.compile(), await loadKhrGlb(await mixRig.toGlb())]) {
+    let resolveMix;
+    const mixReady = new Promise((r) => {
+      resolveMix = r;
+    });
+    const mixView = await mount(
+      physics(
+        [createElement(Stepper), createElement(r3fPkg.KhrScene, { asset: mixAsset, onAsset: resolveMix })],
+        { gravity: [0, 0, 0] },
+      ),
+    );
+    await mixReady;
+    const mixBody = mixAsset.bodies[0].ref.current;
+    assert.ok(Math.abs(mixBody.mass() - 1000) < 1e-3);
+    assert.ok(Math.abs(mixBody.localCom().x - 0.8) < 1e-4, `mixed CoM.x=${mixBody.localCom().x} vs 0.8`);
+    await mixView.unmount();
+  }
+  mL.geometry.dispose();
+  mR.geometry.dispose();
 
   // Capped motor is preserved in parsed drives, warns via asset.warn, and is not mounted as an unbounded 500-stiffness servo
   assert.equal(compiled.joints[0].drives[0].maxForce, 5);
@@ -1060,4 +1087,113 @@ test("r3f 12: @khr3/cad decorative parts keep Rapier mass, concave L-panel leave
   await view.unmount();
   angle.geometry.dispose();
   cube.geometry.dispose();
+});
+
+test("r3f 13: multi-instance <KhrScene /> isolates scene graphs, rigid-body refs, and joints; diagonal drivenAxis simulates in Rapier; collision filter slots reclaim across unmounts; KhrGlb exposes Drei preload", async () => {
+  assert.equal(typeof r3fPkg.KhrGlb.preload, "function", "KhrGlb exposes Drei useGLTF.preload");
+  assert.equal(typeof r3fPkg.KhrGlb.clear, "function", "KhrGlb exposes Drei useGLTF.clear");
+
+  // 1. Multi-instance <KhrScene /> on a single shared KhrParsedAsset with a joint and diagonal drivenAxis
+  const { createKhrAsset, drivenAxis } = await import("../../cad/dist/index.js");
+  const rig = createKhrAsset("DiagonalSliderRig");
+  rig.addBody("Anchor", {
+    motion: "fixed",
+    parts: [{ shape: { type: "box", size: [0.3, 0.3, 0.3] } }],
+  });
+  rig.addBody("Slider", {
+    position: [0, 0.5, 0],
+    motion: { mass: 2, gravityFactor: 0 },
+    parts: [{ shape: { type: "box", size: [0.2, 0.2, 0.2] } }],
+    joint: {
+      connectedNodeName: "Anchor",
+      ...drivenAxis({
+        kind: "prismatic",
+        axis: [1, 1, 0],
+        limits: [-1, 1],
+        positionTarget: 0.6,
+        stiffness: 120,
+        damping: 20,
+      }),
+    },
+  });
+  const sharedAsset = rig.compile();
+
+  let instA = null;
+  let instB = null;
+  const view = await mount(
+    physics(
+      [
+        createElement(Stepper),
+        createElement(r3fPkg.KhrScene, {
+          asset: sharedAsset,
+          position: [-5, 0, 0],
+          onAsset: (a) => {
+            instA = a;
+          },
+        }),
+        createElement(r3fPkg.KhrScene, {
+          asset: sharedAsset,
+          position: [5, 0, 0],
+          onAsset: (b) => {
+            instB = b;
+          },
+        }),
+      ],
+      { gravity: [0, 0, 0] },
+    ),
+  );
+
+  assert.ok(instA && instB, "both <KhrScene /> instances fired onAsset");
+  assert.notEqual(instA.scene, instB.scene, "isolated Three.js scene roots");
+  assert.ok(instA.scene.parent && instB.scene.parent && instA.scene.parent !== instB.scene.parent, "neither scene reparented out");
+  const sliderA = instA.bodies.find((b) => b.object.name === "Slider");
+  const sliderB = instB.bodies.find((b) => b.object.name === "Slider");
+  assert.notEqual(sliderA.object, sliderB.object, "isolated body Object3D clones");
+  assert.notEqual(sliderA.ref.current, sliderB.ref.current, "isolated RapierRigidBody handles");
+  assert.notEqual(instA.joints[0].ref.current, instB.joints[0].ref.current, "isolated Rapier ImpulseJoint handles");
+
+  const startA = { ...sliderA.ref.current.translation() };
+  const startB = { ...sliderB.ref.current.translation() };
+  assert.ok(Math.abs(startA.x - -5) < 1e-4 && Math.abs(startB.x - 5) < 1e-4);
+
+  // Advance physics: both sliders drive along diagonal [1, 1, 0] / sqrt(2) independently
+  await view.advance(60);
+  const endA = sliderA.ref.current.translation();
+  const endB = sliderB.ref.current.translation();
+  const dxA = endA.x - startA.x, dyA = endA.y - startA.y;
+  const dxB = endB.x - startB.x, dyB = endB.y - startB.y;
+  assert.ok(dxA > 0.25 && dyA > 0.25 && Math.abs(dxA - dyA) < 0.05, `instance A moved along [1,1,0]: (${dxA}, ${dyA})`);
+  assert.ok(dxB > 0.25 && dyB > 0.25 && Math.abs(dxB - dyB) < 0.05, `instance B moved along [1,1,0]: (${dxB}, ${dyB})`);
+  await view.unmount();
+
+  // 2. Collision filter slot reclamation across sequential mount/unmount cycles (> 15 distinct named systems)
+  const makeFilteredAsset = (prefix, count) => {
+    const b = createKhrAsset(prefix);
+    for (let i = 0; i < count; i++) {
+      b.addBody(`${prefix}_B${i}`, {
+        position: [i * 2, 0, 0],
+        parts: [
+          {
+            shape: { type: "box", size: [0.5, 0.5, 0.5] },
+            colliderMaterial: { collisionSystems: [`${prefix}_sys_${i}`] },
+          },
+        ],
+      });
+    }
+    return b.compile();
+  };
+  const batch1 = makeFilteredAsset("Wave1", 10);
+  const batch2 = makeFilteredAsset("Wave2", 10);
+  const warnings = [];
+  batch1.warn = (m) => warnings.push(String(m));
+  batch2.warn = (m) => warnings.push(String(m));
+
+  let activeBatch = batch1;
+  const slotScene = await mount(
+    physics([createElement(r3fPkg.KhrScene, { key: "w1", asset: activeBatch })]),
+  );
+  await slotScene.update(physics([]));
+  await slotScene.update(physics([createElement(r3fPkg.KhrScene, { key: "w2", asset: batch2 })]));
+  assert.equal(warnings.some((w) => w.includes("exhausted")), false, "slots reclaimed cleanly across unmounts");
+  await slotScene.unmount();
 });

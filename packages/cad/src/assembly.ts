@@ -1,16 +1,13 @@
 import {
-  combineRigidMassProperties,
   compileKhrScene,
   exportKhrGlb,
   hideColliderOnly,
-  polyhedronMassProperties,
   roundHullMassProperties,
   type KhrColliderSpec,
   type KhrExportNodeSpec,
   type KhrImplicitShape,
   type KhrParsedAsset,
   type QuatTuple,
-  type RigidPartMassProps,
   type Vec3Tuple,
 } from '@khr3/core';
 import {
@@ -52,8 +49,6 @@ export interface KhrSolidPayload {
   volume?: number;
   mass?: number;
   centerOfMass?: Vec3;
-  inertiaDiagonal?: Vec3;
-  inertiaOrientation?: QuatTuple;
   material?: Material;
   name?: string;
 }
@@ -119,77 +114,18 @@ function isIdentityPose(pos?: readonly number[], quat?: readonly number[]): bool
   return Math.abs(q.w) >= 1 - 1e-12;
 }
 
-function implicitRigidPart(
-  shape: KhrImplicitShape,
-  density: number,
-  pos?: Vec3,
-  quat?: QuatTuple,
-): RigidPartMassProps | null {
-  if (shape.type === 'plane') return null;
-  const q = quat ? new Quaternion(quat[0], quat[1], quat[2], quat[3]).normalize() : new Quaternion(0, 0, 0, 1);
-  const p = pos ? new Vector3(pos[0], pos[1], pos[2]) : new Vector3(0, 0, 0);
-  if (shape.type === 'box') {
-    const [wx, wy, wz] = shape.size;
-    const mass = wx * wy * wz * density;
-    const k = mass / 12;
-    return {
-      mass,
-      centerOfMass: [p.x, p.y, p.z],
-      inertiaDiagonal: [k * (wy * wy + wz * wz), k * (wx * wx + wz * wz), k * (wx * wx + wy * wy)],
-      inertiaOrientation: [q.x, q.y, q.z, q.w],
-    };
+function implicitPartCentroid(shape: KhrImplicitShape, pos?: Vec3, quat?: QuatTuple): Vec3Tuple {
+  const px = pos?.[0] ?? 0;
+  const py = pos?.[1] ?? 0;
+  const pz = pos?.[2] ?? 0;
+  if (shape.type === 'plane' || shape.type === 'box' || shape.type === 'sphere' || shape.radiusTop === shape.radiusBottom) {
+    return [px, py, pz];
   }
-  const mp = roundHullMassProperties(shape);
-  const mass = mp.volume * density;
-  const com = new Vector3(0, mp.centerY, 0).applyQuaternion(q).add(p);
-  return {
-    mass,
-    centerOfMass: [com.x, com.y, com.z],
-    inertiaDiagonal: [mp.ixx * density, mp.iyy * density, mp.izz * density],
-    inertiaOrientation: [q.x, q.y, q.z, q.w],
-  };
-}
-
-function solidRigidPart(s: KhrSolidPayload): RigidPartMassProps | null {
-  if (s.mass === undefined || !Number.isFinite(s.mass) || !(s.mass >= 0)) return null;
-  if (s.centerOfMass && s.inertiaDiagonal) {
-    return {
-      mass: s.mass,
-      centerOfMass: s.centerOfMass,
-      inertiaDiagonal: s.inertiaDiagonal,
-      inertiaOrientation: s.inertiaOrientation,
-    };
-  }
-  if (s.colliders.length === 1) {
-    const only = s.colliders[0]!;
-    const shape = only.shape;
-    if (shape.type !== 'convexHull' && shape.type !== 'trimesh') {
-      const vol = implicitVolume(shape);
-      if (vol > 0) {
-        return implicitRigidPart(shape, s.mass / vol, only.localPosition, only.localQuaternion);
-      }
-    }
-  }
-  const posAttr = s.geometry.getAttribute('position');
-  const idxAttr = s.geometry.getIndex();
-  if (!posAttr || !idxAttr) return null;
-  const unitPoly = polyhedronMassProperties(
-    posAttr.array as ArrayLike<number>,
-    idxAttr.array as ArrayLike<number>,
-    1,
-  );
-  if (!(unitPoly.volume > 0)) return null;
-  const effDensity = s.mass / unitPoly.volume;
-  return {
-    mass: s.mass,
-    centerOfMass: s.centerOfMass ?? unitPoly.centerOfMass,
-    inertiaDiagonal: [
-      unitPoly.inertiaDiagonal[0] * effDensity,
-      unitPoly.inertiaDiagonal[1] * effDensity,
-      unitPoly.inertiaDiagonal[2] * effDensity,
-    ],
-    inertiaOrientation: unitPoly.inertiaOrientation,
-  };
+  const cy = roundHullMassProperties(shape).centerY;
+  if (!quat) return [px, py + cy, pz];
+  const q = new Quaternion(quat[0], quat[1], quat[2], quat[3]).normalize();
+  const c = new Vector3(0, cy, 0).applyQuaternion(q);
+  return [px + c.x, py + c.y, pz + c.z];
 }
 
 function colliderMaterialFields(
@@ -427,7 +363,9 @@ export function createKhrAsset(name = 'Asset'): KhrAssetBuilder {
         }
       }
 
-      // Compute and validate motion mass properties before mutating scene hierarchy or usedNames.
+      // Compute scalar motion.mass (and mass-weighted motion.centerOfMass when a single body mixes
+      // distinct densities, since KHR colliders carry no per-collider density field); rotational
+      // inertia tensor integration is always delegated natively to the physics engine's colliders.
       let motion: KhrExportNodeSpec['motion'] | undefined;
       if (options.motion === 'kinematic') {
         motion = { isKinematic: true };
@@ -466,59 +404,55 @@ export function createKhrAsset(name = 'Asset'): KhrAssetBuilder {
             densities.some((d) => Math.abs(d - densities[0]!) > 1e-6 * Math.max(1, densities[0]!));
 
           if (hasMixedDensities) {
-            const rigidParts: RigidPartMassProps[] = [];
+            let totalM = 0;
+            let wx = 0, wy = 0, wz = 0;
+            const addWeighted = (m: number, c: readonly [number, number, number]) => {
+              if (!(m > 0)) return;
+              totalM += m;
+              wx += m * c[0];
+              wy += m * c[1];
+              wz += m * c[2];
+            };
             for (const s of solids) {
-              const sp = solidRigidPart(s);
-              if (!sp) {
-                if (!base.inertiaDiagonal) {
+              if (s.mass === undefined || !Number.isFinite(s.mass) || !s.centerOfMass) {
+                if (!base.centerOfMass) {
                   throw new RangeError(
-                    `Body "${trimmed}" mixes densities across solids lacking closed indexed geometry or explicit inertiaDiagonal`,
+                    `Body "${trimmed}" mixes densities across solids lacking mass or centerOfMass`,
                   );
                 }
               } else {
-                rigidParts.push(sp);
+                addWeighted(s.mass, s.centerOfMass);
               }
             }
             for (const p of parts) {
               if (p.collider === false) continue;
               if (options.density === undefined) {
-                if (!base.inertiaDiagonal) {
+                if (!base.centerOfMass) {
                   throw new RangeError(`Body "${trimmed}" mixes solid and implicit parts without body density`);
                 }
               } else {
-                const rp = implicitRigidPart(p.shape, options.density, p.position, p.quaternion);
-                if (rp) rigidParts.push(rp);
+                addWeighted(implicitVolume(p.shape) * options.density, implicitPartCentroid(p.shape, p.position, p.quaternion));
               }
             }
             for (const col of rawExtraColliders) {
               if (col.shape.type === 'convexHull' || col.shape.type === 'trimesh') {
-                if (!base.inertiaDiagonal) {
-                  throw new RangeError(
-                    `Body "${trimmed}" mixes raw mesh colliders across densities without solid inertia`,
-                  );
+                if (!base.centerOfMass) {
+                  throw new RangeError(`Body "${trimmed}" mixes raw mesh colliders across densities without centerOfMass`);
                 }
                 continue;
               }
               const d = col.density ?? options.density;
               if (d === undefined) {
-                if (!base.inertiaDiagonal) {
+                if (!base.centerOfMass) {
                   throw new RangeError(`Body "${trimmed}" mixes extra implicit colliders without density`);
                 }
               } else {
-                const rp = implicitRigidPart(col.shape, d, col.localPosition, col.localQuaternion);
-                if (rp) rigidParts.push(rp);
+                addWeighted(implicitVolume(col.shape) * d, implicitPartCentroid(col.shape, col.localPosition, col.localQuaternion));
               }
             }
-            if (rigidParts.length > 0) {
-              const combined = combineRigidMassProperties(rigidParts);
-              if (base.mass === undefined && combined.mass > 0) base.mass = combined.mass;
-              if (!base.centerOfMass && combined.mass > 0) base.centerOfMass = combined.centerOfMass;
-              if (!base.inertiaDiagonal && combined.mass > 0) {
-                base.inertiaDiagonal = combined.inertiaDiagonal;
-                if (!isIdentityPose(undefined, combined.inertiaOrientation)) {
-                  base.inertiaOrientation ??= combined.inertiaOrientation;
-                }
-              }
+            if (totalM > 0) {
+              base.mass ??= totalM;
+              base.centerOfMass ??= [wx / totalM, wy / totalM, wz / totalM];
             }
           } else if (base.mass === undefined) {
             const totalImplicitVolume = partsVolume + extraImplicitVolume;

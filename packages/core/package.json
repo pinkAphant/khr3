@@ -1,6 +1,6 @@
 {
   "name": "@khr3/core",
-  "version": "0.26.0",
+  "version": "0.27.0",
   "description": "Read, validate, and write glTF KHR_physics_rigid_bodies and KHR_implicit_shapes in Three.js",
   "license": "MIT",
   "type": "module",
@@ -34,7 +34,7 @@
     "access": "public"
   },
   "peerDependencies": {
-    "three": ">=0.159.0"
+    "three": ">=0.185.0"
   },
   "keywords": [
     "gltf",

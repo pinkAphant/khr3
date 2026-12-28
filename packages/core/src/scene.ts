@@ -211,7 +211,7 @@ export function compileKhrScene<TBody = unknown, TJoint = unknown>(
   const sourceScene = new Group();
   const rootNodeIndices: number[] = [];
   const sceneDef: { name?: string; nodes?: number[]; extras?: Record<string, unknown> } = {};
-  if (root instanceof Scene) {
+  if ((root as Scene).isScene) {
     if (root.name !== "") {
       sourceScene.name = root.name;
       sceneDef.name = root.name;
@@ -563,8 +563,8 @@ export function extractColliderBuffers<TBody, TJoint>(
     indices: number[] = [];
   const v = new Vector3();
   function collect(part: Object3D, transform: Matrix4): string | undefined {
-    if (part instanceof Mesh || (geo.convexHull && (part instanceof Line || part instanceof Points))) {
-      const error = append(part, transform);
+    if ((part as Mesh).isMesh || (geo.convexHull && ((part as Line).isLine || (part as Points).isPoints))) {
+      const error = append(part as Mesh | Line | Points, transform);
       if (error) return error;
     }
     for (const child of part.children) {
@@ -578,7 +578,7 @@ export function extractColliderBuffers<TBody, TJoint>(
     if (!attributes.position) return "mesh primitive has no POSITION";
     const offset = vertices.length / 3;
     for (let i = 0; i < attributes.position.count; i++) {
-      if (part instanceof Mesh) part.getVertexPosition(i, v);
+      if ((part as Mesh).isMesh) (part as Mesh).getVertexPosition(i, v);
       else v.fromBufferAttribute(attributes.position, i);
       v.applyMatrix4(transform);
       vertices.push(v.x, v.y, v.z);
@@ -634,7 +634,7 @@ export function disposeSceneResources(roots: DisposableSceneInput | readonly Dis
         if (!m || m === HIDDEN_COLLIDER_MATERIAL) continue;
         materials.add(m);
         for (const val of Object.values(m)) {
-          if (val instanceof Texture) textures.add(val);
+          if (val && typeof val === "object" && (val as Texture).isTexture) textures.add(val as Texture);
         }
       }
     });

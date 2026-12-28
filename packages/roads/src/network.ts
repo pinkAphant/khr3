@@ -153,8 +153,12 @@ function pointInTriXZ(p: Vec2, a: Vec2, b: Vec2, c: Vec2): boolean {
     return !(neg && pos);
 }
 
-/** Ear-clipping triangulation for a simple CCW XZ polygon (supports concave curved-host T-junctions). */
-function triangulateBoundary(points: readonly Point[]): Array<[Point, Point, Point]> {
+/**
+ * Triangulate a simple CCW XZ junction polygon while preserving the interior `center` crown/bank
+ * elevation vertex: uses a direct star fan when `center` sees every boundary edge, and falls back
+ * to ear-clipping + interior `center` insertion on concave curved-host T-junctions.
+ */
+function triangulateBoundary(points: readonly Point[], center: Point): Array<[Point, Point, Point]> {
     const ring: Point[] = [];
     for (const p of points) {
         const prev = ring[ring.length - 1];
@@ -170,6 +174,21 @@ function triangulateBoundary(points: readonly Point[]): Array<[Point, Point, Poi
     let area2 = 0;
     for (let i = 0; i < n; i++) area2 += cross(pts2[i]!, pts2[(i + 1) % n]!);
     if (!(area2 > 0)) throw new ConstraintError("Folded or degenerate junction");
+
+    const c2 = xz(center);
+    let starShaped = true;
+    for (let i = 0; i < n; i++) {
+        const a = pts2[i]!, b = pts2[(i + 1) % n]!;
+        if (!(cross(sub(b, a), sub(c2, a)) > eps)) {
+            starShaped = false;
+            break;
+        }
+    }
+    if (starShaped) {
+        const fan: Array<[Point, Point, Point]> = [];
+        for (let i = 0; i < n; i++) fan.push([ring[i]!, ring[(i + 1) % n]!, center]);
+        return fan;
+    }
 
     const indices = Array.from({ length: n }, (_, i) => i);
     const tris: Array<[Point, Point, Point]> = [];
@@ -222,6 +241,40 @@ function triangulateBoundary(points: readonly Point[]): Array<[Point, Point, Poi
         }
     }
     if (!tris.length) throw new ConstraintError("Folded or degenerate junction");
+
+    // Insert interior `center` vertex when strictly inside a triangle or on an interior diagonal.
+    for (let i = 0; i < tris.length; i++) {
+        const [a, b, c] = tris[i]!;
+        const pa = xz(a), pb = xz(b), pc = xz(c);
+        const w0 = cross(sub(pb, pa), sub(c2, pa));
+        const w1 = cross(sub(pc, pb), sub(c2, pb));
+        const w2 = cross(sub(pa, pc), sub(c2, pc));
+        if (w0 > eps && w1 > eps && w2 > eps) {
+            tris.splice(i, 1, [a, b, center], [b, c, center], [c, a, center]);
+            return tris;
+        }
+        const edge: [Point, Point, Point] | null =
+            Math.abs(w0) <= eps && w1 > eps && w2 > eps ? [a, b, c]
+            : Math.abs(w1) <= eps && w2 > eps && w0 > eps ? [b, c, a]
+            : Math.abs(w2) <= eps && w0 > eps && w1 > eps ? [c, a, b]
+            : null;
+        if (edge) {
+            const [u, v, w] = edge;
+            const twinIdx = tris.findIndex((t, j) =>
+                j !== i &&
+                ((t[0] === v && t[1] === u) || (t[1] === v && t[2] === u) || (t[2] === v && t[0] === u)),
+            );
+            if (twinIdx >= 0) {
+                const twin = tris[twinIdx]!;
+                const d = twin[0] === v && twin[1] === u ? twin[2]
+                    : twin[1] === v && twin[2] === u ? twin[0] : twin[1];
+                const hi = Math.max(i, twinIdx), lo = Math.min(i, twinIdx);
+                tris.splice(hi, 1);
+                tris.splice(lo, 1, [u, center, w], [center, v, w], [v, center, d], [center, u, d]);
+                return tris;
+            }
+        }
+    }
     return tris;
 }
 
@@ -262,7 +315,7 @@ export function buildRoadNetwork(roads: readonly Road[], connections: readonly I
             const to=arms.find(a=>a.road===road && a.sign>0)!.seam;
             cuts.get(road)!.push({from,to});
         }
-        for (const [a, b, c] of triangulateBoundary(boundary)) face(a, b, c);
+        for (const [a, b, c] of triangulateBoundary(boundary, center)) face(a, b, c);
         return {center,link,seams:arms.map(a=>a.seam)};
     });
     for (const [road,intervals] of cuts) {

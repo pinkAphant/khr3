@@ -374,4 +374,21 @@ test("7. concave curved-host T-junctions, periodic closed-loop at(length).s === 
     const centerDist = Math.hypot(first.position[0] - last.position[0], first.position[2] - last.position[2]);
     assert.ok(centerDist >= 2.8, `closed-loop seam barriers overlapped: dist=${centerDist}`);
   }
+
+  // 4. Crowned/crested junction preserves interior center elevation rather than cutting a flat perimeter chord
+  const crestHost = connectRoad(
+    [[-3, 0, 0], [3, 0, 0]],
+    [[-3, 0, 100], [3, 0, 100]],
+    { sampleHeight: (_x, z) => 2.5 * Math.exp(-((z - 50) ** 2) / 200), maxGrade: 0.15 },
+  );
+  const crestCenter = crestHost.at(50).pos;
+  const crestCross = connectRoad(
+    [[-50, 0, 53], [-50, 0, 47]],
+    [[50, 0, 53], [50, 0, 47]],
+    { sampleHeight: (x, _z) => 2.5 * Math.exp(-(x ** 2) / 200), maxGrade: 0.15 },
+  );
+  const crestLink = connectCrossing(crestHost, crestCross);
+  const crestNet = buildRoadNetwork([crestHost, crestCross], [crestLink]);
+  const centerY = crestNet.heightsAt(crestCenter[0], crestCenter[2])[0];
+  assert.ok(centerY !== undefined && Math.abs(centerY - crestCenter[1]) < 1e-4, `junction center elevation ${centerY} vs crest ${crestCenter[1]}`);
 });

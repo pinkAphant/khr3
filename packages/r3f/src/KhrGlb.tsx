@@ -1,5 +1,8 @@
 import { useCallback, useEffect, useMemo, useRef, type RefObject } from "react";
 import { useLoader } from "@react-three/fiber";
+import { GLTFLoader } from "three/examples/jsm/loaders/GLTFLoader.js";
+import { DRACOLoader } from "three/examples/jsm/loaders/DRACOLoader.js";
+import { MeshoptDecoder } from "three/addons/libs/meshopt_decoder.module.js";
 import {
   BallCollider,
   CapsuleCollider,
@@ -17,8 +20,8 @@ import {
   type RapierRigidBody,
 } from "@react-three/rapier";
 import type RAPIER from "@dimforge/rapier3d-compat";
-import { Quaternion, Skeleton, SkinnedMesh, Vector3 } from "three";
-import { GLTFLoader } from "three/examples/jsm/loaders/GLTFLoader.js";
+import { Object3D, Quaternion, Skeleton, SkinnedMesh, Vector3 } from "three";
+import { clone } from "three/examples/jsm/utils/SkeletonUtils.js";
 import {
   decomposeTaperedCapsule,
   extractColliderBuffers,
@@ -26,7 +29,6 @@ import {
   readScene,
   roundHull,
   roundHullMassProperties,
-  scalePrincipalInertia,
 } from "@khr3/core";
 import type {
   KhrColliderProps,
@@ -34,11 +36,13 @@ import type {
   KhrGlbProps,
   KhrJointProps,
   KhrMotion,
+  KhrParsedAsset,
+  KhrParsedBody,
+  KhrParsedJoint,
   KhrSceneProps,
 } from "./types.js";
 
 const rules = { average: Rule.Average, minimum: Rule.Min, maximum: Rule.Max, multiply: Rule.Multiply };
-const systems = new WeakMap<RAPIER.World, Map<string, number>>();
 const allGroups = Array.from({ length: 16 }, (_, i) => i);
 const DEFAULT_UNNAMED_GROUP = 0;
 const MAX_NAMED_SYSTEMS = allGroups.length - 1;
@@ -52,34 +56,92 @@ const _inertia = new Vector3();
 const _quat = new Quaternion();
 const _frame = new Quaternion();
 
-interface ColliderBaseline {
-  readonly mass: number;
-  readonly com: Vector3;
-  readonly inertia: Vector3;
-  readonly frame: Quaternion;
+interface WorldCollisionSlots {
+  nameToBit: Map<string, number>;
+  bitToName: (string | null)[];
+  refCount: Map<string, number>;
+  pinned: Set<string>;
+}
+
+const worldSlots = new WeakMap<RAPIER.World, WorldCollisionSlots>();
+const mountedInstances = new WeakMap<KhrParsedAsset, Set<KhrParsedAsset>>();
+
+function getWorldSlots(world: RAPIER.World): WorldCollisionSlots {
+  let state = worldSlots.get(world);
+  if (!state) {
+    state = {
+      nameToBit: new Map(),
+      bitToName: Array.from({ length: allGroups.length }, () => null),
+      refCount: new Map(),
+      pinned: new Set(),
+    };
+    worldSlots.set(world, state);
+  }
+  return state;
+}
+
+function collectFilterNames(filter: KhrCollisionFilter): string[] {
+  return [
+    ...new Set([
+      ...(filter.collisionSystems ?? []),
+      ...(filter.collideWithSystems ?? []),
+      ...(filter.notCollideWithSystems ?? []),
+    ]),
+  ];
+}
+
+function allocateCollisionGroups(
+  world: RAPIER.World,
+  filter: KhrCollisionFilter,
+  pin: boolean,
+): { groups: number; entries: Array<[string, number]> } | null {
+  const state = getWorldSlots(world);
+  const filterNames = collectFilterNames(filter);
+  const missing = filterNames.filter((n) => !state.nameToBit.has(n));
+  let freeSlots = MAX_NAMED_SYSTEMS - state.nameToBit.size;
+  if (missing.length > freeSlots) {
+    for (const [name, bit] of [...state.nameToBit.entries()]) {
+      if (!state.pinned.has(name) && (state.refCount.get(name) ?? 0) === 0 && !filterNames.includes(name)) {
+        state.nameToBit.delete(name);
+        state.bitToName[bit] = null;
+        freeSlots++;
+        if (freeSlots >= missing.length) break;
+      }
+    }
+  }
+  if (missing.length > freeSlots) return null;
+
+  function bit(name: string): number {
+    let b = state.nameToBit.get(name);
+    if (b === undefined) {
+      for (let slot = 1; slot <= MAX_NAMED_SYSTEMS; slot++) {
+        if (state.bitToName[slot] === null) {
+          b = slot;
+          state.nameToBit.set(name, slot);
+          state.bitToName[slot] = name;
+          break;
+        }
+      }
+    }
+    if (pin) state.pinned.add(name);
+    return b!;
+  }
+
+  const sysBits = (filter.collisionSystems ?? []).map(bit);
+  const members = sysBits.length > 0 ? sysBits : [DEFAULT_UNNAMED_GROUP];
+  let groups: number;
+  if (filter.notCollideWithSystems) {
+    const excluded = filter.notCollideWithSystems.map(bit);
+    groups = interactionGroups(members, allGroups.filter((i) => !excluded.includes(i)));
+  } else {
+    groups = interactionGroups(members, filter.collideWithSystems?.map(bit));
+  }
+  const entries: Array<[string, number]> = filterNames.map((n) => [n, state.nameToBit.get(n)!]);
+  return { groups, entries };
 }
 
 export function resolveCollisionGroups(world: RAPIER.World, filter: KhrCollisionFilter) {
-  const ids = systems.get(world) ?? new Map<string, number>();
-  const names = new Set([
-    ...ids.keys(),
-    ...(filter.collisionSystems ?? []),
-    ...(filter.collideWithSystems ?? []),
-    ...(filter.notCollideWithSystems ?? []),
-  ]);
-  if (names.size > MAX_NAMED_SYSTEMS) return null;
-  systems.set(world, ids);
-  function bit(name: string) {
-    if (!ids.has(name)) ids.set(name, ids.size + 1);
-    return ids.get(name)!;
-  }
-  const sysBits = (filter.collisionSystems ?? []).map(bit);
-  const members = sysBits.length > 0 ? sysBits : [DEFAULT_UNNAMED_GROUP];
-  if (filter.notCollideWithSystems) {
-    const excluded = filter.notCollideWithSystems.map(bit);
-    return interactionGroups(members, allGroups.filter((i) => !excluded.includes(i)));
-  }
-  return interactionGroups(members, filter.collideWithSystems?.map(bit));
+  return allocateCollisionGroups(world, filter, true)?.groups ?? null;
 }
 
 function hasFullMotionOverride(motion: KhrMotion | undefined, fixed: boolean, density: number | undefined): boolean {
@@ -100,7 +162,6 @@ function applyBodyMotion(
   scale: Vector3,
   hasDensityOverride: boolean,
   declarativeZeroDensity: boolean,
-  baselines: WeakMap<RapierRigidBody, ColliderBaseline>,
   applyInitialVelocity: boolean,
 ): void {
   const wakeUp = applyInitialVelocity && Boolean(motion.linearVelocity || motion.angularVelocity);
@@ -114,30 +175,14 @@ function applyBodyMotion(
 
   body.setAdditionalMassProperties(0, ZERO_VEC, ZERO_VEC, IDENTITY_QUAT, false);
   body.recomputeMassPropertiesFromColliders();
-  if (hasDensityOverride) {
-    return;
-  }
+  if (hasDensityOverride) return;
+
   const hasExplicitFrame = Boolean(motion.centerOfMass || motion.inertiaDiagonal || motion.inertiaOrientation);
-  if (motion.mass === undefined && !hasExplicitFrame) {
-    return;
-  }
+  if (motion.mass === undefined && !hasExplicitFrame) return;
 
-  const colliderMass = body.mass();
-  const colliderInertia = body.principalInertia();
-  if (!declarativeZeroDensity && (colliderMass > 0 || colliderInertia.x > 0 || colliderInertia.y > 0 || colliderInertia.z > 0)) {
-    const lc = body.localCom();
-    const lf = body.principalInertiaLocalFrame();
-    baselines.set(body, {
-      mass: colliderMass,
-      com: new Vector3(lc.x, lc.y, lc.z),
-      inertia: new Vector3(colliderInertia.x, colliderInertia.y, colliderInertia.z),
-      frame: new Quaternion(lf.x, lf.y, lf.z, lf.w),
-    });
-  }
-
-  // Uniform mass-only specification: scale Rapier's native collider-derived mass & inertia without zeroing colliders.
+  // Scalar mass-only specification: scale Rapier's native collider-derived mass & inertia without zeroing colliders.
   if (motion.mass !== undefined && motion.mass > 0 && !hasExplicitFrame) {
-    const baseMass = baselines.get(body)?.mass ?? colliderMass;
+    const baseMass = body.mass();
     if (baseMass > 0) {
       body.setAdditionalMass(motion.mass - baseMass, wakeUp);
     } else {
@@ -147,8 +192,8 @@ function applyBodyMotion(
     return;
   }
 
-  const base = baselines.get(body);
-  const original = base?.mass ?? colliderMass;
+  // Explicit KHR_physics_rigid_bodies centerOfMass / inertiaDiagonal / mass=0 conformance pass-through.
+  const original = body.mass();
   const mass = motion.mass ?? original;
   if (!(mass >= 0)) return;
   if (mass === 0 && motion.mass === undefined && !motion.inertiaDiagonal) return;
@@ -156,46 +201,26 @@ function applyBodyMotion(
 
   if (motion.centerOfMass) {
     _center.set(...motion.centerOfMass).multiply(scale);
-  } else if (base) {
-    _center.copy(base.com);
   } else {
     const prevCom = body.localCom();
     _center.set(prevCom.x, prevCom.y, prevCom.z);
   }
 
-  if (base) {
-    _frame.copy(base.frame);
-  } else {
-    const baseFrame = body.principalInertiaLocalFrame();
-    _frame.set(baseFrame.x, baseFrame.y, baseFrame.z, baseFrame.w);
-  }
-
-  const sx = Number.isFinite(scale.x) && scale.x !== 0 ? Math.abs(scale.x) : 1;
-  const sy = Number.isFinite(scale.y) && scale.y !== 0 ? Math.abs(scale.y) : 1;
-  const sz = Number.isFinite(scale.z) && scale.z !== 0 ? Math.abs(scale.z) : 1;
-
-  let hasCustomOrientation = false;
+  const baseFrame = body.principalInertiaLocalFrame();
+  _frame.set(baseFrame.x, baseFrame.y, baseFrame.z, baseFrame.w);
   if (motion.inertiaOrientation) {
     _quat.set(...motion.inertiaOrientation);
-    if (_quat.lengthSq() > 1e-12) {
-      _quat.normalize();
-      hasCustomOrientation = true;
-    }
+    if (_quat.lengthSq() > 1e-12) _frame.copy(_quat.normalize());
+  } else if (motion.inertiaDiagonal) {
+    _frame.set(0, 0, 0, 1);
   }
 
   if (motion.inertiaDiagonal) {
-    if (hasCustomOrientation) {
-      _frame.copy(_quat);
-    } else {
-      _frame.set(0, 0, 0, 1);
-    }
-    const [ix, iy, iz] = motion.inertiaDiagonal;
-    scalePrincipalInertia(ix, iy, iz, sx * sx, sy * sy, sz * sz, _frame, _inertia);
+    const avgScaleSq = (scale.x * scale.x + scale.y * scale.y + scale.z * scale.z) / 3;
+    const s2 = Number.isFinite(avgScaleSq) && avgScaleSq > 0 ? avgScaleSq : 1;
+    _inertia.set(motion.inertiaDiagonal[0] * s2, motion.inertiaDiagonal[1] * s2, motion.inertiaDiagonal[2] * s2);
   } else {
-    if (hasCustomOrientation) {
-      _frame.copy(_quat);
-    }
-    const bi = base?.inertia ?? colliderInertia;
+    const bi = body.principalInertia();
     _inertia.set(bi.x * ratio, bi.y * ratio, bi.z * ratio);
   }
 
@@ -204,6 +229,72 @@ function applyBodyMotion(
   }
   body.setAdditionalMassProperties(mass, _center, _inertia, _frame, wakeUp);
   body.recomputeMassPropertiesFromColliders();
+}
+
+function mapTreePairs(orig: Object3D, cloned: Object3D, out: Map<Object3D, Object3D>): void {
+  out.set(orig, cloned);
+  for (let i = 0; i < orig.children.length && i < cloned.children.length; i++) {
+    mapTreePairs(orig.children[i]!, cloned.children[i]!, out);
+  }
+}
+
+function cloneParsedAsset(asset: KhrParsedAsset): KhrParsedAsset {
+  const clonedScene = clone(asset.scene);
+  const animations = [...asset.animations];
+  if (animations.length && !clonedScene.animations.length) {
+    clonedScene.animations = [...animations];
+  }
+  const objMap = new Map<Object3D, Object3D>();
+  mapTreePairs(asset.scene, clonedScene, objMap);
+
+  const bodyMap = new Map<KhrParsedBody, KhrParsedBody>();
+  const bodies: KhrParsedBody[] = asset.bodies.map((b) => {
+    let clonedObj = objMap.get(b.object);
+    if (!clonedObj) {
+      clonedObj = clone(b.object);
+      mapTreePairs(b.object, clonedObj, objMap);
+    }
+    const next: KhrParsedBody = {
+      object: clonedObj,
+      ref: { current: null },
+      motion: b.motion,
+      position: b.position,
+      rotation: b.rotation,
+      scale: b.scale,
+      colliders: b.colliders,
+    };
+    bodyMap.set(b, next);
+    return next;
+  });
+
+  const nodes = new Map<number, { source: Object3D; node: Object3D; owner: KhrParsedBody }>();
+  for (const [idx, entry] of asset.nodes) {
+    nodes.set(idx, {
+      source: entry.source,
+      node: objMap.get(entry.node) ?? entry.node,
+      owner: bodyMap.get(entry.owner) ?? entry.owner,
+    });
+  }
+
+  const joints: KhrParsedJoint[] = asset.joints.map((j) => ({
+    ...j,
+    ref: { current: null },
+    first: bodyMap.get(j.first) ?? j.first,
+    second: bodyMap.get(j.second) ?? j.second,
+  }));
+
+  return {
+    scene: clonedScene,
+    animations,
+    nodes,
+    meshes: asset.meshes,
+    bodies,
+    joints,
+    physics: asset.physics,
+    shapes: asset.shapes,
+    parser: asset.parser,
+    warn: (message: string) => asset.warn(message),
+  };
 }
 
 export function KhrJoint({ link, firstRef, secondRef, warn }: KhrJointProps): null {
@@ -293,6 +384,40 @@ export function KhrCollider({
   const { data, scale, sensor, position, quaternion } = item;
   const geo = data.geometry;
   const shape = geo?.shape === undefined ? undefined : asset.shapes?.[geo.shape];
+  const filter = data.collisionFilter === undefined ? undefined : asset.physics.collisionFilters?.[data.collisionFilter];
+  const resolvedFilter = useMemo(
+    () => (filter ? allocateCollisionGroups(world, filter, false) : undefined),
+    [world, filter],
+  );
+  useEffect(() => {
+    if (!resolvedFilter || resolvedFilter.entries.length === 0) return;
+    const state = getWorldSlots(world);
+    for (const [name, bit] of resolvedFilter.entries) {
+      if (!state.nameToBit.has(name) && state.bitToName[bit] === null) {
+        state.nameToBit.set(name, bit);
+        state.bitToName[bit] = name;
+      }
+      state.refCount.set(name, (state.refCount.get(name) ?? 0) + 1);
+    }
+    return () => {
+      for (const [name] of resolvedFilter.entries) {
+        const next = (state.refCount.get(name) ?? 1) - 1;
+        if (next <= 0) {
+          state.refCount.delete(name);
+          if (!state.pinned.has(name)) {
+            const bit = state.nameToBit.get(name);
+            if (bit !== undefined) {
+              state.nameToBit.delete(name);
+              state.bitToName[bit] = null;
+            }
+          }
+        } else {
+          state.refCount.set(name, next);
+        }
+      }
+    };
+  }, [world, resolvedFilter]);
+
   function skip(reason: string) {
     const kind = sensor ? "sensor" : "collider";
     return asset.warn(`Node ${item.index} (${item.name}): skipped ${kind} — ${reason}`);
@@ -339,10 +464,9 @@ export function KhrCollider({
   if (typeof buffers === "string") return skip(buffers);
   if (hasMeshRef && !buffers) return skip(`missing collider geometry (node=${geo.node ?? "none"}, mesh=${geo.mesh ?? "none"})`);
   const mat = data.physicsMaterial === undefined ? undefined : asset.physics.physicsMaterials?.[data.physicsMaterial];
-  const filter = data.collisionFilter === undefined ? undefined : asset.physics.collisionFilters?.[data.collisionFilter];
   if ((data.physicsMaterial !== undefined && !mat) || (data.collisionFilter !== undefined && !filter))
     return skip("missing physics material or filter");
-  const collisionGroups = filter ? resolveCollisionGroups(world, filter) : defaultCollisionGroups;
+  const collisionGroups = filter ? (resolvedFilter?.groups ?? null) : defaultCollisionGroups;
   if (collisionGroups === null) return skip("Rapier collision groups exhausted");
 
   const d = density ?? 1;
@@ -503,33 +627,62 @@ export function KhrScene({
   onContactForce,
   ...props
 }: KhrSceneProps) {
-  const baselinesRef = useRef<WeakMap<RapierRigidBody, ColliderBaseline>>(new WeakMap());
+  const instance = useMemo(() => cloneParsedAsset(asset), [asset]);
   const initializedVelocitiesRef = useRef<WeakSet<RapierRigidBody>>(new WeakSet());
-  const prevDensityRef = useRef<number | undefined>(density);
-  if (prevDensityRef.current !== density) {
-    prevDensityRef.current = density;
-    baselinesRef.current = new WeakMap();
-  }
+
   useEffect(() => {
-    if (fixed) return;
-    const hasDensityOverride = density !== undefined;
-    const baselines = baselinesRef.current;
-    const initialized = initializedVelocitiesRef.current;
-    for (const { ref: bodyRef, motion, scale } of asset.bodies) {
-      if (!motion || !bodyRef.current) continue;
-      const fullOverride = hasFullMotionOverride(motion, fixed, density);
-      const applyInitialVelocity = !initialized.has(bodyRef.current);
-      if (applyInitialVelocity) initialized.add(bodyRef.current);
-      applyBodyMotion(bodyRef.current, motion, scale, hasDensityOverride, fullOverride, baselines, applyInitialVelocity);
+    let set = mountedInstances.get(asset);
+    if (!set) {
+      set = new Set();
+      mountedInstances.set(asset, set);
     }
-  }, [asset, fixed, density]);
+    set.add(instance);
+    return () => {
+      set!.delete(instance);
+      if (set!.size === 0) mountedInstances.delete(asset);
+      for (let i = 0; i < asset.bodies.length; i++) {
+        if (asset.bodies[i]!.ref.current === instance.bodies[i]!.ref.current) {
+          asset.bodies[i]!.ref.current = null;
+        }
+      }
+      for (let i = 0; i < asset.joints.length; i++) {
+        if (asset.joints[i]!.ref.current === instance.joints[i]!.ref.current) {
+          asset.joints[i]!.ref.current = null;
+        }
+      }
+    };
+  }, [asset, instance]);
+
   useEffect(() => {
-    onAsset?.(asset);
-  }, [asset, onAsset]);
+    if (!fixed) {
+      const hasDensityOverride = density !== undefined;
+      const initialized = initializedVelocitiesRef.current;
+      for (const { ref: bodyRef, motion, scale } of instance.bodies) {
+        if (!motion || !bodyRef.current) continue;
+        const fullOverride = hasFullMotionOverride(motion, fixed, density);
+        const applyInitialVelocity = !initialized.has(bodyRef.current);
+        if (applyInitialVelocity) initialized.add(bodyRef.current);
+        applyBodyMotion(bodyRef.current, motion, scale, hasDensityOverride, fullOverride, applyInitialVelocity);
+      }
+    }
+    if (mountedInstances.get(asset)?.size === 1) {
+      for (let i = 0; i < asset.bodies.length; i++) {
+        asset.bodies[i]!.ref.current = instance.bodies[i]!.ref.current;
+      }
+      for (let i = 0; i < asset.joints.length; i++) {
+        asset.joints[i]!.ref.current = instance.joints[i]!.ref.current;
+      }
+    }
+  }, [asset, instance, fixed, density]);
+
+  useEffect(() => {
+    onAsset?.(instance);
+  }, [instance, onAsset]);
+
   useEffect(() => {
     return () => {
       const skeletons = new Set<Skeleton>();
-      for (const root of [asset.scene, ...asset.bodies.map((b) => b.object)]) {
+      for (const root of [instance.scene, ...instance.bodies.map((b) => b.object)]) {
         root.traverse((obj) => {
           const sk = obj as SkinnedMesh;
           if (sk.isSkinnedMesh && sk.skeleton) skeletons.add(sk.skeleton);
@@ -537,11 +690,12 @@ export function KhrScene({
       }
       skeletons.forEach((s) => s.dispose());
     };
-  }, [asset]);
+  }, [instance]);
+
   return (
     <group {...props} ref={ref} dispose={null}>
-      <primitive object={asset.scene} />
-      {asset.bodies.map(({ object, motion, position, rotation, colliders, ref: bodyRef }) => {
+      <primitive object={instance.scene} />
+      {instance.bodies.map(({ object, motion, position, rotation, colliders, ref: bodyRef }) => {
         const colliderDensity = hasFullMotionOverride(motion, fixed, density) ? 0 : density;
         return (
           <RigidBody
@@ -568,7 +722,7 @@ export function KhrScene({
               <KhrCollider
                 key={`${item.index}:${item.sensor ? "s" : "c"}:${i}`}
                 item={item}
-                asset={asset}
+                asset={instance}
                 density={colliderDensity}
                 onIntersectionEnter={onIntersectionEnter}
                 onIntersectionExit={onIntersectionExit}
@@ -580,15 +734,58 @@ export function KhrScene({
           </RigidBody>
         );
       })}
-      {asset.joints.map((link) => (
-        <KhrJoint key={asset.scene.uuid + link.index} link={link} warn={asset.warn} />
+      {instance.joints.map((link) => (
+        <KhrJoint key={instance.scene.uuid + link.index} link={link} warn={instance.warn} />
       ))}
     </group>
   );
 }
 
-export function KhrGlb({ src, extendLoader, ...props }: KhrGlbProps) {
-  const gltf = useLoader(GLTFLoader, src, extendLoader);
-  const asset = useMemo(() => readScene<RapierRigidBody, RAPIER.ImpulseJoint>(gltf, src), [gltf, src]);
+const DEFAULT_DRACO_DECODER_PATH = "https://www.gstatic.com/draco/versioned/decoders/1.5.5/";
+let sharedDracoLoader: DRACOLoader | null = null;
+
+function buildGltfExtensions(
+  useDraco: boolean | string = true,
+  useMeshopt = true,
+  extendLoader?: (loader: GLTFLoader) => void,
+) {
+  return (loader: GLTFLoader) => {
+    extendLoader?.(loader);
+    if (useDraco) {
+      if (!sharedDracoLoader) sharedDracoLoader = new DRACOLoader();
+      sharedDracoLoader.setDecoderPath(
+        typeof useDraco === "string" ? useDraco : DEFAULT_DRACO_DECODER_PATH,
+      );
+      loader.setDRACOLoader(sharedDracoLoader);
+    }
+    if (useMeshopt) {
+      const decoder =
+        typeof MeshoptDecoder === "function"
+          ? (MeshoptDecoder as unknown as () => typeof MeshoptDecoder)()
+          : MeshoptDecoder;
+      loader.setMeshoptDecoder(decoder);
+    }
+  };
+}
+
+export function KhrGlb({ src, useDraco, useMeshopt, extendLoader, ...props }: KhrGlbProps) {
+  const gltf = useLoader(
+    GLTFLoader,
+    src,
+    buildGltfExtensions(useDraco, useMeshopt, extendLoader),
+  );
+  const asset = useMemo(
+    () => readScene<RapierRigidBody, RAPIER.ImpulseJoint>(gltf as unknown as Parameters<typeof readScene>[0], src),
+    [gltf, src],
+  );
   return <KhrScene {...props} asset={asset} />;
 }
+
+KhrGlb.preload = (
+  path: string | string[],
+  useDraco: boolean | string = true,
+  useMeshopt = true,
+  extendLoader?: (loader: GLTFLoader) => void,
+) => useLoader.preload(GLTFLoader, path, buildGltfExtensions(useDraco, useMeshopt, extendLoader));
+
+KhrGlb.clear = (input: string | string[]) => useLoader.clear(GLTFLoader, input);

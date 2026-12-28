@@ -53,20 +53,15 @@ export {
   SCALE_UNIFORM_TOL,
   type PrincipalMassProps,
   type QuatTuple,
-  type RigidPartMassProps,
   type TaperedCapsuleMassProps,
   type TaperedCapsuleParts,
   type Vec3Tuple,
-  combineRigidMassProperties,
   decomposeTaperedCapsule,
-  diagonalizeSymmetricInertia,
   nearEqualScale,
-  polyhedronMassProperties,
   readFiniteVec3,
   readUnitQuat,
   roundHull,
   roundHullMassProperties,
-  scalePrincipalInertia,
   taperedCapsuleMassProperties,
   taperedCylinderMassProperties,
 } from "./inertia.js";
@@ -92,7 +87,7 @@ export {
   type MutableGltfJson,
   type RawGltfJson,
 } from "./glb.js";
-export { encodeRgba8ToPng, exportKhrGlb, exportSceneToRawGlb } from "./exporter.js";
+export { exportKhrGlb, exportSceneToRawGlb, normalizeJointAxis } from "./exporter.js";
 export {
   bakeKhrClearance,
   type BakeKhrClearanceOptions,

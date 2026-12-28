@@ -7,11 +7,9 @@ import * as THREE from "three";
 import { GLTFLoader } from "three/examples/jsm/loaders/GLTFLoader.js";
 import {
   bakeKhrClearance,
-  combineRigidMassProperties,
   compileKhrScene,
   createHeadlessTexturePlugin,
   decomposeTaperedCapsule,
-  diagonalizeSymmetricInertia,
   disposeSceneResources,
   ensureHeadlessFileReader,
   exportKhrGlb,
@@ -19,10 +17,8 @@ import {
   hideColliderOnly,
   loadKhrGlb,
   parseGlbJson,
-  polyhedronMassProperties,
   readScene,
   roundHullMassProperties,
-  scalePrincipalInertia,
   taperedCapsuleMassProperties,
   taperedCylinderMassProperties,
   validateGlbHeader,
@@ -707,7 +703,7 @@ test("core 10: exportKhrGlb and validateKhrGlb reject self-connected joints", as
   );
 });
 
-test("core 11: bakeKhrClearance preserves reversed parent->child sweep parity, extractColliderBuffers preserves shared buffers & trimesh winding, and compressed PNG DataTexture + antipodal [0, -1, 0] axis round-trip cleanly", async () => {
+test("core 11: bakeKhrClearance preserves reversed parent->child sweep parity, extractColliderBuffers preserves shared buffers & trimesh winding, and antipodal [0, -1, 0] axis round-trips cleanly", async () => {
   // Asymmetric limits [0, pi/2] authored on static Base connected to dynamic Arm along +Y:
   // Reversing (anchor1<->anchor2, frame1<->frame2, axis -> -axis) keeps limits [0, pi/2] identical in sign
   // because R(-axis, +q) = R(+axis, -q), so sweeping +q in [0, pi/2] around -Y moves +X to (0, 0, +0.5) (+Z, not -Z).
@@ -784,17 +780,8 @@ test("core 11: bakeKhrClearance preserves reversed parent->child sweep parity, e
     assert.ok(mx * nx + my * ny + mz * nz > 0, `Mirrored trimesh triangle ${i / 3} inverted in loadKhrGlb`);
   }
 
-  // Verify antipodal [0, -1, 0] joint axis and compressed PNG DataTexture export round-trip cleanly
-  const texData = new Uint8Array(64 * 64 * 4);
-  for (let i = 0; i < texData.length; i += 4) {
-    texData[i] = 40;
-    texData[i + 1] = 120;
-    texData[i + 2] = 200;
-    texData[i + 3] = 255;
-  }
-  const dataTex = new THREE.DataTexture(texData, 64, 64, THREE.RGBAFormat);
-  dataTex.needsUpdate = true;
-  const mat = new THREE.MeshStandardMaterial({ map: dataTex });
+  // Verify antipodal [0, -1, 0] joint axis round-trips cleanly
+  const mat = new THREE.MeshStandardMaterial({ color: 0x2878c8 });
   const antipodalScene = new THREE.Scene();
   const frame = new THREE.Group();
   frame.name = "Frame";
@@ -816,8 +803,6 @@ test("core 11: bakeKhrClearance preserves reversed parent->child sweep parity, e
       },
     },
   ]);
-  // Uncompressed 64x64 RGBA is 16,384+ bytes; LZ77 + Sub filter compresses uniform texture GLB well under 4,096 bytes
-  assert.ok(antipodalGlb.byteLength < 4096, `Expected compressed DataTexture GLB < 4096 B, got ${antipodalGlb.byteLength} B`);
   assert.equal(validateKhrGlb(antipodalGlb).valid, true);
   const antipodalBundle = await loadKhrGlb(antipodalGlb);
   assert.equal(antipodalBundle.joints.length, 1);
@@ -1366,68 +1351,7 @@ test("core 15: multi-axis serial bakeKhrClearance covers full 2D reachable envel
   }
 });
 
-test("core 16: diagonalizeSymmetricInertia, scalePrincipalInertia, polyhedronMassProperties, and combineRigidMassProperties hold < 1e-13 accuracy including repeated eigenvalues", () => {
-  // 1. Degenerate repeated eigenvalues [5, 5, 2] rotated by SO(3) quaternion
-  const qRot = new THREE.Quaternion().setFromEuler(new THREE.Euler(0.73, -1.12, 0.49)).normalize();
-  const rMat = new THREE.Matrix3().setFromMatrix4(new THREE.Matrix4().makeRotationFromQuaternion(qRot));
-  const origTensor = rMat.clone().multiply(new THREE.Matrix3().set(5, 0, 0, 0, 5, 0, 0, 0, 2)).multiply(rMat.clone().transpose());
-  const te = origTensor.elements;
-  const { inertiaDiagonal, inertiaOrientation } = diagonalizeSymmetricInertia(te[0], te[4], te[8], te[1], te[2], te[5]);
-  const vMat = new THREE.Matrix3().setFromMatrix4(
-    new THREE.Matrix4().makeRotationFromQuaternion(new THREE.Quaternion(...inertiaOrientation)),
-  );
-  assert.ok(Math.abs(vMat.determinant() - 1) < 1e-14, "principal frame is strictly proper SO(3)");
-  const rebuilt = vMat
-    .clone()
-    .multiply(new THREE.Matrix3().set(inertiaDiagonal[0], 0, 0, 0, inertiaDiagonal[1], 0, 0, 0, inertiaDiagonal[2]))
-    .multiply(vMat.clone().transpose());
-  for (let i = 0; i < 9; i++) {
-    assert.ok(Math.abs(rebuilt.elements[i] - te[i]) < 1e-13);
-  }
-
-  // 2. polyhedronMassProperties on shifted box [-1.5, -0.5] x [0, 1] x [-0.5, 0.5] at density 100
-  const boxGeo = new THREE.BoxGeometry(1, 1, 1);
-  boxGeo.translate(-1, 0.5, 0);
-  const posAttr = boxGeo.getAttribute("position").array;
-  const idxAttr = boxGeo.getIndex().array;
-  const leftMp = polyhedronMassProperties(posAttr, idxAttr, 100);
-  assert.ok(Math.abs(leftMp.volume - 1) < 1e-14);
-  assert.ok(Math.abs(leftMp.mass - 100) < 1e-12);
-  assert.ok(Math.hypot(leftMp.centerOfMass[0] - -1, leftMp.centerOfMass[1] - 0.5, leftMp.centerOfMass[2]) < 1e-14);
-  for (const d of leftMp.inertiaDiagonal) assert.ok(Math.abs(d - 100 / 6) < 1e-12);
-  boxGeo.dispose();
-
-  // 3. combineRigidMassProperties on 100 kg cube at x=-1 + 900 kg cube at x=+1 => mass 1000, CoM.x = 0.8, I = [500/3, 1580/3, 1580/3]
-  const combined = combineRigidMassProperties([
-    leftMp,
-    { mass: 900, centerOfMass: [1, 0.5, 0], inertiaDiagonal: [150, 150, 150] },
-  ]);
-  assert.ok(Math.abs(combined.mass - 1000) < 1e-12);
-  assert.ok(Math.hypot(combined.centerOfMass[0] - 0.8, combined.centerOfMass[1] - 0.5, combined.centerOfMass[2]) < 1e-14);
-  const sortedI = [...combined.inertiaDiagonal].sort((a, b) => a - b);
-  assert.ok(Math.abs(sortedI[0] - 500 / 3) < 1e-11);
-  assert.ok(Math.abs(sortedI[1] - 1580 / 3) < 1e-11);
-  assert.ok(Math.abs(sortedI[2] - 1580 / 3) < 1e-11);
-  assert.ok(Math.abs(sortedI[0] + sortedI[1] + sortedI[2] - 1220) < 1e-11);
-
-  // 4. scalePrincipalInertia matches exact 3x3 covariance S * R * diag(Mx, My, Mz) * R^T * S^T
-  const frame = new THREE.Quaternion().setFromEuler(new THREE.Euler(0.55, -0.85, 0.4)).normalize();
-  const r0 = new THREE.Matrix3().setFromMatrix4(new THREE.Matrix4().makeRotationFromQuaternion(frame));
-  const outI = new THREE.Vector3();
-  scalePrincipalInertia(3, 5, 7, 2.25, 6.25, 0.5625, frame, outI);
-  const sMat = new THREE.Matrix3().set(1.5, 0, 0, 0, 2.5, 0, 0, 0, 0.75);
-  const sigma = sMat.clone().multiply(r0).multiply(new THREE.Matrix3().set(4.5, 0, 0, 0, 2.5, 0, 0, 0, 0.5)).multiply(r0.clone().transpose()).multiply(sMat);
-  const se = sigma.elements;
-  const tr = se[0] + se[4] + se[8];
-  const expected = new THREE.Matrix3().set(tr - se[0], -se[3], -se[6], -se[1], tr - se[4], -se[7], -se[2], -se[5], tr - se[8]);
-  const rOut = new THREE.Matrix3().setFromMatrix4(new THREE.Matrix4().makeRotationFromQuaternion(frame));
-  const actual = rOut.clone().multiply(new THREE.Matrix3().set(outI.x, 0, 0, 0, outI.y, 0, 0, 0, outI.z)).multiply(rOut.clone().transpose());
-  for (let i = 0; i < 9; i++) {
-    assert.ok(Math.abs(actual.elements[i] - expected.elements[i]) < 1e-13);
-  }
-});
-
-test("core 29: matrixAutoUpdate=false parity, negative sy roundHullMassProperties, empty trimesh guard, and disposeSceneResources", async () => {
+test("core 16: matrixAutoUpdate=false parity, negative sy roundHullMassProperties, empty trimesh guard, and disposeSceneResources", async () => {
   // 1. compileKhrScene serializes decomposed matrix when matrixAutoUpdate === false
   const root = new THREE.Scene();
   const manual = new THREE.Mesh(new THREE.BoxGeometry(1, 1, 1));

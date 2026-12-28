@@ -1,5 +1,10 @@
 globalThis.IS_REACT_ACT_ENVIRONMENT = true;
 globalThis.self ??= globalThis;
+globalThis.requestAnimationFrame ??= (cb) => {
+  const timer = setTimeout(() => cb(performance.now()), 16);
+  return timer.unref?.() ?? timer;
+};
+globalThis.cancelAnimationFrame ??= (id) => clearTimeout(id);
 globalThis.ProgressEvent ??= class ProgressEvent extends Event {
   constructor(type, init = {}) {
     super(type);
@@ -7,9 +12,9 @@ globalThis.ProgressEvent ??= class ProgressEvent extends Event {
   }
 };
 
-import { createElement } from "react";
+import { act, createElement } from "react";
 import { create } from "@react-three/test-renderer";
-import { useFrame } from "@react-three/fiber";
+import { getScheduler, useFrame } from "@react-three/fiber";
 import { Physics, useRapier } from "@react-three/rapier";
 import RAPIER from "@dimforge/rapier3d-compat";
 
@@ -23,12 +28,39 @@ export function physics(children, props = {}) {
   );
 }
 
+let physicsWarmed = false;
+
 export async function mount(element) {
+  if (!physicsWarmed) {
+    physicsWarmed = true;
+    const warm = await create(createElement(Physics, { paused: true }));
+    await act(async () => {
+      await new Promise((r) => setTimeout(r, 15));
+    });
+    await warm.unmount();
+  }
   const renderer = await create(element);
+  await act(async () => {});
+  const scheduler = getScheduler();
+  let clockMs = (scheduler.loopState.lastTime ?? 0) + 1000;
+  let seededRoots = false;
   return {
     renderer,
     advance: async (frames, delta = 1 / 60) => {
-      for (let i = 0; i < frames; i++) await renderer.advanceFrames(1, delta);
+      await act(async () => {
+        scheduler.loopState.lastTime = clockMs;
+        if (!seededRoots) {
+          seededRoots = true;
+          for (const root of scheduler.roots.values()) {
+            if (root.lastTickTime === null) root.lastTickTime = clockMs;
+          }
+        }
+        for (let i = 0; i < frames; i++) {
+          const dt = Array.isArray(delta) ? (delta[i] ?? delta.at(-1)) : delta;
+          clockMs += dt * 1000;
+          scheduler.step(clockMs);
+        }
+      });
     },
     update: (next) => renderer.update(next),
     unmount: () => renderer.unmount(),

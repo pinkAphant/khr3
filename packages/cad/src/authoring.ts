@@ -1,4 +1,4 @@
-import type { KhrJointDriveSpec } from '@khr3/core';
+import { normalizeJointAxis, type KhrJointDriveSpec } from '@khr3/core';
 import { Vector3, type Vector3Tuple } from 'three';
 
 export interface Landmark {
@@ -46,27 +46,27 @@ export function drivenAxis(spec: DrivenAxis) {
     positionTarget = 0,
     velocityTarget = 0,
   } = spec;
-  const v = new Vector3(...spec.axis);
+  const [ax, ay, az] = spec.axis;
+  const axisLen = Math.hypot(ax, ay, az);
   const hasLimits = rawLimits !== undefined && rawLimits !== null;
   const lo = hasLimits ? rawLimits[0] : -Infinity;
   const hi = hasLimits ? rawLimits[1] : Infinity;
   if (
-    ![stiffness, damping, positionTarget, velocityTarget, v.length()].every(Number.isFinite) ||
+    ![stiffness, damping, positionTarget, velocityTarget, ax, ay, az, axisLen].every(Number.isFinite) ||
     (hasLimits && (!Number.isFinite(lo) || !Number.isFinite(hi) || lo >= hi)) ||
     (maxForce !== undefined && (!Number.isFinite(maxForce) || maxForce < 0)) ||
     (mode !== 'force' && mode !== 'acceleration') ||
     stiffness < 0 ||
     damping < 0 ||
-    !v.length()
+    axisLen <= 1e-8
   )
     throw new RangeError('Invalid driven axis, limits or gains');
-  const axis = v.normalize().toArray();
-  const largest = Math.max(...axis.map(Math.abs));
+  const { primary, unit: axis } = normalizeJointAxis(spec.axis, kind, 'drivenAxis');
   const clampedPosition = hasLimits ? Math.max(lo, Math.min(hi, positionTarget)) : positionTarget;
   const drive: KhrJointDriveSpec = {
     type: kind === 'prismatic' ? 'linear' : 'angular',
     mode,
-    axis: axis.findIndex((n) => Math.abs(n) === largest) as 0 | 1 | 2,
+    axis: primary,
     positionTarget: clampedPosition,
     velocityTarget,
     stiffness,

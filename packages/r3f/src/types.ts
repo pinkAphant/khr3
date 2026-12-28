@@ -75,5 +75,7 @@ export type KhrSceneProps = Omit<ThreeElements["group"], "children" | "ref"> &
 
 export type KhrGlbProps = Omit<KhrSceneProps, "asset"> & {
   src: string;
+  useDraco?: boolean | string;
+  useMeshopt?: boolean;
   extendLoader?: (loader: GLTFLoader) => void;
 };

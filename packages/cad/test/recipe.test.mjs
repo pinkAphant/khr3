@@ -467,21 +467,53 @@ test('decorative parts preserve solid mass, thin panels stay unrounded, crease o
     disposeSceneResources(rig.scene);
   }
 
-  // 2. Mixed collider densities on one dynamic body emit exact mass (1000 kg), CoM (x = 0.8 m), and Steiner inertia (trace = 1220 kg*m^2)
+  // 2. Mixed-density solids on one dynamic body emit { mass, centerOfMass } (CoM.x = 0.8 m) with zero pre-baked inertiaDiagonal
   const left = unitCube(-1, 100, 'Left');
   const right = unitCube(1, 900, 'Right');
-  const mixed = createKhrAsset();
-  mixed.addBody('Bar', { motion: 'dynamic', solid: [left, right] });
-  for (const out of [mixed.compile(), await loadKhrGlb(await mixed.toGlb())]) {
+  const compound = createKhrAsset();
+  compound.addBody('Bar', { motion: 'dynamic', solid: [left, right] });
+  for (const out of [compound.compile(), await loadKhrGlb(await compound.toGlb())]) {
     const m = out.bodies[0].motion;
     assert.ok(Math.abs(m.mass - 1000) < 1e-6);
     assert.ok(Math.abs(m.centerOfMass[0] - 0.8) < 1e-6);
-    const trace = m.inertiaDiagonal[0] + m.inertiaDiagonal[1] + m.inertiaDiagonal[2];
-    assert.ok(Math.abs(trace - 1220) < 1e-3, `expected inertia trace 1220, got ${trace}`);
+    assert.ok(Math.abs(m.centerOfMass[1] - 0.5) < 1e-6);
+    assert.equal(m.inertiaDiagonal, undefined);
+    assert.equal(m.inertiaOrientation, undefined);
   }
   left.geometry.dispose();
   right.geometry.dispose();
-  disposeSceneResources(mixed.scene);
+  disposeSceneResources(compound.scene);
+
+  // 2b. Diagonal drivenAxis ([1, 1, 0], [1, 1, 1]) round-trips identically through compile() and toGlb()
+  for (const [kind, diagAxis] of [
+    ['revolute', [1, 1, 0]],
+    ['prismatic', [1, 1, 1]],
+    ['revolute', [0, 1, 1]],
+  ]) {
+    const diagRig = createKhrAsset('DiagRig');
+    const boxPart = { shape: { type: 'box', size: [0.2, 0.2, 0.2] } };
+    diagRig.addBody('Base', { parts: [boxPart] });
+    diagRig.addBody('Mover', {
+      position: [0, 0.5, 0],
+      motion: 'dynamic',
+      density: 500,
+      parts: [boxPart],
+      joint: {
+        connectedNodeName: 'Base',
+        ...drivenAxis({ kind, axis: diagAxis, limits: [-0.5, 0.5], positionTarget: 0.25, stiffness: 50, damping: 8 }),
+      },
+    });
+    for (const out of [diagRig.compile(), await loadKhrGlb(await diagRig.toGlb())]) {
+      assert.equal(out.joints.length, 1);
+      assert.equal(out.joints[0].drives.length, 1);
+      const ax = new T.Vector3()
+        .setComponent(out.joints[0].axis % 3, 1)
+        .applyQuaternion(out.joints[0].a.quaternion);
+      const expected = new T.Vector3(...diagAxis).normalize();
+      assert.ok(ax.distanceTo(expected) < 1e-5, `diagonal ${kind} axis ${diagAxis} round-tripped as ${ax.toArray()}`);
+    }
+    disposeSceneResources(diagRig.scene);
+  }
 
   // 3. Sub-millimeter and fractional-millimeter sheets preserve exact thickness and zero degenerate triangles
   for (const mm of [0.4, 1.2, 2]) {

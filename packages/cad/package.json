@@ -1,6 +1,6 @@
 {
   "name": "@khr3/cad",
-  "version": "0.26.0",
+  "version": "0.27.0",
   "description": "Author jointed glTF KHR_physics_rigid_bodies and KHR_implicit_shapes assemblies in Three.js",
   "license": "MIT",
   "type": "module",
@@ -34,7 +34,7 @@
     "access": "public"
   },
   "peerDependencies": {
-    "three": ">=0.159.0"
+    "three": ">=0.185.0"
   },
   "keywords": [
     "cad",
@@ -43,7 +43,7 @@
     "physics"
   ],
   "dependencies": {
-    "@khr3/c12": "^0.26.0",
-    "@khr3/core": "^0.26.0"
+    "@khr3/c12": "^0.27.0",
+    "@khr3/core": "^0.27.0"
   }
 }
