@@ -1121,3 +1121,66 @@ test("r3f 13: <KhrGlb /> simulates all 11 official JointTypes.glb joints, and <K
   assert.ok(Math.abs(rv2.y) < 1e-4 && Math.abs(rv2.x - -0.3) < 0.02 && Math.abs(rv2.z - 0.2) < 0.02);
   await rig.unmount();
 });
+
+test("r3f 14: <KhrJoint /> link.ref.current exposes Rapier 0.21.2 forceImpulse, torqueImpulse, isEnabled, and setEnabled breakaway release", async () => {
+  const root = new THREE.Group();
+  const post = new THREE.Group();
+  post.name = "Post";
+  post.position.set(0, 4, 0);
+  const door = new THREE.Group();
+  door.name = "Door";
+  door.position.set(0.5, 4, 0);
+  root.add(post, door);
+
+  const asset = compileKhrScene(root, [
+    { node: post, motion: { isKinematic: true }, collider: { shape: { type: "box", size: [0.2, 0.2, 0.2] }, isTrigger: true } },
+    {
+      node: door,
+      motion: { mass: 10 },
+      collider: { shape: { type: "box", size: [0.5, 0.4, 0.1] }, isTrigger: true },
+      joint: {
+        connectedNode: post,
+        connectedFrame: { translation: [0, 0, 0], rotation: [0, 0, 0, 1] },
+        frame: { translation: [-0.5, 0, 0], rotation: [0, 0, 0, 1] },
+        limits: [
+          { linearAxes: [0, 1, 2], min: 0, max: 0 },
+          { angularAxes: [0, 1], min: 0, max: 0 },
+        ],
+        drives: [
+          { type: "angular", axis: 2, mode: "force", positionTarget: 0, stiffness: 8000, damping: 200, maxForce: 60 },
+        ],
+      },
+    },
+  ]);
+
+  let live;
+  const dt = 1 / 60;
+  const rig = await mount(
+    physics(
+      [createElement(Stepper), createElement(r3fPkg.KhrScene, { asset, onAsset: (v) => { live = v; } })],
+      { gravity: [0, -9.81, 0] },
+    ),
+  );
+  await rig.advance(90);
+
+  const doorBody = live.bodies.find((b) => b.object.name === "Door").ref.current;
+  const joint = live.joints[0].ref.current;
+  assert.equal(joint.isEnabled(), true);
+
+  const fi = joint.forceImpulse();
+  const ti = joint.torqueImpulse();
+  const forceN = Math.hypot(fi.x, fi.y, fi.z) / dt;
+  const torqueNm = Math.hypot(ti.x, ti.y, ti.z) / dt;
+  assert.ok(Math.abs(forceN - 98.1) / 98.1 < 0.03, `forceN=${forceN}`);
+  assert.ok(Math.abs(torqueNm - 49.05) / 49.05 < 0.03, `torqueNm=${torqueNm}`);
+
+  const yBefore = doorBody.translation().y;
+  joint.setEnabled(false);
+  assert.equal(joint.isEnabled(), false);
+  assert.deepEqual({ ...joint.forceImpulse() }, { x: 0, y: 0, z: 0 });
+  assert.deepEqual({ ...joint.torqueImpulse() }, { x: 0, y: 0, z: 0 });
+
+  await rig.advance(15);
+  assert.ok(doorBody.translation().y < yBefore - 0.1, "disabled <KhrJoint /> released cantilevered door");
+  await rig.unmount();
+});
