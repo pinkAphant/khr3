@@ -53,11 +53,11 @@ A site outside the grid or above either limit returns `false`. Invalid limits, s
 
 ## Build matching Three.js and Rapier surfaces
 
-Install `three` and `@dimforge/rapier3d-compat` for this integration. Call the function after initializing Rapier. It returns geometry and a descriptor for a stationary collider.
+Install `three` and `@pinkaphant/rapier3d-simd-compat` for this integration. Call the function after initializing Rapier. It returns geometry and a descriptor for a stationary collider.
 
 ```ts
 import { BufferAttribute, BufferGeometry } from "three";
-import RAPIER from "@dimforge/rapier3d-compat";
+import RAPIER from "@pinkaphant/rapier3d-simd-compat";
 import { terrainMesh, sampleRapierHeightfield, type Heightfield } from "@khr3/world";
 
 export function surfaces(tile: Heightfield) {

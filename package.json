@@ -1,6 +1,6 @@
 {
   "name": "khr3",
-  "version": "0.27.0",
+  "version": "0.27.1",
   "private": true,
   "description": "Khronos KHR_physics_rigid_bodies & KHR_implicit_shapes for Three.js, React Three Fiber, and Rapier",
   "license": "MIT",
@@ -8,7 +8,6 @@
   "workspaces": [
     "packages/core",
     "packages/c12",
-    "packages/cad",
     "packages/r3f",
     "packages/roads",
     "packages/world"
@@ -19,7 +18,7 @@
     "test": "npm run test --workspaces"
   },
   "devDependencies": {
-    "@dimforge/rapier3d-compat": "npm:@pinkaphant/rapier3d-simd-compat@0.21.1",
+    "@pinkaphant/rapier3d-simd-compat": "0.21.1",
     "@react-three/drei": "11.0.0-alpha.8",
     "@react-three/fiber": "10.0.0-beta.1",
     "@react-three/test-renderer": "10.0.0-beta.1",
@@ -31,7 +30,7 @@
     "react-dom": "19.2.7",
     "three": "0.188.0",
     "typescript": "^5.8.3",
-    "@react-three/rapier": "npm:@pinkaphant/react-three-rapier@2.2.1"
+    "@pinkaphant/react-three-rapier": "2.2.2"
   },
   "repository": {
     "type": "git",

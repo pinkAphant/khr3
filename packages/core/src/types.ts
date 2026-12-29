@@ -1,3 +1,6 @@
+export type Vec3Tuple = [number, number, number];
+export type QuatTuple = [number, number, number, number];
+
 export class KhrValidationError extends Error {
     constructor(message: string) {
         super(message);
@@ -147,4 +150,23 @@ export function optFiniteNum(v: unknown, label: string, nonNeg = false): number 
         throw new KhrValidationError(`Invalid ${label}: expected finite number${nonNeg ? " >= 0" : ""}`);
     }
     return v;
+}
+
+/** @internal */
+export function readFiniteVec3(val: unknown, fieldLabel: string): Vec3Tuple {
+    if (!Array.isArray(val) || val.length !== 3 || !val.every((n) => typeof n === "number" && Number.isFinite(n))) {
+        throw new KhrValidationError(`Invalid ${fieldLabel}: expected finite 3-tuple`);
+    }
+    return [val[0], val[1], val[2]];
+}
+
+/** @internal */
+export function readUnitQuat(val: unknown, fieldLabel: string): QuatTuple {
+    if (!Array.isArray(val) || val.length !== 4 || !val.every((n) => typeof n === "number" && Number.isFinite(n))) {
+        throw new KhrValidationError(`Invalid ${fieldLabel}: expected finite 4-tuple`);
+    }
+    const norm = Math.hypot(val[0], val[1], val[2], val[3]);
+    if (!(norm > 1e-6))
+        throw new KhrValidationError(`Invalid ${fieldLabel}: zero-norm quaternion`);
+    return [val[0] / norm, val[1] / norm, val[2] / norm, val[3] / norm];
 }

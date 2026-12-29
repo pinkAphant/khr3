@@ -45,9 +45,6 @@ Use `compileKhrScene(scene, specs, sceneExtras)` when you want the same `KhrPars
 | `readScene(gltf, src?)` | Extract bodies, colliders, triggers, joints, animations, and `khrColliderOnly` visibility state from a loaded `GLTF`. |
 | `compileKhrScene(root, specs, sceneExtras?)` | Build a `KhrParsedAsset` in memory matching `loadKhrGlb(await exportKhrGlb(...))`. |
 | `validateKhrGlb(bytes)` | Validate GLB chunk layout and `KHR_physics_rigid_bodies` / `KHR_implicit_shapes` references without Three.js loading. |
-| `decomposeTaperedCapsule(height, rBottom, rTop)` | Decompose a two-radius `KHR_implicit_shapes` capsule into an exact `Ball + RoundCone` pair and closed-form mass properties. |
-| `polyhedronMassProperties(positions, indices, density?)` | Exact divergence-theorem volume, center of mass, and principal inertia `(inertiaDiagonal, inertiaOrientation)` for a closed triangle mesh. |
-| `combineRigidMassProperties(parts)` | Parallel-axis (Steiner) composition and 3×3 Jacobi diagonalization across rigid parts. |
 | `bakeKhrClearance(asset, options?)` | Compute resting and joint-swept OBB clearance envelopes across revolute and prismatic limits on a `KhrParsedAsset`. |
 
 ## Joint rest-frame contract

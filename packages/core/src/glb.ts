@@ -1,5 +1,4 @@
 import type { KhrNodePhysicsExt, KhrRootPhysicsExt, KhrRootShapesExt } from "./schema.js";
-import { readFiniteVec3, readUnitQuat } from "./inertia.js";
 import {
     COMBINE_MODES,
     isNonNegNum,
@@ -10,6 +9,8 @@ import {
     type KhrJointDriveSpec,
     KhrValidationError,
     optFiniteNum,
+    readFiniteVec3,
+    readUnitQuat,
 } from "./types.js";
 
 /** ASCII "glTF" little-endian fourCC. */

@@ -1,9 +1,9 @@
 # @khr3/r3f
 
-Mount glTF `.glb` assets carrying `KHR_physics_rigid_bodies` and `KHR_implicit_shapes` in React Three Fiber and `@react-three/rapier`.
+Mount glTF `.glb` assets carrying `KHR_physics_rigid_bodies` and `KHR_implicit_shapes` in React Three Fiber and `@pinkaphant/react-three-rapier`.
 
 ```sh
-npm install @khr3/r3f @khr3/core @react-three/fiber @react-three/rapier @dimforge/rapier3d-compat react react-dom three
+npm install @khr3/r3f @khr3/core @react-three/fiber @pinkaphant/react-three-rapier @pinkaphant/rapier3d-simd-compat react react-dom three
 ```
 
 ## Load a `.glb` from a URL
@@ -11,7 +11,7 @@ npm install @khr3/r3f @khr3/core @react-three/fiber @react-three/rapier @dimforg
 ```tsx
 import { Suspense } from "react";
 import { Canvas } from "@react-three/fiber";
-import { Physics } from "@react-three/rapier";
+import { Physics } from "@pinkaphant/react-three-rapier";
 import { KhrGlb } from "@khr3/r3f";
 
 export function Scene() {
@@ -29,22 +29,23 @@ export function Scene() {
 
 ## Mount an in-memory asset (`<KhrScene />`)
 
-Pass a pre-parsed `KhrParsedAsset` from `loadKhrGlb`, `readScene`, `compileKhrScene`, or `@khr3/cad`'s `asset.compile()` straight into `<KhrScene />`:
+Pass a pre-parsed `KhrParsedAsset` from `loadKhrGlb`, `readScene`, or `compileKhrScene` straight into `<KhrScene />`:
 
 ```tsx
 import { useMemo } from "react";
-import { createKhrAsset } from "@khr3/cad";
+import * as THREE from "three";
+import { compileKhrScene } from "@khr3/core";
 import { KhrScene } from "@khr3/r3f";
 
 export function Prop({ fixed = false }: { fixed?: boolean }) {
   const asset = useMemo(() => {
-    const cad = createKhrAsset("Crate");
-    cad.addBody("Box", {
-      motion: "dynamic",
-      density: 500,
-      parts: [{ shape: { type: "box", size: [1, 1, 1] } }],
-    });
-    return cad.compile();
+    const scene = new THREE.Scene();
+    const box = new THREE.Mesh(new THREE.BoxGeometry(1, 1, 1));
+    box.name = "Box";
+    scene.add(box);
+    return compileKhrScene(scene, [
+      { node: box, motion: { mass: 500 }, collider: { shape: { type: "box", size: [1, 1, 1] } } },
+    ]);
   }, []);
 
   return <KhrScene asset={asset} fixed={fixed} />;

@@ -9,8 +9,8 @@ import type {
   IntersectionEnterHandler,
   IntersectionExitHandler,
   RapierRigidBody,
-} from "@react-three/rapier";
-import type RAPIER from "@dimforge/rapier3d-compat";
+} from "@pinkaphant/react-three-rapier";
+import type RAPIER from "@pinkaphant/rapier3d-simd-compat";
 import type {
   KhrParsedAsset as CoreParsedAsset,
   KhrParsedBody as CoreParsedBody,

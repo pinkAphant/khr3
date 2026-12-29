@@ -2,7 +2,6 @@ import type { KhrSchemaShape } from "./schema.js";
 import * as THREE from "three";
 import * as WebGLTextureUtils from "three/examples/jsm/utils/WebGLTextureUtils.js";
 import { GLTFExporter, type GLTFExporterOptions } from "three/examples/jsm/exporters/GLTFExporter.js";
-import { readUnitQuat, readFiniteVec3 } from "./inertia.js";
 import { decodeMotion, ensureHeadlessFileReader, type MutableGltfJson, packJsonToGlb, patchGlbJsonChunk } from "./glb.js";
 import {
     COMBINE_MODES,
@@ -16,6 +15,8 @@ import {
     type KhrJointDriveSpec,
     KhrValidationError,
     optFiniteNum,
+    readFiniteVec3,
+    readUnitQuat,
 } from "./types.js";
 
 export { patchGlbJsonChunk };

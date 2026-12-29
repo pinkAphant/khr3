@@ -18,17 +18,14 @@ import {
   useImpulseJoint,
   useRapier,
   type RapierRigidBody,
-} from "@react-three/rapier";
-import type RAPIER from "@dimforge/rapier3d-compat";
+} from "@pinkaphant/react-three-rapier";
+import type RAPIER from "@pinkaphant/rapier3d-simd-compat";
 import { Object3D, Quaternion, Skeleton, SkinnedMesh, Vector3 } from "three";
 import { clone } from "three/examples/jsm/utils/SkeletonUtils.js";
 import {
-  decomposeTaperedCapsule,
   extractColliderBuffers,
-  nearEqualScale,
   readScene,
-  roundHull,
-  roundHullMassProperties,
+  type KhrImplicitShape,
 } from "@khr3/core";
 import type {
   KhrColliderProps,
@@ -48,9 +45,80 @@ const DEFAULT_UNNAMED_GROUP = 0;
 const MAX_NAMED_SYSTEMS = allGroups.length - 1;
 const defaultCollisionGroups = interactionGroups([DEFAULT_UNNAMED_GROUP], allGroups);
 const TRIMESH_FIX_INTERNAL_EDGES = 144;
+const SCALE_UNIFORM_TOL = 1e-6;
 const IDENTITY_QUAT = { x: 0, y: 0, z: 0, w: 1 } as const;
 const ZERO_VEC = { x: 0, y: 0, z: 0 } as const;
 const _vec = new Vector3();
+
+function nearEqualScale(a: number, b: number): boolean {
+  return Math.abs(a - b) <= SCALE_UNIFORM_TOL * Math.max(a, b);
+}
+
+type TaperedCapsuleParts =
+  | { kind: "ball"; radius: number; y: number }
+  | { kind: "capsule"; halfHeight: number; radius: number }
+  | {
+      kind: "tapered";
+      ball: { radius: number; y: number };
+      cone: { halfHeight: number; baseRadius: number; borderRadius: number; y: number; flipX: boolean };
+    };
+
+function decomposeTaperedCapsule(height: number, radiusBottom: number, radiusTop: number): TaperedCapsuleParts {
+  const halfH = height * 0.5;
+  const dr = radiusBottom - radiusTop;
+  if (Math.abs(dr) <= 1e-6 * Math.max(radiusBottom, radiusTop)) {
+    return { kind: "capsule", halfHeight: halfH, radius: (radiusBottom + radiusTop) * 0.5 };
+  }
+  if (height <= Math.abs(dr)) {
+    return radiusBottom >= radiusTop
+      ? { kind: "ball", radius: radiusBottom, y: -halfH }
+      : { kind: "ball", radius: radiusTop, y: halfH };
+  }
+  const bottomBigger = radiusBottom > radiusTop;
+  const rBig = bottomBigger ? radiusBottom : radiusTop;
+  const rSmall = bottomBigger ? radiusTop : radiusBottom;
+  const dR = rBig - rSmall;
+  const cosT = Math.sqrt(Math.max(0, (height - dR) * (height + dR))) / height;
+  const halfHCore = ((height - dR) * (height + dR)) / (2 * height);
+  const rCore = dR * cosT;
+  return {
+    kind: "tapered",
+    ball: { radius: rBig, y: bottomBigger ? -halfH : halfH },
+    cone: {
+      halfHeight: halfHCore,
+      baseRadius: rCore,
+      borderRadius: rSmall,
+      y: bottomBigger ? halfH - halfHCore : -halfH + halfHCore,
+      flipX: !bottomBigger,
+    },
+  };
+}
+
+function roundHull(
+  shape: Extract<KhrImplicitShape, { type: "sphere" | "capsule" | "cylinder" }>,
+  scale: Vector3,
+): Float32Array {
+  const points: number[] = [];
+  function ring(radius: number, y: number) {
+    for (let i = 0; i < 32; i++) {
+      const angle = (i * Math.PI) / 16;
+      points.push(scale.x * radius * Math.cos(angle), scale.y * y, scale.z * radius * Math.sin(angle));
+    }
+  }
+  function sphere(radius: number, center: number) {
+    for (let i = -8; i <= 8; i++) {
+      const a = (i * Math.PI) / 16;
+      ring(radius * Math.cos(a), center + radius * Math.sin(a));
+    }
+  }
+  if (shape.type === "sphere") sphere(shape.radius, 0);
+  else {
+    const end = shape.type === "cylinder" ? ring : sphere;
+    end(shape.radiusTop, shape.height / 2);
+    end(shape.radiusBottom, -shape.height / 2);
+  }
+  return new Float32Array(points);
+}
 const _center = new Vector3();
 const _inertia = new Vector3();
 const _quat = new Quaternion();
@@ -434,15 +502,11 @@ export function KhrCollider({
     if (!uniform || radiusTop === radiusBottom) return undefined;
     return decomposeTaperedCapsule(height * y, radiusBottom * rScale, radiusTop * rScale);
   }, [shape, uniform, rScale, y]);
-  const hullFallback = useMemo(() => {
+  const hullPoints = useMemo(() => {
     if (!shape || taperedCapsule) return undefined;
     if (shape.type === "sphere") {
       const radius = shape.sphere?.radius ?? 0.5;
-      if (radius > 0 && !uniform) {
-        const spec = { type: "sphere" as const, radius };
-        return { points: roundHull(spec, scale), mp: roundHullMassProperties(spec, x, y, z) };
-      }
-      return undefined;
+      return radius > 0 && !uniform ? roundHull({ type: "sphere", radius }, scale) : undefined;
     }
     if (shape.type === "capsule" || shape.type === "cylinder") {
       const round = shape.type === "capsule" ? shape.capsule : shape.cylinder;
@@ -451,12 +515,11 @@ export function KhrCollider({
       const distorted = !circular || (shape.type === "capsule" && !uniform);
       const tapered = radiusTop !== radiusBottom && !(shape.type === "cylinder" && (radiusTop === 0 || radiusBottom === 0));
       if (distorted || tapered) {
-        const spec = { type: shape.type, height, radiusTop, radiusBottom };
-        return { points: roundHull(spec, scale), mp: roundHullMassProperties(spec, scale.x, scale.y, scale.z) };
+        return roundHull({ type: shape.type, height, radiusTop, radiusBottom }, scale);
       }
     }
     return undefined;
-  }, [shape, scale, taperedCapsule, circular, uniform, x, y, z]);
+  }, [shape, scale, taperedCapsule, circular, uniform]);
 
   const hasMeshRef = geo?.node !== undefined || geo?.mesh !== undefined;
   if (!geo || (geo.shape !== undefined) === hasMeshRef)
@@ -469,7 +532,6 @@ export function KhrCollider({
   const collisionGroups = filter ? (resolvedFilter?.groups ?? null) : defaultCollisionGroups;
   if (collisionGroups === null) return skip("Rapier collision groups exhausted");
 
-  const d = density ?? 1;
   const sensorCollisionTypes =
     rapier.ActiveCollisionTypes.DEFAULT |
     rapier.ActiveCollisionTypes.KINEMATIC_FIXED |
@@ -500,14 +562,13 @@ export function KhrCollider({
       <TrimeshCollider
         key={density ?? "khr"}
         {...props}
-        args={[buffers.points, buffers.indices, TRIMESH_FIX_INTERNAL_EDGES] as unknown as [Float32Array, Uint32Array]}
+        args={[buffers.points, buffers.indices, TRIMESH_FIX_INTERNAL_EDGES]}
       />
     );
   if (!shape) return skip("missing shape " + geo.shape);
   if (taperedCapsule) {
     const offsetPos = (dy: number): [number, number, number] =>
       position.clone().add(new Vector3(0, dy, 0).applyQuaternion(quaternion)).toArray() as [number, number, number];
-    const mp = taperedCapsule.massProps;
     if (taperedCapsule.kind === "ball") {
       return <BallCollider key={density ?? "khr"} {...props} position={offsetPos(taperedCapsule.y)} args={[taperedCapsule.radius]} />;
     }
@@ -521,25 +582,14 @@ export function KhrCollider({
       <>
         <BallCollider
           key={`ball:${density ?? "khr"}`}
-          {...baseProps}
-          {...(sensor
-            ? { density: 0 }
-            : {
-                massProperties: {
-                  mass: mp.volume * d,
-                  centerOfMass: { x: 0, y: mp.centerY - taperedCapsule.ball.y, z: 0 },
-                  principalAngularInertia: { x: mp.ixx * d, y: mp.iyy * d, z: mp.ixx * d },
-                  angularInertiaLocalFrame: IDENTITY_QUAT,
-                },
-              })}
+          {...props}
           position={offsetPos(taperedCapsule.ball.y)}
           args={[taperedCapsule.ball.radius]}
         />
         {taperedCapsule.cone.borderRadius > 0 ? (
           <RoundConeCollider
             key={`cone:${density ?? "khr"}`}
-            {...baseProps}
-            density={0}
+            {...props}
             position={offsetPos(taperedCapsule.cone.y)}
             quaternion={coneQuat}
             args={[taperedCapsule.cone.halfHeight, taperedCapsule.cone.baseRadius, taperedCapsule.cone.borderRadius]}
@@ -547,8 +597,7 @@ export function KhrCollider({
         ) : (
           <ConeCollider
             key={`cone:${density ?? "khr"}`}
-            {...baseProps}
-            density={0}
+            {...props}
             position={offsetPos(taperedCapsule.cone.y)}
             quaternion={coneQuat}
             args={[taperedCapsule.cone.halfHeight, taperedCapsule.cone.baseRadius]}
@@ -557,28 +606,7 @@ export function KhrCollider({
       </>
     );
   }
-  if (hullFallback)
-    return (
-      <ConvexHullCollider
-        key={density ?? "khr"}
-        {...baseProps}
-        {...(sensor
-          ? { density: 0 }
-          : {
-              massProperties: {
-                mass: hullFallback.mp.volume * d,
-                centerOfMass: { x: 0, y: hullFallback.mp.centerY, z: 0 },
-                principalAngularInertia: {
-                  x: hullFallback.mp.ixx * d,
-                  y: hullFallback.mp.iyy * d,
-                  z: hullFallback.mp.izz * d,
-                },
-                angularInertiaLocalFrame: IDENTITY_QUAT,
-              },
-            })}
-        args={[hullFallback.points]}
-      />
-    );
+  if (hullPoints) return <ConvexHullCollider key={density ?? "khr"} {...props} args={[hullPoints]} />;
   switch (shape.type) {
     case "box": {
       const [w, h, dep] = shape.box?.size ?? [1, 1, 1];

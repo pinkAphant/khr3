@@ -48,23 +48,11 @@ export {
   type KhrImplicitShape,
   type KhrJointDriveSpec,
   type KhrMeshColliderGeometry,
-} from "./types.js";
-export {
-  SCALE_UNIFORM_TOL,
-  type PrincipalMassProps,
   type QuatTuple,
-  type TaperedCapsuleMassProps,
-  type TaperedCapsuleParts,
   type Vec3Tuple,
-  decomposeTaperedCapsule,
-  nearEqualScale,
   readFiniteVec3,
   readUnitQuat,
-  roundHull,
-  roundHullMassProperties,
-  taperedCapsuleMassProperties,
-  taperedCylinderMassProperties,
-} from "./inertia.js";
+} from "./types.js";
 export {
   GLB_BIN_CHUNK,
   GLB_JSON_CHUNK,

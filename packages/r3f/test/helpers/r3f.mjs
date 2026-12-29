@@ -15,8 +15,8 @@ globalThis.ProgressEvent ??= class ProgressEvent extends Event {
 import { act, createElement } from "react";
 import { create } from "@react-three/test-renderer";
 import { getScheduler, useFrame } from "@react-three/fiber";
-import { Physics, useRapier } from "@react-three/rapier";
-import RAPIER from "@dimforge/rapier3d-compat";
+import { Physics, useRapier } from "@pinkaphant/react-three-rapier";
+import RAPIER from "@pinkaphant/rapier3d-simd-compat";
 
 await RAPIER.init();
 
