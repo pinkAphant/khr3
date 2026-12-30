@@ -1,6 +1,6 @@
 {
   "name": "@khr3/cad",
-  "version": "0.29.0",
+  "version": "0.29.1",
   "description": "Declarative parametric CAD schema compiler and React Three Fiber Workshop for glTF KHR_physics_rigid_bodies and KHR_implicit_shapes",
   "license": "MIT",
   "type": "module",
@@ -38,12 +38,12 @@
     "access": "public"
   },
   "dependencies": {
-    "@khr3/c12": "^0.29.0",
-    "@khr3/core": "^0.29.0"
+    "@khr3/c12": "^0.29.1",
+    "@khr3/core": "^0.29.1"
   },
   "peerDependencies": {
     "three": ">=0.185.0",
-    "@khr3/r3f": ">=0.29.0",
+    "@khr3/r3f": ">=0.29.1",
     "@pinkaphant/rapier3d-simd-compat": ">=0.21.3",
     "@pinkaphant/react-three-rapier": ">=2.2.4",
     "@react-three/fiber": ">=9.0.0 || ^10.0.0-alpha.0 || ^10.0.0-beta.0",
