@@ -207,9 +207,62 @@ export function revolveSolid(options: RevolveSolidOptions): KhrCadSolidPayload {
   const baseName = options.name ?? "Revolve";
   const colliderMode: SolidMeshColliderMode = options.colliderMode ?? (closedLoop ? "segments" : "convexHull");
   const densityField = options.densityKgM3 !== undefined ? { density: options.densityKgM3 } : {};
-  let colliders: KhrCadColliderSpec[];
 
-  if (colliderMode === "trimesh") {
+  // Promote exact full-revolution cylinders, cones, and frustums to analytical KHR_implicit_shapes cylinder
+  const tryImplicitCylinder = (): KhrCadColliderSpec | null => {
+    if (!full || closedLoop || colliderMode !== "convexHull" || segments < 12) return null;
+    let yMin = Infinity,
+      yMax = -Infinity,
+      maxR = 0;
+    for (const [r, y] of pts) {
+      if (y < yMin) yMin = y;
+      if (y > yMax) yMax = y;
+      if (r > maxR) maxR = r;
+    }
+    const height = yMax - yMin;
+    if (!(height > 1e-9) || !(maxR > 1e-9)) return null;
+    const tol = 1e-5 * Math.max(height, maxR);
+    let rBottom = 0;
+    let rTop = 0;
+    for (const [r, y] of pts) {
+      if (Math.abs(y - yMin) <= tol && r > rBottom) rBottom = r;
+      if (Math.abs(y - yMax) <= tol && r > rTop) rTop = r;
+    }
+    if (rBottom <= POLE_EPS && rTop <= POLE_EPS) return null;
+    for (const [r, y] of pts) {
+      if (Math.abs(y - yMin) <= tol) {
+        if (r > rBottom + tol) return null;
+        continue;
+      }
+      if (Math.abs(y - yMax) <= tol) {
+        if (r > rTop + tol) return null;
+        continue;
+      }
+      const t = (y - yMin) / height;
+      const expectedR = rBottom + (rTop - rBottom) * t;
+      if (Math.abs(r - expectedR) > tol) return null;
+    }
+    const center = new Vector3(0, (yMin + yMax) * 0.5, 0).applyQuaternion(rot).add(posOffset);
+    return {
+      shape: {
+        type: "cylinder",
+        height,
+        radiusBottom: rBottom <= POLE_EPS ? 0 : rBottom,
+        radiusTop: rTop <= POLE_EPS ? 0 : rTop,
+      },
+      localPosition: [center.x, center.y, center.z],
+      localQuaternion: [rot.x, rot.y, rot.z, rot.w],
+      ...densityField,
+      ...options.colliderMaterial,
+    };
+  };
+
+  let colliders: KhrCadColliderSpec[];
+  const promotedCylinder = tryImplicitCylinder();
+
+  if (promotedCylinder) {
+    colliders = [promotedCylinder];
+  } else if (colliderMode === "trimesh") {
     colliders = [
       {
         shape: {

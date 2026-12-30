@@ -175,7 +175,26 @@ test("cad 2: hollowBox, profileSolid (Hertel-Mehlhorn + c12 annulus), and mitere
   assert.equal(doorDiag.nonManifoldEdgeKeys.length, 0);
   assert.equal(doorDiag.inconsistentOrientationEdgeCount, 0);
   assert.equal(doorFrame.cells.length, 3);
+  assert.equal(doorFrame.colliders.length, 3);
+  assert.ok(doorFrame.colliders.every((c) => c.shape.type === "box"), "doorFrame promotes all 3 jamb/lintel cells to KHR box");
   assert.ok(Math.abs(doorDiag.signedVolume - (1.1 * 2.2 - 0.9 * 2.05) * 0.12) < 1e-5);
+
+  const rectFrame = profileSolid({
+    name: "RectFrame",
+    depthM: 0.1,
+    densityKgM3: 800,
+    profile: {
+      kind: "perforated",
+      outline: [[-1, -1], [1, -1], [1, 1], [-1, 1]],
+      holes: [[[-0.5, -0.5], [0.5, -0.5], [0.5, 0.5], [-0.5, 0.5]]],
+    },
+  });
+  const rectDiag = analyzeGeometry(rectFrame.geometry);
+  assert.equal(rectDiag.boundaryEdgeKeys.length, 0);
+  assert.equal(rectDiag.nonManifoldEdgeKeys.length, 0);
+  assert.equal(rectDiag.inconsistentOrientationEdgeCount, 0);
+  assert.equal(rectFrame.colliders.length, 4);
+  assert.ok(rectFrame.colliders.every((c) => c.shape.type === "box"), "rectangular perforated frame promotes to 4 disjoint KHR boxes");
 
   const solidDisk = profileSolid({
     name: "SolidDisk",
@@ -892,6 +911,10 @@ test("cad 8: watertight revolveSolid, Frenet trefoil/Mobius sweepSolid, and pure
   const coneDiag = assertManifold(cone, "revolve cone");
   const expectedConeVol = (Math.PI * 0.4 * 0.4 * 0.6) / 3;
   assert.ok(Math.abs(coneDiag.signedVolume - expectedConeVol) / expectedConeVol < 0.05);
+  assert.equal(cone.colliders.length, 1);
+  assert.equal(cone.colliders[0].shape.type, "cylinder", "straight revolved cone promotes to KHR tapered cylinder");
+  assert.equal(cone.colliders[0].shape.radiusBottom, 0.4);
+  assert.equal(cone.colliders[0].shape.radiusTop, 0);
 
   // 1b. Revolve closed loop (torus with open center hole and ring-segment convex hull colliders)
   const R = 0.5;

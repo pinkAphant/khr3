@@ -151,6 +151,36 @@ function radial(profile: Extract<SolidProfile, { kind: "annulus" | "arch" }>): {
   return { points, cells };
 }
 
+function asAxisAlignedRect(poly: readonly Vec2[]): { minX: number; maxX: number; minY: number; maxY: number } | null {
+  if (poly.length !== 4) return null;
+  let minX = Infinity,
+    maxX = -Infinity,
+    minY = Infinity,
+    maxY = -Infinity;
+  let area2 = 0;
+  for (let i = 0; i < 4; i++) {
+    const [x, y] = poly[i]!;
+    const [u, v] = poly[(i + 1) % 4]!;
+    if (x < minX) minX = x;
+    if (x > maxX) maxX = x;
+    if (y < minY) minY = y;
+    if (y > maxY) maxY = y;
+    area2 += x * v - y * u;
+  }
+  const w = maxX - minX;
+  const h = maxY - minY;
+  const rectArea = w * h;
+  if (!(w > 1e-9 && h > 1e-9)) return null;
+  if (Math.abs(Math.abs(area2) * 0.5 - rectArea) > 1e-6 * rectArea) return null;
+  const tol = 1e-6 * Math.max(w, h);
+  for (const [x, y] of poly) {
+    const onX = Math.abs(x - minX) <= tol || Math.abs(x - maxX) <= tol;
+    const onY = Math.abs(y - minY) <= tol || Math.abs(y - maxY) <= tol;
+    if (!onX || !onY) return null;
+  }
+  return { minX, maxX, minY, maxY };
+}
+
 function draw(profile: SolidProfile): { points: Vec2[]; cells: number[][] } {
   if (profile.kind === "door") {
     const { widthM, heightM, openingWidthM, openingHeightM } = profile;
@@ -164,19 +194,21 @@ function draw(profile: SolidProfile): { points: Vec2[]; cells: number[][] } {
     const y = -h + openingHeightM;
     return {
       points: [
-        [-w, -h],
-        [-x, -h],
-        [-x, y],
-        [-w, h],
-        [x, y],
-        [w, h],
-        [x, -h],
-        [w, -h],
+        [-w, -h], // 0
+        [-x, -h], // 1
+        [-x, y],  // 2
+        [-x, h],  // 3
+        [-w, h],  // 4
+        [x, y],   // 5
+        [x, h],   // 6
+        [w, h],   // 7
+        [x, -h],  // 8
+        [w, -h],  // 9
       ],
       cells: [
-        [0, 1, 2, 3],
-        [3, 2, 4, 5],
-        [4, 6, 7, 5],
+        [0, 1, 2, 3, 4], // left jamb (exact rectangle)
+        [2, 5, 6, 3],    // lintel (exact rectangle)
+        [8, 9, 7, 6, 5], // right jamb (exact rectangle)
       ],
     };
   }
@@ -195,6 +227,44 @@ function draw(profile: SolidProfile): { points: Vec2[]; cells: number[][] } {
     return draw({ kind: "perforated", outline: points, holes: [] });
   }
   if (profile.kind !== "perforated") return radial(profile);
+
+  if (profile.holes.length === 1) {
+    const outer = asAxisAlignedRect(profile.outline);
+    const hole = asAxisAlignedRect(profile.holes[0]!);
+    if (
+      outer &&
+      hole &&
+      outer.minX < hole.minX - 1e-9 &&
+      hole.maxX < outer.maxX - 1e-9 &&
+      outer.minY < hole.minY - 1e-9 &&
+      hole.maxY < outer.maxY - 1e-9
+    ) {
+      // Exact 4-box orthogonal partition with shared vertices (zero T-junctions, 4 pure KHR implicit boxes)
+      const points: Vec2[] = [
+        [outer.minX, outer.minY], // 0
+        [hole.minX, outer.minY], // 1
+        [hole.maxX, outer.minY], // 2
+        [outer.maxX, outer.minY], // 3
+        [outer.maxX, outer.maxY], // 4
+        [hole.maxX, outer.maxY], // 5
+        [hole.minX, outer.maxY], // 6
+        [outer.minX, outer.maxY], // 7
+        [hole.minX, hole.minY], // 8
+        [hole.maxX, hole.minY], // 9
+        [hole.maxX, hole.maxY], // 10
+        [hole.minX, hole.maxY], // 11
+      ];
+      return {
+        points,
+        cells: [
+          [0, 1, 8, 11, 6, 7], // left bar
+          [2, 3, 4, 5, 10, 9], // right bar
+          [1, 2, 9, 8], // bottom bar
+          [11, 10, 5, 6], // top bar
+        ],
+      };
+    }
+  }
 
   const loops = [profile.outline, ...profile.holes].map((loop, idx) => {
     if (loop.length < 3) throw new RangeError("Empty boundary");
@@ -334,6 +404,107 @@ export function profileSolid(options: ProfileSolidOptions): ProfileSolidResult {
   const qTuple = rot.toArray() as unknown as Quat;
   const isSolidCylinder = horizontal && profile.boreM === 0 && (profile.segments ?? 12) >= 12;
   const r = horizontal ? profile.diameterM * 0.5 : 0;
+
+  const tryRectBoxCollider = (cell: readonly number[]): KhrCadColliderSpec | null => {
+    let minX = Infinity,
+      maxX = -Infinity,
+      minY = Infinity,
+      maxY = -Infinity;
+    let cellArea2 = 0;
+    for (let i = 0; i < cell.length; i++) {
+      const [x, y] = points[cell[i]!]!;
+      const [u, v] = points[cell[(i + 1) % cell.length]!]!;
+      if (x < minX) minX = x;
+      if (x > maxX) maxX = x;
+      if (y < minY) minY = y;
+      if (y > maxY) maxY = y;
+      cellArea2 += x * v - y * u;
+    }
+    const area = Math.abs(cellArea2) * 0.5;
+    if (!(area > 1e-12)) return null;
+
+    // 1. Axis-aligned rectangle (handles extra collinear vertices along edges)
+    const aabbW = maxX - minX;
+    const aabbH = maxY - minY;
+    const aabbArea = aabbW * aabbH;
+    const tol = 1e-6 * Math.max(aabbW, aabbH);
+    if (aabbW > 1e-9 && aabbH > 1e-9 && Math.abs(area - aabbArea) <= 1e-6 * aabbArea) {
+      let allOnBorder = true;
+      for (const id of cell) {
+        const [x, y] = points[id]!;
+        const onX = Math.abs(x - minX) <= tol || Math.abs(x - maxX) <= tol;
+        const onY = Math.abs(y - minY) <= tol || Math.abs(y - maxY) <= tol;
+        if (!onX && !onY) {
+          allOnBorder = false;
+          break;
+        }
+      }
+      if (allOnBorder) {
+        const cx = (minX + maxX) * 0.5;
+        const cy = (minY + maxY) * 0.5;
+        const localCenter = horizontal ? new Vector3(cx, 0, -cy) : new Vector3(cx, cy, 0);
+        localCenter.applyQuaternion(rot).add(posOffset);
+        const size: Vec3 = horizontal ? [aabbW, depthM, aabbH] : [aabbW, aabbH, depthM];
+        return {
+          shape: { type: "box", size },
+          localPosition: [localCenter.x, localCenter.y, localCenter.z],
+          localQuaternion: qTuple,
+          density: densityKgM3,
+          ...options.colliderMaterial,
+        };
+      }
+    }
+
+    // 2. Arbitrary oriented 4-vertex rectangle
+    if (cell.length === 4) {
+      const p0 = points[cell[0]!]!;
+      const p1 = points[cell[1]!]!;
+      const p2 = points[cell[2]!]!;
+      const p3 = points[cell[3]!]!;
+      const e0x = p1[0] - p0[0],
+        e0y = p1[1] - p0[1];
+      const e1x = p2[0] - p1[0],
+        e1y = p2[1] - p1[1];
+      const e2x = p3[0] - p2[0],
+        e2y = p3[1] - p2[1];
+      const e3x = p0[0] - p3[0],
+        e3y = p0[1] - p3[1];
+      const l0 = Math.hypot(e0x, e0y);
+      const l1 = Math.hypot(e1x, e1y);
+      const l2 = Math.hypot(e2x, e2y);
+      const l3 = Math.hypot(e3x, e3y);
+      const orthoTol = 1e-5 * Math.max(l0, l1, l2, l3);
+      if (
+        l0 > 1e-9 &&
+        l1 > 1e-9 &&
+        Math.abs(l0 - l2) <= orthoTol &&
+        Math.abs(l1 - l3) <= orthoTol &&
+        Math.abs(e0x * e1x + e0y * e1y) <= orthoTol * Math.max(l0, l1) &&
+        Math.abs(e1x * e2x + e1y * e2y) <= orthoTol * Math.max(l1, l2)
+      ) {
+        const cx = (p0[0] + p1[0] + p2[0] + p3[0]) * 0.25;
+        const cy = (p0[1] + p1[1] + p2[1] + p3[1]) * 0.25;
+        const theta = Math.atan2(e0y, e0x);
+        const cellRot = new Quaternion().setFromAxisAngle(
+          horizontal ? new Vector3(0, 1, 0) : new Vector3(0, 0, 1),
+          theta,
+        );
+        const combinedRot = rot.clone().multiply(cellRot).normalize();
+        const localCenter = horizontal ? new Vector3(cx, 0, -cy) : new Vector3(cx, cy, 0);
+        localCenter.applyQuaternion(rot).add(posOffset);
+        const size: Vec3 = horizontal ? [l0, depthM, l1] : [l0, l1, depthM];
+        return {
+          shape: { type: "box", size },
+          localPosition: [localCenter.x, localCenter.y, localCenter.z],
+          localQuaternion: [combinedRot.x, combinedRot.y, combinedRot.z, combinedRot.w],
+          density: densityKgM3,
+          ...options.colliderMaterial,
+        };
+      }
+    }
+    return null;
+  };
+
   const colliders: KhrCadColliderSpec[] = isSolidCylinder
     ? [
         {
@@ -345,6 +516,8 @@ export function profileSolid(options: ProfileSolidOptions): ProfileSolidResult {
         },
       ]
     : cells.map((cell, i) => {
+        const boxCol = tryRectBoxCollider(cell);
+        if (boxCol) return boxCol;
         const vertices = new Float32Array(6 * cell.length);
         cell.forEach((id, j) => vertices.set(positions.subarray(6 * id, 6 * id + 6), 6 * j));
         return {
