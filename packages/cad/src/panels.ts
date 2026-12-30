@@ -1,0 +1,447 @@
+import { BufferAttribute, BufferGeometry, type Material } from "three";
+import { ensureOutwardWinding } from "./diagnostics.js";
+import { eigenSymmetric3 } from "./eigen3.js";
+import { faceNormal, type KhrCadColliderMaterial, type KhrCadColliderSpec, type KhrCadSolidPayload, type ShellFace, type Vec3 } from "./types.js";
+
+export interface ControlSurface {
+  positions: Vec3[];
+  offsets: Vec3[];
+  triangles: ShellFace[];
+  faceTags: string[];
+}
+
+export interface PanelSolid {
+  id: string;
+  positions: Vec3[];
+  triangles: ShellFace[];
+  /** Non-negative for outer vertex `i`, `-1 - i` for inner vertex corresponding to source vertex `i`. */
+  sourceIds: number[];
+}
+
+function assertFiniteMeters(value: number): number {
+  if (!Number.isFinite(value)) throw new RangeError("Expected finite panel coordinate in meters");
+  return Object.is(value, -0) ? 0 : value;
+}
+
+function solvePlaneOffset(planes: readonly Vec3[], minCos: number): Vec3 {
+  if (planes.length === 0) return [0, -1, 0];
+  const clampMiter = (dx: number, dy: number, dz: number): Vec3 => {
+    const maxLen = 1 / minCos;
+    const len = Math.hypot(dx, dy, dz);
+    if (!(len > 1e-12)) {
+      const p0 = planes[0]!;
+      return [-p0[0], -p0[1], -p0[2]];
+    }
+    if (len > maxLen) {
+      const s = maxLen / len;
+      return [dx * s, dy * s, dz * s];
+    }
+    return [dx, dy, dz];
+  };
+  if (planes.length === 1) {
+    const n = planes[0]!;
+    return [-n[0], -n[1], -n[2]];
+  }
+  if (planes.length === 2) {
+    const n0 = planes[0]!,
+      n1 = planes[1]!;
+    const c = n0[0] * n1[0] + n0[1] * n1[1] + n0[2] * n1[2];
+    const denom = Math.max(2 * minCos * minCos, 1 + c);
+    return clampMiter(-(n0[0] + n1[0]) / denom, -(n0[1] + n1[1]) / denom, -(n0[2] + n1[2]) / denom);
+  }
+  let g00 = 0,
+    g01 = 0,
+    g02 = 0,
+    g11 = 0,
+    g12 = 0,
+    g22 = 0;
+  let bx = 0,
+    by = 0,
+    bz = 0;
+  for (const [nx, ny, nz] of planes) {
+    g00 += nx * nx;
+    g01 += nx * ny;
+    g02 += nx * nz;
+    g11 += ny * ny;
+    g12 += ny * nz;
+    g22 += nz * nz;
+    bx -= nx;
+    by -= ny;
+    bz -= nz;
+  }
+  const { values: ev, vectors: vecs } = eigenSymmetric3(g00, g01, g02, g11, g12, g22);
+  const trace = g00 + g11 + g22;
+  const rankTol = 1e-2 * Math.max(1e-12, trace);
+  let ox = 0,
+    oy = 0,
+    oz = 0;
+  let usedModes = 0;
+  for (let k = 0; k < 3; k++) {
+    const lam = ev[k]!;
+    if (!(lam > rankTol)) continue;
+    const v = vecs[k]!;
+    const coeff = (v[0] * bx + v[1] * by + v[2] * bz) / lam;
+    ox += coeff * v[0];
+    oy += coeff * v[1];
+    oz += coeff * v[2];
+    usedModes++;
+  }
+  if (usedModes > 0) {
+    return clampMiter(ox, oy, oz);
+  }
+  let sx = 0,
+    sy = 0,
+    sz = 0;
+  for (const [nx, ny, nz] of planes) {
+    sx -= nx;
+    sy -= ny;
+    sz -= nz;
+  }
+  const len = Math.hypot(sx, sy, sz);
+  return len > 1e-12 ? clampMiter(sx / len, sy / len, sz / len) : [-planes[0]![0], -planes[0]![1], -planes[0]![2]];
+}
+
+/** Computes triangulation-invariant inward unit-thickness miter vectors across shared surface creases. */
+export function computeSurfaceOffsets(
+  positions: readonly Vec3[],
+  triangles: readonly ShellFace[],
+  minCos = 0.25,
+): Vec3[] {
+  if (!(minCos > 0 && minCos <= 1)) throw new RangeError("minCos must lie in (0, 1]");
+  const cleanPos = positions.map(([x, y, z]): Vec3 => [
+    assertFiniteMeters(x),
+    assertFiniteMeters(y),
+    assertFiniteMeters(z),
+  ]);
+  const incident: Vec3[][] = cleanPos.map(() => []);
+  for (const [a, b, c] of triangles) {
+    const pa = cleanPos[a],
+      pb = cleanPos[b],
+      pc = cleanPos[c];
+    if (!pa || !pb || !pc) throw new RangeError("Surface triangle vertex index out of bounds");
+    const n = faceNormal(pa, pb, pc);
+    for (const idx of [a, b, c]) {
+      const list = incident[idx]!;
+      if (!list.some((m) => m[0] * n[0] + m[1] * n[1] + m[2] * n[2] > 1 - 1e-7)) {
+        list.push(n);
+      }
+    }
+  }
+  return incident.map((planes) => solvePlaneOffset(planes, minCos));
+}
+
+/** Thickens the tagged face subset of a shared `ControlSurface` into a watertight mitered `PanelSolid`. */
+export function panelSolid(surface: ControlSurface, tag: string, thicknessM: number): PanelSolid {
+  if (!Number.isFinite(thicknessM) || thicknessM <= 0) {
+    throw new RangeError("panelSolid requires positive finite thicknessM");
+  }
+  if (surface.triangles.length !== surface.faceTags.length || surface.positions.length !== surface.offsets.length) {
+    throw new RangeError("ControlSurface array lengths mismatch");
+  }
+  const faces = surface.triangles.filter((_, i) => surface.faceTags[i] === tag);
+  if (faces.length === 0) {
+    throw new RangeError(`No faces tagged "${tag}" in ControlSurface`);
+  }
+
+  const positions: Vec3[] = [];
+  const sourceIds: number[] = [];
+  const outerMap = new Map<number, number>();
+  const innerMap = new Map<number, number>();
+
+  const outer = (src: number): number => {
+    let idx = outerMap.get(src);
+    if (idx === undefined) {
+      const p = surface.positions[src]!;
+      idx = positions.push([p[0], p[1], p[2]]) - 1;
+      sourceIds.push(src);
+      outerMap.set(src, idx);
+    }
+    return idx;
+  };
+  const inner = (src: number): number => {
+    let idx = innerMap.get(src);
+    if (idx === undefined) {
+      const p = surface.positions[src]!;
+      const d = surface.offsets[src]!;
+      idx = positions.push([p[0] + d[0] * thicknessM, p[1] + d[1] * thicknessM, p[2] + d[2] * thicknessM]) - 1;
+      sourceIds.push(-1 - src);
+      innerMap.set(src, idx);
+    }
+    return idx;
+  };
+
+  const directed = new Set<string>();
+  for (const [a, b, c] of faces) {
+    directed.add(`${a},${b}`);
+    directed.add(`${b},${c}`);
+    directed.add(`${c},${a}`);
+  }
+  const triangles: ShellFace[] = [];
+  for (const [a, b, c] of faces) {
+    triangles.push([outer(a), outer(b), outer(c)]);
+    triangles.push([inner(a), inner(c), inner(b)]);
+    for (const [u, v] of [
+      [a, b],
+      [b, c],
+      [c, a],
+    ] as const) {
+      if (directed.has(`${v},${u}`)) continue;
+      triangles.push([outer(v), outer(u), inner(u)]);
+      triangles.push([outer(v), inner(u), inner(v)]);
+    }
+  }
+  return { id: tag, positions, triangles, sourceIds };
+}
+
+function isConvexPrismPatch(
+  outerFaces: readonly ShellFace[],
+  faceIndices: readonly number[],
+  outerPos: readonly Vec3[],
+  innerByOuterIdx: ReadonlyMap<number, Vec3>,
+): boolean {
+  const directed = new Set<string>();
+  const vertIndices = new Set<number>();
+  for (const fi of faceIndices) {
+    const [a, b, c] = outerFaces[fi]!;
+    directed.add(`${a},${b}`);
+    directed.add(`${b},${c}`);
+    directed.add(`${c},${a}`);
+    vertIndices.add(a);
+    vertIndices.add(b);
+    vertIndices.add(c);
+  }
+  const pts: Vec3[] = [];
+  let minX = Infinity,
+    minY = Infinity,
+    minZ = Infinity;
+  let maxX = -Infinity,
+    maxY = -Infinity,
+    maxZ = -Infinity;
+  for (const vi of vertIndices) {
+    const o = outerPos[vi]!;
+    const inn = innerByOuterIdx.get(vi)!;
+    for (const p of [o, inn]) {
+      pts.push(p);
+      if (p[0] < minX) minX = p[0];
+      if (p[1] < minY) minY = p[1];
+      if (p[2] < minZ) minZ = p[2];
+      if (p[0] > maxX) maxX = p[0];
+      if (p[1] > maxY) maxY = p[1];
+      if (p[2] > maxZ) maxZ = p[2];
+    }
+  }
+  const scale = Math.max(1e-6, Math.hypot(maxX - minX, maxY - minY, maxZ - minZ));
+  const tol = 1e-7 * scale;
+  const boundaryTris: [Vec3, Vec3, Vec3][] = [];
+  for (const fi of faceIndices) {
+    const [a, b, c] = outerFaces[fi]!;
+    const oa = outerPos[a]!,
+      ob = outerPos[b]!,
+      oc = outerPos[c]!;
+    const ia = innerByOuterIdx.get(a)!,
+      ib = innerByOuterIdx.get(b)!,
+      ic = innerByOuterIdx.get(c)!;
+    boundaryTris.push([oa, ob, oc], [ia, ic, ib]);
+    for (const [u, v] of [
+      [a, b],
+      [b, c],
+      [c, a],
+    ] as const) {
+      if (directed.has(`${v},${u}`)) continue;
+      const ou = outerPos[u]!,
+        ov = outerPos[v]!;
+      const iu = innerByOuterIdx.get(u)!,
+        iv = innerByOuterIdx.get(v)!;
+      boundaryTris.push([ov, ou, iu], [ov, iu, iv]);
+    }
+  }
+  let vol6 = 0;
+  for (const [p0, p1, p2] of boundaryTris) {
+    vol6 +=
+      p0[0] * (p1[1] * p2[2] - p1[2] * p2[1]) +
+      p0[1] * (p1[2] * p2[0] - p1[0] * p2[2]) +
+      p0[2] * (p1[0] * p2[1] - p1[1] * p2[0]);
+  }
+  const sign = vol6 < 0 ? -1 : 1;
+  for (const [p0, p1, p2] of boundaryTris) {
+    const ux = p1[0] - p0[0],
+      uy = p1[1] - p0[1],
+      uz = p1[2] - p0[2];
+    const vx = p2[0] - p0[0],
+      vy = p2[1] - p0[1],
+      vz = p2[2] - p0[2];
+    const cx = (uy * vz - uz * vy) * sign;
+    const cy = (uz * vx - ux * vz) * sign;
+    const cz = (ux * vy - uy * vx) * sign;
+    const area2 = Math.hypot(cx, cy, cz);
+    if (!(area2 > 1e-14 * scale * scale)) continue;
+    const nx = cx / area2,
+      ny = cy / area2,
+      nz = cz / area2;
+    for (const q of pts) {
+      const dist = nx * (q[0] - p0[0]) + ny * (q[1] - p0[1]) + nz * (q[2] - p0[2]);
+      if (dist > tol) return false;
+    }
+  }
+  return true;
+}
+
+/** Decomposes a `PanelSolid` into minimal convex prism cells around `pivot`, keeping notches and cutouts open. */
+export function panelCells(
+  solid: PanelSolid,
+  pivot: Vec3,
+  baseName = solid.id,
+): Array<{ name: string; vertices: Float32Array }> {
+  const innerBySrc = new Map<number, Vec3>();
+  solid.sourceIds.forEach((id, i) => {
+    if (id < 0) innerBySrc.set(-1 - id, solid.positions[i]!);
+  });
+  const innerByOuterIdx = new Map<number, Vec3>();
+  const outerFaces: ShellFace[] = [];
+  for (const face of solid.triangles) {
+    if (face.some((i) => solid.sourceIds[i]! < 0)) continue;
+    for (const i of face) {
+      const inn = innerBySrc.get(solid.sourceIds[i]!);
+      if (inn) innerByOuterIdx.set(i, inn);
+    }
+    outerFaces.push(face);
+  }
+
+  let patches: number[][] = outerFaces.map((_, fi) => [fi]);
+  const sharesEdge = (pA: readonly number[], pB: readonly number[]): boolean => {
+    const edgesA = new Set<string>();
+    for (const fi of pA) {
+      const [a, b, c] = outerFaces[fi]!;
+      edgesA.add(`${b},${a}`);
+      edgesA.add(`${c},${b}`);
+      edgesA.add(`${a},${c}`);
+    }
+    for (const fi of pB) {
+      const [a, b, c] = outerFaces[fi]!;
+      if (edgesA.has(`${a},${b}`) || edgesA.has(`${b},${c}`) || edgesA.has(`${c},${a}`)) return true;
+    }
+    return false;
+  };
+
+  let merged = true;
+  while (merged) {
+    merged = false;
+    outer: for (let i = 0; i < patches.length; i++) {
+      for (let j = i + 1; j < patches.length; j++) {
+        if (!sharesEdge(patches[i]!, patches[j]!)) continue;
+        const cand = [...patches[i]!, ...patches[j]!];
+        if (isConvexPrismPatch(outerFaces, cand, solid.positions, innerByOuterIdx)) {
+          patches[i] = cand;
+          patches.splice(j, 1);
+          merged = true;
+          break outer;
+        }
+      }
+    }
+  }
+
+  return patches.map((patch, idx) => {
+    const vertSet = new Set<number>();
+    for (const fi of patch) {
+      const [a, b, c] = outerFaces[fi]!;
+      vertSet.add(a);
+      vertSet.add(b);
+      vertSet.add(c);
+    }
+    const verts = [...vertSet];
+    const vertices = new Float32Array(verts.length * 6);
+    let offset = 0;
+    for (const vi of verts) {
+      const o = solid.positions[vi]!;
+      const inn = innerByOuterIdx.get(vi)!;
+      vertices[offset++] = o[0] - pivot[0];
+      vertices[offset++] = o[1] - pivot[1];
+      vertices[offset++] = o[2] - pivot[2];
+      vertices[offset++] = inn[0] - pivot[0];
+      vertices[offset++] = inn[1] - pivot[1];
+      vertices[offset++] = inn[2] - pivot[2];
+    }
+    return { name: `${baseName}_Cell_${idx}`, vertices };
+  });
+}
+
+export interface PanelPayloadOptions {
+  pivot: Vec3;
+  densityKgM3: number;
+  name?: string;
+  material?: Material;
+  colliderMaterial?: KhrCadColliderMaterial;
+}
+
+export function panelPayload(solid: PanelSolid, options: PanelPayloadOptions): KhrCadSolidPayload {
+  if (!Number.isFinite(options.densityKgM3) || options.densityKgM3 <= 0) {
+    throw new RangeError("panelPayload requires positive finite densityKgM3");
+  }
+  const pivot = options.pivot;
+  const baseName = options.name ?? solid.id;
+  const positions = new Float32Array(solid.positions.length * 3);
+  for (let i = 0; i < solid.positions.length; i++) {
+    const p = solid.positions[i]!;
+    positions[i * 3] = p[0] - pivot[0];
+    positions[i * 3 + 1] = p[1] - pivot[1];
+    positions[i * 3 + 2] = p[2] - pivot[2];
+  }
+  const indices = new Uint32Array(solid.triangles.length * 3);
+  for (let i = 0; i < solid.triangles.length; i++) {
+    const [ia, ib, ic] = solid.triangles[i]!;
+    indices[i * 3] = ia;
+    indices[i * 3 + 1] = ib;
+    indices[i * 3 + 2] = ic;
+  }
+  const geometry = new BufferGeometry();
+  geometry.setAttribute("position", new BufferAttribute(positions, 3));
+  geometry.setIndex(new BufferAttribute(indices, 1));
+  ensureOutwardWinding(geometry);
+  geometry.userData.sourceIds = [...solid.sourceIds];
+  geometry.computeBoundingBox();
+  geometry.computeBoundingSphere();
+
+  let vol6 = 0;
+  let cx24 = 0,
+    cy24 = 0,
+    cz24 = 0;
+  for (let i = 0; i < solid.triangles.length; i++) {
+    const [ia, ib, ic] = solid.triangles[i]!;
+    const ax = positions[ia * 3]!,
+      ay = positions[ia * 3 + 1]!,
+      az = positions[ia * 3 + 2]!;
+    const bx = positions[ib * 3]!,
+      by = positions[ib * 3 + 1]!,
+      bz = positions[ib * 3 + 2]!;
+    const cx = positions[ic * 3]!,
+      cy = positions[ic * 3 + 1]!,
+      cz = positions[ic * 3 + 2]!;
+    const det = ax * (by * cz - bz * cy) + ay * (bz * cx - bx * cz) + az * (bx * cy - by * cx);
+    vol6 += det;
+    cx24 += det * (ax + bx + cx);
+    cy24 += det * (ay + by + cy);
+    cz24 += det * (az + bz + cz);
+  }
+  const volume = Math.abs(vol6) / 6;
+  const centerOfMass: Vec3 =
+    Math.abs(vol6) > 1e-18 ? [cx24 / (4 * vol6), cy24 / (4 * vol6), cz24 / (4 * vol6)] : [0, 0, 0];
+  const mass = volume * options.densityKgM3;
+
+  const colliders: KhrCadColliderSpec[] = panelCells(solid, pivot, baseName).map(({ name, vertices }) => ({
+    shape: { type: "convexHull", vertices, meshNodeName: name },
+    localPosition: [0, 0, 0],
+    localQuaternion: [0, 0, 0, 1],
+    density: options.densityKgM3,
+    ...options.colliderMaterial,
+  }));
+
+  return {
+    name: baseName,
+    geometry,
+    ...(options.material ? { material: options.material } : {}),
+    colliders,
+    volume,
+    centerOfMass,
+    mass,
+  };
+}

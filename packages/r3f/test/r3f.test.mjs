@@ -1,0 +1,1423 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import fs from "node:fs";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+import { createRef } from "react";
+import * as THREE from "three";
+import { useFrame } from "@react-three/fiber";
+import { CuboidCollider, RigidBody, useRapier } from "@pinkaphant/react-three-rapier";
+import RAPIER from "@pinkaphant/rapier3d-simd-compat";
+import {
+  compileKhrScene,
+  exportKhrGlb,
+} from "../../core/dist/index.js";
+import * as r3fPkg from "../dist/index.js";
+import { createElement, mount, parseKhrGlb, physics, Stepper } from "./helpers/r3f.mjs";
+
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
+const fixturesDir = path.join(__dirname, "../../core/test/fixtures");
+
+function toDataUri(bytes) {
+  return `data:model/gltf-binary;base64,${Buffer.from(bytes).toString("base64")}`;
+}
+
+test("r3f 1: public barrel stays thin (declarative JSX components, readScene, resolveCollisionGroups) and keeps imperative body-motion helpers private", () => {
+  assert.equal(typeof r3fPkg.KhrGlb, "function");
+  assert.equal(typeof r3fPkg.KhrScene, "function");
+  assert.equal(typeof r3fPkg.KhrCollider, "function");
+  assert.equal(typeof r3fPkg.KhrJoint, "function");
+  assert.equal(typeof r3fPkg.readScene, "function");
+  assert.equal(typeof r3fPkg.resolveCollisionGroups, "function");
+  assert.equal("applyBodyMotion" in r3fPkg, false, "applyBodyMotion must remain private");
+  assert.equal("applyKhrBodyMass" in r3fPkg, false, "no imperative mass helpers exported");
+  assert.equal("isLiveRapierBody" in r3fPkg, false, "no Rapier world wrapper helpers exported");
+});
+
+test("r3f 2: <KhrGlb /> mounts official Khronos MotionProperties.glb and simulates in real Rapier WASM", async () => {
+  const bytes = fs.readFileSync(path.join(fixturesDir, "MotionProperties.glb"));
+  let asset;
+  let resolveAsset;
+  const ready = new Promise((resolve) => {
+    resolveAsset = resolve;
+  });
+  const scene = await mount(
+    physics([
+      createElement(Stepper),
+      createElement(r3fPkg.KhrGlb, {
+        src: toDataUri(bytes),
+        onAsset: (value) => {
+          asset = value;
+          resolveAsset(value);
+        },
+      }),
+    ]),
+  );
+  await ready;
+
+  const balloon = asset.bodies.find((b) => b.object.name === "Balloon_GravityFactor")?.ref.current;
+  const wobbly = asset.bodies.find((b) => b.object.name === "WobbyToy_ModifiedCOM")?.ref.current;
+  const wheel = asset.bodies.find((b) => b.object.name === "Wheel_InfiniteMassFiniteInertia")?.ref.current;
+  assert.ok(balloon && wobbly && wheel, "mounted official MotionProperties rigid bodies");
+  assert.ok(Math.abs(wobbly.mass() - 1) < 1e-4, `wobbly mass=${wobbly.mass()}`);
+  assert.ok(Math.abs(wobbly.localCom().y - -0.35) < 1e-4, `wobbly CoM.y=${wobbly.localCom().y}`);
+
+  const upVec = (rb) => {
+    const q = rb.rotation();
+    return new THREE.Vector3(0, 1, 0).applyQuaternion(new THREE.Quaternion(q.x, q.y, q.z, q.w));
+  };
+  assert.ok(upVec(wobbly).y < 0.35, `wobbly spawns tilted sideways (up.y=${upVec(wobbly).y})`);
+
+  const balloonStartY = balloon.translation().y;
+  const wheelStartY = wheel.translation().y;
+  let peakUpY = -1;
+  let minUpX = Infinity;
+  let maxUpX = -Infinity;
+  for (let i = 0; i < 240; i++) {
+    await scene.advance(1);
+    if (i >= 60) {
+      const u = upVec(wobbly);
+      if (u.y > peakUpY) peakUpY = u.y;
+      if (u.x < minUpX) minUpX = u.x;
+      if (u.x > maxUpX) maxUpX = u.x;
+    }
+  }
+  assert.ok(peakUpY > 0.99, `smooth C^inf ball cap swings cleanly through vertical +Y (peakUpY=${peakUpY})`);
+  assert.ok(minUpX < -0.2 && maxUpX > 0.2, `roly-poly oscillates across both sides of vertical ([${minUpX}, ${maxUpX}])`);
+  assert.ok(balloon.translation().y > balloonStartY + 0.1, "balloon rises under gravityFactor -0.5");
+  assert.ok(Math.abs(wheel.translation().y - wheelStartY) < 1e-6, "mass=0 wheel stays fixed in translation");
+  await scene.unmount();
+});
+
+test("r3f 3: <KhrGlb /> preserves unit-density volume-ratio mass distribution across unequal compound colliders", async () => {
+  const root = new THREE.Scene();
+  const compound = new THREE.Group();
+  compound.name = "CompoundChassis";
+  const hull = new THREE.Mesh(new THREE.BoxGeometry(2, 2, 2)); // volume = 8
+  hull.name = "Hull";
+  const latch = new THREE.Mesh(new THREE.BoxGeometry(0.2, 0.2, 0.2)); // volume = 0.008
+  latch.name = "Latch";
+  latch.position.set(4, 0, 0);
+  compound.add(hull, latch);
+  root.add(compound);
+
+  const glb = await exportKhrGlb(root, [
+    {
+      nodeName: "CompoundChassis",
+      motion: { mass: 800.8 },
+    },
+    {
+      nodeName: "Hull",
+      collider: { shape: { type: "box", size: [2, 2, 2] } },
+    },
+    {
+      nodeName: "Latch",
+      collider: { shape: { type: "box", size: [0.2, 0.2, 0.2] } },
+    },
+  ]);
+
+  let asset;
+  let resolveAsset;
+  const ready = new Promise((resolve) => {
+    resolveAsset = resolve;
+  });
+  const scene = await mount(
+    physics([
+      createElement(r3fPkg.KhrGlb, {
+        src: toDataUri(glb),
+        onAsset: (value) => {
+          asset = value;
+          resolveAsset(value);
+        },
+      }),
+    ]),
+  );
+  await ready;
+
+  const body = asset.bodies.find((b) => b.object.name === "CompoundChassis")?.ref.current;
+  assert.ok(body);
+  assert.ok(Math.abs(body.mass() - 800.8) < 1e-2, `total mass=${body.mass()}`);
+  // Volume-weighted CoM.x = (800 * 0 + 0.8 * 4) / 800.8 = 3.2 / 800.8 ≈ 0.003996 (NOT 2.0 from equal 1/N split!)
+  assert.ok(Math.abs(body.localCom().x - 3.2 / 800.8) < 1e-3, `volume-weighted CoM.x=${body.localCom().x}`);
+  await scene.unmount();
+});
+
+test("r3f 4: tapered capsule mounts a single native Parry TaperedCapsuleCollider with exact closed-form mass and CoM", async () => {
+  const root = new THREE.Scene();
+  const node = new THREE.Object3D();
+  node.name = "DefaultDensityTapered";
+  root.add(node);
+
+  const h = 0.5498, rb = 0.389, rt = 0.25;
+  const glb = await exportKhrGlb(root, [
+    {
+      nodeName: "DefaultDensityTapered",
+      motion: {},
+      collider: { shape: { type: "capsule", height: h, radiusBottom: rb, radiusTop: rt } },
+    },
+  ]);
+
+  let asset;
+  let resolveAsset;
+  const ready = new Promise((resolve) => {
+    resolveAsset = resolve;
+  });
+  const scene = await mount(
+    physics([
+      createElement(r3fPkg.KhrGlb, {
+        src: toDataUri(glb),
+        onAsset: (value) => {
+          asset = value;
+          resolveAsset(value);
+        },
+      }),
+    ]),
+  );
+  await ready;
+
+  const body = asset.bodies[0].ref.current;
+  assert.equal(body.numColliders(), 1);
+  assert.ok(Math.abs(body.mass() - 0.34655557) < 1e-5, `exact WobbyToy mass=${body.mass()}`);
+  assert.ok(Math.abs(body.localCom().y - -0.13553770) < 1e-5, `exact WobbyToy CoM.y=${body.localCom().y}`);
+  await scene.unmount();
+});
+
+test("r3f 5: native TaperedCapsuleCollider and TaperedCylinderCollider are SO(2) rotationally symmetric across all azimuths in Rapier raycasts", async () => {
+  const h = 0.5498, rb = 0.389, rt = 0.25;
+  const fh = 1.0, frb = 0.4, frt = 0.2;
+  const root = new THREE.Scene();
+  const node = new THREE.Object3D();
+  node.name = "RayTapered";
+  const fnode = new THREE.Object3D();
+  fnode.name = "RayFrustum";
+  fnode.position.set(0, 5, 0);
+  root.add(node, fnode);
+  const asset = compileKhrScene(root, [
+    {
+      nodeName: "RayTapered",
+      motion: { isKinematic: true },
+      collider: { shape: { type: "capsule", height: h, radiusBottom: rb, radiusTop: rt } },
+    },
+    {
+      nodeName: "RayFrustum",
+      motion: { isKinematic: true },
+      collider: { shape: { type: "cylinder", height: fh, radiusBottom: frb, radiusTop: frt } },
+    },
+  ]);
+  let worldRef;
+  function GrabWorld() {
+    worldRef = useRapier().world;
+    return null;
+  }
+  const scene = await mount(
+    physics([createElement(Stepper), createElement(GrabWorld), createElement(r3fPkg.KhrScene, { asset })]),
+  );
+  await scene.advance(1);
+
+  const sinT = (rb - rt) / h;
+  const cosT = Math.sqrt(1 - sinT * sinT);
+  const y1 = -h / 2 + rb * sinT, r1 = rb * cosT;
+  const y2 = h / 2 + rt * sinT, r2 = rt * cosT;
+  const exactRadiusAtY = (y) =>
+    y <= y1 ? Math.sqrt(rb * rb - (y + h / 2) ** 2) : y >= y2 ? Math.sqrt(rt * rt - (y - h / 2) ** 2) : r1 + ((y - y1) / (y2 - y1)) * (r2 - r1);
+  const castRadius = (y, phi) => {
+    const dx = Math.cos(phi), dz = Math.sin(phi);
+    const hit = worldRef.castRay(new RAPIER.Ray({ x: 2 * dx, y, z: 2 * dz }, { x: -dx, y: 0, z: -dz }), 4, true);
+    assert.ok(hit);
+    return 2 - hit.timeOfImpact;
+  };
+  for (const y of [-0.45, y1, 0.5 * (y1 + y2), y2, 0.42]) {
+    const r0 = castRadius(y, 0);
+    const rMid = castRadius(y, Math.PI / 24);
+    assert.ok(Math.abs(r0 - rMid) < 1e-6, `SO(2) rotational invariance at y=${y}`);
+    assert.ok(Math.abs(rMid - exactRadiusAtY(y)) < 1e-5);
+  }
+  for (const fy of [-0.35, 0, 0.35]) {
+    const expectedFr = frb + ((fy + fh / 2) / fh) * (frt - frb);
+    const r0 = castRadius(5 + fy, 0);
+    const rMid = castRadius(5 + fy, Math.PI / 32);
+    assert.ok(Math.abs(r0 - rMid) < 1e-6, `frustum SO(2) invariance at fy=${fy}`);
+    assert.ok(Math.abs(rMid - expectedFr) < 1e-5, `exact frustum radius at fy=${fy}: ${rMid} vs ${expectedFr}`);
+  }
+  await scene.unmount();
+});
+
+test("r3f 6: Kolmo pickup.glb mounts all 9 bodies, 8 live joints, and custom ecctrl/ikSockets extras in <KhrGlb /> and drops cleanly onto ground", async () => {
+  const bytes = fs.readFileSync(path.join(fixturesDir, "pickup.glb"));
+  let asset;
+  let resolveAsset;
+  const ready = new Promise((resolve) => {
+    resolveAsset = resolve;
+  });
+  const scene = await mount(
+    physics([
+      createElement(Stepper),
+      createElement(
+        RigidBody,
+        { type: "fixed", colliders: false, position: [0, -0.7, 0] },
+        createElement(CuboidCollider, { args: [20, 0.1, 20] }),
+      ),
+      createElement(r3fPkg.KhrGlb, {
+        src: toDataUri(bytes),
+        onAsset: (value) => {
+          asset = value;
+          resolveAsset(value);
+        },
+      }),
+    ]),
+  );
+  await ready;
+
+  assert.equal(asset.bodies.length, 9, "all 9 pickup rigid bodies mounted");
+  assert.equal(asset.joints.length, 8, "all 8 pickup panel hinge joints parsed");
+  assert.ok(asset.joints.every((j) => j.ref.current !== null), "all 8 Rapier ImpulseJoint handles live");
+  assert.ok(asset.scene.userData.tune && asset.scene.userData.ikSockets, "scene userData extras intact on <KhrGlb />");
+
+  const chassis = asset.bodies.find((b) => b.object.name === "Chassis");
+  assert.ok(chassis?.ref.current);
+  for (const wheelName of ["wheel_fl", "wheel_fr", "wheel_rl", "wheel_rr"]) {
+    const w = asset.scene.getObjectByName(wheelName);
+    assert.ok(w?.userData?.ecctrl?.springK > 0, `${wheelName} ecctrl wheel extras intact under mounted <KhrGlb />`);
+  }
+
+  const startY = chassis.ref.current.translation().y;
+  await scene.advance(120);
+  const endY = chassis.ref.current.translation().y;
+  assert.ok(endY < startY && endY > -0.7, `pickup chassis settled on ground (startY=${startY}, endY=${endY})`);
+  await scene.unmount();
+});
+
+test("r3f 7: 1-ULP TRS uniform scale stays analytical, hull fallbacks carry exact closed-form massProps, mass=0 preserves custom CoM, and inline onAsset re-render preserves live velocity", async () => {
+  const root = new THREE.Scene();
+
+  // 1-ULP f32 jitter from rotated TRS decomposition (exact values from Khronos MotionProperties.glb node 7: 1.14e-7 <= SCALE_UNIFORM_TOL=1e-6)
+  const jitterTapered = new THREE.Object3D();
+  jitterTapered.name = "JitterTapered";
+  jitterTapered.quaternion.setFromEuler(new THREE.Euler(0.4, -0.7, 1.1));
+  jitterTapered.scale.set(0.26224279403686523, 0.26224276423454285, 0.26224279403686523);
+  root.add(jitterTapered);
+
+  // Intentional anisotropy above SCALE_UNIFORM_TOL=1e-6 (e.g. 2e-5 relative difference) routes to roundHull + roundHullMassProperties
+  const anisoTapered = new THREE.Object3D();
+  anisoTapered.name = "AnisoTapered";
+  anisoTapered.position.set(1.5, 0, 0);
+  anisoTapered.scale.set(1, 1, 1.00002);
+  root.add(anisoTapered);
+
+  // Flat-ended tapered cylinder frustum + rotated offset child triaxial ellipsoid
+  const frustum = new THREE.Object3D();
+  frustum.name = "Frustum";
+  frustum.position.set(3, 0, 0);
+  root.add(frustum);
+
+  const ellipsoidBodyNode = new THREE.Object3D();
+  ellipsoidBodyNode.name = "EllipsoidBody";
+  ellipsoidBodyNode.position.set(6, 0, 0);
+  const ellipsoidColNode = new THREE.Object3D();
+  ellipsoidColNode.name = "EllipsoidCol";
+  ellipsoidColNode.position.set(1.2, -0.4, 0.8);
+  ellipsoidColNode.quaternion.setFromEuler(new THREE.Euler(0.7, -1.1, 0.5));
+  ellipsoidColNode.scale.set(1, 2, 3);
+  ellipsoidBodyNode.add(ellipsoidColNode);
+  root.add(ellipsoidBodyNode);
+
+  // Off-axis centerOfMass override (central principal inertia preserved without diagonal-only Steiner distortion)
+  const offAxis = new THREE.Object3D();
+  offAxis.name = "OffAxisComBox";
+  offAxis.position.set(9, 0, 0);
+  root.add(offAxis);
+
+  // Infinite translational mass (mass: 0) with custom centerOfMass pivot and collider-derived finite anisotropic inertia
+  const pin = new THREE.Object3D();
+  pin.name = "PinnedPendulum";
+  pin.position.set(12, 4, -2);
+  root.add(pin);
+
+  // Uniformly scaled body with rotated inertiaOrientation and explicit inertiaDiagonal
+  const scaledRotInertiaQuat = new THREE.Quaternion().setFromEuler(new THREE.Euler(0.55, -0.85, 0.4)).normalize();
+  const scaledRotBody = new THREE.Object3D();
+  scaledRotBody.name = "ScaledRotatedInertia";
+  scaledRotBody.position.set(15, 0, 0);
+  scaledRotBody.scale.set(2, 2, 2);
+  root.add(scaledRotBody);
+
+  const glb = await exportKhrGlb(root, [
+    {
+      nodeName: "JitterTapered",
+      motion: {},
+      collider: { shape: { type: "capsule", height: 0.6, radiusBottom: 0.4, radiusTop: 0.25 } },
+    },
+    {
+      nodeName: "AnisoTapered",
+      motion: {},
+      collider: { shape: { type: "capsule", height: 0.6, radiusBottom: 0.4, radiusTop: 0.25 } },
+    },
+    {
+      nodeName: "Frustum",
+      motion: { linearVelocity: [4, 0, 0] },
+      collider: { shape: { type: "cylinder", height: 1.0, radiusBottom: 0.25, radiusTop: 0.5 } },
+    },
+    {
+      nodeName: "EllipsoidBody",
+      motion: {},
+    },
+    {
+      nodeName: "EllipsoidCol",
+      collider: { shape: { type: "sphere", radius: 0.5 } },
+    },
+    {
+      nodeName: "OffAxisComBox",
+      motion: { mass: 12, centerOfMass: [0.25, -0.35, 0.15] },
+      collider: { shape: { type: "box", size: [1, 2, 3] } },
+    },
+    {
+      nodeName: "PinnedPendulum",
+      motion: { mass: 0, centerOfMass: [0, -0.5, 0], gravityFactor: 0 },
+      collider: { shape: { type: "box", size: [1, 2, 3] } },
+    },
+    {
+      nodeName: "ScaledRotatedInertia",
+      motion: {
+        mass: 10,
+        inertiaDiagonal: [3, 5, 7],
+        inertiaOrientation: scaledRotInertiaQuat.toArray(),
+      },
+      collider: { shape: { type: "box", size: [1, 1, 1] } },
+    },
+  ]);
+
+  const src = toDataUri(glb);
+  let asset;
+  let resolveAsset;
+  const ready = new Promise((resolve) => {
+    resolveAsset = resolve;
+  });
+  const scene = await mount(
+    physics([
+      createElement(Stepper),
+      createElement(r3fPkg.KhrGlb, {
+        src,
+        onAsset: (value) => {
+          asset = value;
+          resolveAsset(value);
+        },
+      }),
+    ]),
+  );
+  await ready;
+
+  const byName = (n) => asset.bodies.find((b) => b.object.name === n)?.ref.current;
+  const jitterBody = byName("JitterTapered");
+  assert.equal(jitterBody.numColliders(), 1, "1-ULP TRS uniform scale (<= 1e-6) mounts single native TaperedCapsuleCollider");
+
+  const anisoBody = byName("AnisoTapered");
+  assert.equal(anisoBody.numColliders(), 1, "2e-5 anisotropy (> 1e-6) routes to roundHull ConvexHullCollider");
+  assert.ok(Math.abs(anisoBody.mass() - 0.3772) < 0.01, `Parry native ConvexHull mass=${anisoBody.mass()}`);
+
+  const frustumBody = byName("Frustum");
+  assert.equal(frustumBody.numColliders(), 1, "Frustum mounts single native TaperedCylinderCollider");
+  const exactFrustumV = (Math.PI * 1.0 * (0.25 * 0.25 + 0.25 * 0.5 + 0.5 * 0.5)) / 3;
+  assert.ok(Math.abs(frustumBody.mass() - exactFrustumV) < 1e-5, `Exact Parry TaperedCylinder volume: ${frustumBody.mass()} vs ${exactFrustumV}`);
+  assert.ok(Math.abs(frustumBody.localCom().y - 3 / 28) < 1e-5, "Exact Parry frustum centerY = 3/28");
+
+  // Verify offset child triaxial ellipsoid collider derives mass & CoM natively from Parry ConvexHull
+  const ellBody = byName("EllipsoidBody");
+  const exactEllV = (4 / 3) * Math.PI * 0.5 * 1.0 * 1.5;
+  assert.ok(Math.abs(ellBody.mass() - exactEllV) / exactEllV < 0.02, "Parry native 32-gon triaxial ellipsoid volume");
+  assert.ok(
+    Math.hypot(ellBody.localCom().x - 1.2, ellBody.localCom().y - -0.4, ellBody.localCom().z - 0.8) < 1e-4,
+    "offset child ellipsoid CoM in body frame",
+  );
+
+  // Box(1, 2, 3) with mass=12 has central principal inertia [12*(4+9)/12, 12*(1+9)/12, 12*(1+4)/12] = [13, 10, 5]
+  const offAxisBody = byName("OffAxisComBox");
+  const boxI = [offAxisBody.principalInertia().x, offAxisBody.principalInertia().y, offAxisBody.principalInertia().z].sort((a, b) => a - b);
+  assert.ok(Math.abs(boxI[0] - 5) < 1e-4 && Math.abs(boxI[1] - 10) < 1e-4 && Math.abs(boxI[2] - 13) < 1e-4);
+
+  // Verify uniform s^2 scaled explicit inertiaDiagonal + inertiaOrientation pass-through
+  const srBody = byName("ScaledRotatedInertia");
+  const srFrame = srBody.principalInertiaLocalFrame();
+  const srDiag = srBody.principalInertia();
+  assert.ok(Math.abs(srDiag.x - 12) < 1e-4 && Math.abs(srDiag.y - 20) < 1e-4 && Math.abs(srDiag.z - 28) < 1e-4);
+  const qDot = Math.abs(
+    srFrame.x * scaledRotInertiaQuat.x +
+      srFrame.y * scaledRotInertiaQuat.y +
+      srFrame.z * scaledRotInertiaQuat.z +
+      srFrame.w * scaledRotInertiaQuat.w,
+  );
+  assert.ok(Math.abs(1 - qDot) < 1e-5, "rotated inertiaOrientation preserved");
+
+  // Live Rapier WASM rotational & impulsive dynamics on mass: 0 + custom centerOfMass = (0, -0.5, 0) + box [1, 2, 3] (V=6, I=[6.5, 5.0, 2.5]):
+  const pinBody = byName("PinnedPendulum");
+  assert.equal(pinBody.mass(), 0);
+  assert.equal(pinBody.invMass(), 0);
+  assert.ok(Math.abs(pinBody.localCom().y - -0.5) < 1e-6);
+  assert.ok(
+    Math.abs(pinBody.principalInertia().x - 6.5) < 1e-5 &&
+      Math.abs(pinBody.principalInertia().y - 5.0) < 1e-5 &&
+      Math.abs(pinBody.principalInertia().z - 2.5) < 1e-5,
+  );
+  const pinnedWorldCom = { ...pinBody.worldCom() };
+  assert.ok(Math.hypot(pinnedWorldCom.x - 12, pinnedWorldCom.y - 3.5, pinnedWorldCom.z - -2) < 1e-5);
+
+  // 1) Pure linear impulse at worldCom -> zero translation and zero rotation
+  pinBody.applyImpulseAtPoint({ x: 500, y: -300, z: 200 }, pinnedWorldCom, true);
+  assert.equal(Math.hypot(pinBody.linvel().x, pinBody.linvel().y, pinBody.linvel().z), 0);
+  assert.equal(Math.hypot(pinBody.angvel().x, pinBody.angvel().y, pinBody.angvel().z), 0);
+
+  // 2) Off-center impulse J=(13,0,0) at lever arm r=(0,+0.5,0) above worldCom -> r x J = (0,0,-6.5), angvel.z = -6.5 / 2.5 = -2.6 rad/s
+  pinBody.applyImpulseAtPoint(
+    { x: 13, y: 0, z: 0 },
+    { x: pinnedWorldCom.x, y: pinnedWorldCom.y + 0.5, z: pinnedWorldCom.z },
+    true,
+  );
+  assert.equal(Math.hypot(pinBody.linvel().x, pinBody.linvel().y, pinBody.linvel().z), 0);
+  assert.ok(Math.abs(pinBody.angvel().z - -2.6) < 1e-5, `expected angvel.z=-2.6, got ${pinBody.angvel().z}`);
+
+  // Advance 30 frames (0.5 s): verify Frustum gravity velocity, PinnedPendulum fixed worldCom + 0.5 m body-origin orbit, and onAsset re-render safety
+  await scene.advance(30);
+  const wcAfter = pinBody.worldCom();
+  const trAfter = pinBody.translation();
+  assert.ok(
+    Math.hypot(wcAfter.x - pinnedWorldCom.x, wcAfter.y - pinnedWorldCom.y, wcAfter.z - pinnedWorldCom.z) < 1e-6,
+    "mass=0 worldCom stays pinned under dynamic rotation",
+  );
+  assert.ok(
+    Math.abs(Math.hypot(trAfter.x - wcAfter.x, trAfter.y - wcAfter.y, trAfter.z - wcAfter.z) - 0.5) < 1e-5,
+    "body origin orbits pinned worldCom at exact 0.5 m CoM lever arm",
+  );
+  assert.ok(Math.abs(trAfter.x - 12) > 0.2, "pinned body rotated significantly around worldCom");
+
+  const vyBefore = frustumBody.linvel().y;
+  assert.ok(vyBefore < -2, `frustum acquired downward velocity (${vyBefore})`);
+  let callbackCalls = 0;
+  await scene.update(
+    physics([
+      createElement(Stepper),
+      createElement(r3fPkg.KhrGlb, {
+        src,
+        onAsset: () => {
+          callbackCalls++;
+        },
+      }),
+    ]),
+  );
+  assert.equal(callbackCalls, 1, "fresh onAsset callback notified");
+  assert.ok(Math.abs(frustumBody.linvel().y - vyBefore) < 1e-6, "onAsset prop update did not reset live body velocity");
+
+  await scene.unmount();
+});
+
+test("r3f 8: resolveCollisionGroups isolates unnamed colliders in group 0 from named collideWithSystems and notCollideWithSystems", async () => {
+  const world = new RAPIER.World({ x: 0, y: 0, z: 0 });
+  const unnamed = r3fPkg.resolveCollisionGroups(world, {});
+  const emptySys = r3fPkg.resolveCollisionGroups(world, { collisionSystems: [], notCollideWithSystems: ["player"] });
+  const onlyPlayer = r3fPkg.resolveCollisionGroups(world, {
+    collisionSystems: ["sensor"],
+    collideWithSystems: ["player"],
+  });
+  const player = r3fPkg.resolveCollisionGroups(world, { collisionSystems: ["player"] });
+
+  const interacts = (a, b) => {
+    const memA = (a >>> 16) & 0xffff, filA = a & 0xffff;
+    const memB = (b >>> 16) & 0xffff, filB = b & 0xffff;
+    return (memA & filB) !== 0 && (memB & filA) !== 0;
+  };
+
+  assert.equal(interacts(unnamed, onlyPlayer), false, "unnamed collider must not match collideWithSystems: ['player']");
+  assert.equal(interacts(emptySys, onlyPlayer), false, "empty collisionSystems must not match collideWithSystems: ['player']");
+  assert.equal(interacts(player, onlyPlayer), true, "player matches collideWithSystems: ['player']");
+  assert.equal(interacts(emptySys, unnamed), true, "empty collisionSystems still collides with unnamed colliders");
+  assert.equal(interacts(emptySys, player), false, "notCollideWithSystems: ['player'] excludes player");
+  world.free();
+});
+
+test("r3f 9: kinematicVelocity bodies with non-zero KHR mass stay kinematic without throwing, and explicit inertiaDiagonal scales by s^2", async () => {
+  const sceneRoot = new THREE.Scene();
+  const platformNode = new THREE.Object3D();
+  platformNode.name = "Platform";
+  platformNode.position.set(4, 0, 0);
+  sceneRoot.add(platformNode);
+
+  const glb = await exportKhrGlb(sceneRoot, [
+    {
+      node: platformNode,
+      motion: { isKinematic: true, mass: 250, linearVelocity: [0, 1.5, 0] },
+      collider: { shape: { type: "box", size: [1, 0.2, 1] } },
+    },
+  ]);
+  let mounted;
+  let resolveAsset;
+  const ready = new Promise((resolve) => {
+    resolveAsset = resolve;
+  });
+  const scene = await mount(
+    physics([
+      createElement(Stepper),
+      createElement(r3fPkg.KhrGlb, {
+        src: toDataUri(glb),
+        onAsset: (v) => {
+          mounted = v;
+          resolveAsset(v);
+        },
+      }),
+    ]),
+  );
+  await ready;
+
+  const platform = mounted.bodies.find((b) => b.object.name === "Platform")?.ref.current;
+  assert.ok(platform);
+  assert.equal(platform.isKinematic(), true, "Platform stays kinematic despite KHR motion.mass");
+
+  await scene.advance(30);
+  assert.ok(platform.translation().y > 0.5, `kinematicVelocity platform moved upward (y=${platform.translation().y})`);
+  await scene.unmount();
+
+  // Verify explicit inertiaDiagonal scales by s^2 on uniformly scaled rigid-body nodes
+  const scaledRoot = new THREE.Scene();
+  const scaledInertNode = new THREE.Object3D();
+  scaledInertNode.name = "ScaledInertia";
+  scaledInertNode.scale.set(2, 2, 2);
+  scaledRoot.add(scaledInertNode);
+  const scaledGlb = await exportKhrGlb(scaledRoot, [
+    {
+      nodeName: "ScaledInertia",
+      motion: { mass: 10, inertiaDiagonal: [1, 2, 3] },
+      collider: { shape: { type: "box", size: [1, 1, 1] } },
+    },
+  ]);
+  let scaledAsset;
+  let resolveScaled;
+  const scaledReady = new Promise((r) => {
+    resolveScaled = r;
+  });
+  const scaledScene = await mount(
+    physics([
+      createElement(r3fPkg.KhrGlb, {
+        src: toDataUri(scaledGlb),
+        onAsset: (v) => {
+          scaledAsset = v;
+          resolveScaled(v);
+        },
+      }),
+    ]),
+  );
+  await scaledReady;
+  const siBody = scaledAsset.bodies[0].ref.current;
+  const pI = [siBody.principalInertia().x, siBody.principalInertia().y, siBody.principalInertia().z].sort((a, b) => a - b);
+  assert.ok(Math.abs(pI[0] - 4) < 1e-4 && Math.abs(pI[1] - 8) < 1e-4 && Math.abs(pI[2] - 12) < 1e-4);
+  await scaledScene.unmount();
+
+  // Verify native Rapier 0.21 setMotorMaxForce latch: holds closed under gentle nudge, pops open under crash impulse
+  const latchRoot = new THREE.Scene();
+  const postNode = new THREE.Object3D();
+  postNode.name = "Post";
+  const doorNode = new THREE.Object3D();
+  doorNode.name = "LatchedDoor";
+  const leafNode = new THREE.Object3D();
+  leafNode.name = "DoorLeaf";
+  leafNode.position.set(0.5, 0, 0);
+  doorNode.add(leafNode);
+  latchRoot.add(postNode, doorNode);
+
+  const latchAsset = compileKhrScene(latchRoot, [
+    { node: postNode, motion: { isKinematic: true }, collider: { shape: { type: "box", size: [0.1, 1, 0.1] } } },
+    {
+      node: doorNode,
+      motion: { mass: 10, gravityFactor: 0 },
+      joint: {
+        connectedNodeName: "Post",
+        kind: "revolute",
+        axis: [0, 1, 0],
+        limits: [0, 1.5],
+        drive: { type: "angular", mode: "force", axis: 1, positionTarget: 0, stiffness: 5000, damping: 50, maxForce: 15 },
+      },
+    },
+    { node: leafNode, collider: { shape: { type: "box", size: [1.0, 1.0, 0.05] } } },
+  ]);
+
+  let liveLatch;
+  const latchView = await mount(
+    physics(
+      [createElement(Stepper), createElement(r3fPkg.KhrScene, { asset: latchAsset, onAsset: (v) => { liveLatch = v; } })],
+      { gravity: [0, 0, 0] },
+    ),
+  );
+  const doorBody = liveLatch.bodies.find((b) => b.object.name === "LatchedDoor").ref.current;
+  // Gentle 0.15 N*m*s impulse: 15 N*m latch arrests and snaps door back near 0 rad
+  doorBody.applyTorqueImpulse({ x: 0, y: 0.15, z: 0 }, true);
+  await latchView.advance(45);
+  const closedYaw = 2 * Math.asin(Math.abs(doorBody.rotation().y));
+  assert.ok(closedYaw < 0.05, `15 N*m latch held door shut against weak nudge (yaw=${closedYaw})`);
+
+  // Crash 25 N*m*s impulse: overwhelms 15 N*m maxForce cap and swings door wide open (> 1.0 rad)
+  doorBody.applyTorqueImpulse({ x: 0, y: 25, z: 0 }, true);
+  await latchView.advance(30);
+  const poppedYaw = 2 * Math.asin(Math.abs(doorBody.rotation().y));
+  assert.ok(poppedYaw > 1.0, `crash impulse popped 15 N*m maxForce latch wide open (yaw=${poppedYaw})`);
+  await latchView.unmount();
+});
+
+test("r3f 10: <KhrScene /> mounts pre-parsed KhrParsedAsset directly, binds group ref, simulates finite KHR_implicit_shapes plane quad, and composable <KhrCollider /> + <KhrJoint /> bind onto external RigidBody refs", async () => {
+  const root = new THREE.Scene();
+  const finFloor = new THREE.Object3D();
+  finFloor.name = "FinitePad";
+  const infPlane = new THREE.Object3D();
+  infPlane.name = "InfinitePlane";
+
+  const ball = new THREE.Group();
+  ball.name = "DropBall";
+  ball.position.set(1.5, 2.0, -1.0);
+  root.add(finFloor, infPlane, ball);
+
+  const glb = await exportKhrGlb(root, [
+    {
+      nodeName: "FinitePad",
+      collider: { shape: { type: "plane", sizeX: 20, sizeZ: 20, doubleSided: false }, friction: 0.7, restitution: 0 },
+    },
+    {
+      nodeName: "InfinitePlane",
+      collider: { shape: { type: "plane", sizeX: 0, sizeZ: 0, doubleSided: false } },
+    },
+    {
+      nodeName: "DropBall",
+      motion: { mass: 5 },
+      collider: { shape: { type: "sphere", radius: 0.3 }, restitution: 0 },
+    },
+  ]);
+
+  const asset = await parseKhrGlb(glb);
+  const warnings = [];
+  const origWarn = console.warn;
+  console.warn = (msg) => warnings.push(String(msg));
+
+  const groupRef = createRef();
+  let resolveReady;
+  const ready = new Promise((r) => {
+    resolveReady = r;
+  });
+
+  try {
+    const scene = await mount(
+      physics(
+        [
+          createElement(r3fPkg.KhrScene, {
+            ref: groupRef,
+            asset,
+            onAsset: resolveReady,
+          }),
+        ],
+        { paused: false, timeStep: 1 / 60 },
+      ),
+    );
+    await ready;
+
+    assert.ok(groupRef.current?.isGroup, "<KhrScene ref={groupRef} /> binds the live THREE.Group");
+    assert.ok(warnings.some((w) => w.includes("infinite plane")), "infinite plane skipped cleanly");
+
+    const ballRb = asset.bodies.find((b) => b.object.name === "DropBall")?.ref.current;
+    assert.ok(ballRb);
+    await scene.advance(90);
+    assert.ok(Math.abs(ballRb.translation().y - 0.3) < 0.03, `ball landed on finite plane at y=${ballRb.translation().y}`);
+    await scene.unmount();
+  } finally {
+    console.warn = origWarn;
+  }
+
+  // Composable <KhrCollider /> + <KhrJoint firstRef/secondRef /> onto external RigidBody ref
+  const rigRoot = new THREE.Scene();
+  const chassis = new THREE.Group();
+  chassis.name = "Chassis";
+  chassis.position.set(0, 1, 0);
+  const door = new THREE.Group();
+  door.name = "LeftDoor";
+  door.position.set(-0.85, 1.0, 0.2);
+  rigRoot.add(chassis, door);
+
+  const rigGlb = await exportKhrGlb(rigRoot, [
+    {
+      nodeName: "Chassis",
+      motion: { mass: 1200 },
+      collider: { shape: { type: "box", size: [1.6, 0.5, 3.2] } },
+    },
+    {
+      nodeName: "LeftDoor",
+      motion: { mass: 25 },
+      collider: { shape: { type: "box", size: [0.08, 0.8, 1.0] } },
+      joint: {
+        connectedNodeName: "Chassis",
+        kind: "revolute",
+        axis: [0, 1, 0],
+        frame: { translation: [0, 0, 0.5] },
+        limits: [0, 1.1],
+      },
+    },
+  ]);
+
+  const rigAsset = await parseKhrGlb(rigGlb);
+  const chassisParsed = rigAsset.bodies.find((b) => b.object.name === "Chassis");
+  const doorParsed = rigAsset.bodies.find((b) => b.object.name === "LeftDoor");
+  const jointParsed = rigAsset.joints[0];
+  const externalChassisRef = createRef();
+  const liveColliders = new Set();
+
+  function Controller() {
+    useFrame((_, dt) => {
+      externalChassisRef.current?.applyImpulse({ x: 0, y: 0, z: 20 * dt }, true);
+    }, { priority: 1 });
+    return null;
+  }
+
+  const rigScene = await mount(
+    physics([
+      createElement(Controller),
+      createElement(Stepper, { priority: 0 }),
+      createElement(
+        RigidBody,
+        {
+          ref: externalChassisRef,
+          type: "dynamic",
+          colliders: false,
+          gravityScale: 0,
+          position: chassisParsed.position.toArray(),
+          quaternion: chassisParsed.rotation.toArray(),
+        },
+        ...chassisParsed.colliders.map((item, idx) =>
+          createElement(r3fPkg.KhrCollider, {
+            key: idx,
+            item,
+            asset: rigAsset,
+            density: 2,
+            onCollider: (col) => {
+              if (col) liveColliders.add(col);
+              else liveColliders.clear();
+            },
+          }),
+        ),
+      ),
+      createElement(
+        RigidBody,
+        {
+          ref: doorParsed.ref,
+          type: "dynamic",
+          colliders: false,
+          gravityScale: 0,
+          position: doorParsed.position.toArray(),
+          quaternion: doorParsed.rotation.toArray(),
+        },
+        ...doorParsed.colliders.map((item, idx) =>
+          createElement(r3fPkg.KhrCollider, { key: idx, item, asset: rigAsset }),
+        ),
+      ),
+      createElement(r3fPkg.KhrJoint, {
+        link: jointParsed,
+        ...(jointParsed.first === chassisParsed
+          ? { firstRef: externalChassisRef }
+          : { secondRef: externalChassisRef }),
+      }),
+    ]),
+  );
+
+  assert.equal(liveColliders.size, 1);
+  assert.ok(Math.abs(externalChassisRef.current.mass() - 2 * 1.6 * 0.5 * 3.2) < 1e-3);
+  await rigScene.advance(60);
+  assert.ok(externalChassisRef.current.translation().z > 0.5);
+  assert.ok(Math.abs(doorParsed.ref.current.translation().z - externalChassisRef.current.translation().z) < 1.2);
+  await rigScene.unmount();
+  assert.equal(liveColliders.size, 0);
+  assert.equal(jointParsed.ref.current, null);
+});
+
+test("r3f 11: static KHR trigger sensors detect kinematic bodies without fixed-fixed false positives, and <KhrScene /> supports fixed & density overrides", async () => {
+  const root = new THREE.Scene();
+
+  const staticFloor = new THREE.Mesh(new THREE.BoxGeometry(4, 0.2, 4));
+  staticFloor.name = "StaticFloor";
+  root.add(staticFloor);
+
+  const staticZone = new THREE.Object3D();
+  staticZone.name = "StaticGoalTrigger";
+  root.add(staticZone);
+
+  const crate = new THREE.Mesh(new THREE.BoxGeometry(1, 2, 1)); // volume = 2
+  crate.name = "Crate";
+  crate.position.set(0, 6, 0);
+  root.add(crate);
+
+  const glb = await exportKhrGlb(root, [
+    {
+      node: staticFloor,
+      collider: { shape: { type: "box", size: [4, 0.2, 4] } },
+    },
+    {
+      node: staticZone,
+      trigger: { shape: { type: "box", size: [1, 1, 1] } },
+    },
+    {
+      node: crate,
+      motion: { mass: 50 },
+      collider: { shape: { type: "box", size: [1, 2, 1] } },
+    },
+  ]);
+
+  const asset = await parseKhrGlb(glb);
+  const kinRef = createRef();
+  const entered = [];
+  const exited = [];
+
+  const renderTree = (opts = {}) =>
+    physics([
+      createElement(Stepper),
+      createElement(
+        RigidBody,
+        { ref: kinRef, type: "kinematicPosition", colliders: false, position: [-3, 0, 0] },
+        createElement(CuboidCollider, { args: [0.25, 0.25, 0.25] }),
+      ),
+      createElement(r3fPkg.KhrScene, {
+        asset,
+        ...opts,
+        onIntersectionEnter: (payload) => entered.push(payload.other.rigidBodyObject?.name ?? "kin"),
+        onIntersectionExit: (payload) => exited.push(payload.other.rigidBodyObject?.name ?? "kin"),
+      }),
+    ]);
+
+  const scene = await mount(renderTree());
+  await scene.advance(3);
+  assert.equal(entered.length, 0, "co-located static floor must not trigger fixed-vs-fixed sensor overlap");
+
+  const crateBody = asset.bodies.find((b) => b.object.name === "Crate")?.ref.current;
+  assert.ok(crateBody);
+  assert.equal(crateBody.isDynamic(), true);
+  assert.ok(Math.abs(crateBody.mass() - 50) < 1e-4, `authored mass=${crateBody.mass()}`);
+
+  // Sweep kinematic mover into static trigger sensor and back out
+  kinRef.current.setNextKinematicTranslation({ x: 0, y: 0, z: 0 });
+  await scene.advance(2);
+  assert.equal(entered.length, 1, "kinematic mover entering static KHR trigger fires onIntersectionEnter");
+
+  kinRef.current.setNextKinematicTranslation({ x: 3, y: 0, z: 0 });
+  await scene.advance(2);
+  assert.equal(exited.length, 1, "kinematic mover leaving static KHR trigger fires onIntersectionExit");
+
+  // Density override replaces authored mass (volume 2 * density 7 = 14) without stacking +50 kg
+  await scene.update(renderTree({ density: 7 }));
+  await scene.advance(1);
+  const crateDensityBody = asset.bodies.find((b) => b.object.name === "Crate")?.ref.current;
+  assert.ok(Math.abs(crateDensityBody.mass() - 14) < 1e-4, `density override mass=${crateDensityBody.mass()}`);
+
+  // Clearing density override restores authored 50 kg mass
+  await scene.update(renderTree({ density: undefined }));
+  await scene.advance(1);
+  const crateRestoredBody = asset.bodies.find((b) => b.object.name === "Crate")?.ref.current;
+  assert.ok(Math.abs(crateRestoredBody.mass() - 50) < 1e-4, `restored authored mass=${crateRestoredBody.mass()}`);
+
+  // fixed={true} pins dynamic KHR body as fixed static body while keeping visual object intact
+  await scene.update(renderTree({ fixed: true }));
+  await scene.advance(5);
+  const crateFixedBody = asset.bodies.find((b) => b.object.name === "Crate")?.ref.current;
+  assert.equal(crateFixedBody.isFixed(), true);
+  assert.equal(asset.bodies.find((b) => b.object.name === "Crate")?.object.visible, true);
+
+  await scene.unmount();
+});
+
+test("r3f 12: multi-instance <KhrScene /> isolates scene graphs, rigid-body refs, and joints; diagonal driven prismatic joint simulates in Rapier; collision filter slots reclaim across unmounts; KhrGlb exposes Drei preload", async () => {
+  assert.equal(typeof r3fPkg.KhrGlb.preload, "function", "KhrGlb exposes Drei useGLTF.preload");
+  assert.equal(typeof r3fPkg.KhrGlb.clear, "function", "KhrGlb exposes Drei useGLTF.clear");
+
+  // 1. Multi-instance <KhrScene /> on a single shared KhrParsedAsset with a joint and diagonal prismatic axis
+  const root = new THREE.Scene();
+  const anchor = new THREE.Object3D();
+  anchor.name = "Anchor";
+  const slider = new THREE.Object3D();
+  slider.name = "Slider";
+  slider.position.set(0, 0.5, 0);
+  root.add(anchor, slider);
+  const sharedAsset = compileKhrScene(root, [
+    {
+      node: anchor,
+      motion: { isKinematic: true },
+      collider: { shape: { type: "box", size: [0.3, 0.3, 0.3] } },
+    },
+    {
+      node: slider,
+      motion: { mass: 2, gravityFactor: 0 },
+      collider: { shape: { type: "box", size: [0.2, 0.2, 0.2] } },
+      joint: {
+        connectedNodeName: "Anchor",
+        kind: "prismatic",
+        axis: [1, 1, 0],
+        limits: [-1, 1],
+        drive: { type: "linear", mode: "force", axis: 0, positionTarget: 0.6, stiffness: 120, damping: 20 },
+      },
+    },
+  ]);
+
+  let instA = null;
+  let instB = null;
+  const view = await mount(
+    physics(
+      [
+        createElement(Stepper),
+        createElement(r3fPkg.KhrScene, {
+          asset: sharedAsset,
+          position: [-5, 0, 0],
+          onAsset: (a) => {
+            instA = a;
+          },
+        }),
+        createElement(r3fPkg.KhrScene, {
+          asset: sharedAsset,
+          position: [5, 0, 0],
+          onAsset: (b) => {
+            instB = b;
+          },
+        }),
+      ],
+      { gravity: [0, 0, 0] },
+    ),
+  );
+
+  assert.ok(instA && instB, "both <KhrScene /> instances fired onAsset");
+  assert.notEqual(instA.scene, instB.scene, "isolated Three.js scene roots");
+  assert.ok(instA.scene.parent && instB.scene.parent && instA.scene.parent !== instB.scene.parent, "neither scene reparented out");
+  const sliderA = instA.bodies.find((b) => b.object.name === "Slider");
+  const sliderB = instB.bodies.find((b) => b.object.name === "Slider");
+  assert.notEqual(sliderA.object, sliderB.object, "isolated body Object3D clones");
+  assert.notEqual(sliderA.ref.current, sliderB.ref.current, "isolated RapierRigidBody handles");
+  assert.notEqual(instA.joints[0].ref.current, instB.joints[0].ref.current, "isolated Rapier ImpulseJoint handles");
+
+  const startA = { ...sliderA.ref.current.translation() };
+  const startB = { ...sliderB.ref.current.translation() };
+  assert.ok(Math.abs(startA.x - -5) < 1e-4 && Math.abs(startB.x - 5) < 1e-4);
+
+  // Advance physics: both sliders drive along diagonal [1, 1, 0] / sqrt(2) independently
+  await view.advance(60);
+  const endA = sliderA.ref.current.translation();
+  const endB = sliderB.ref.current.translation();
+  const dxA = endA.x - startA.x, dyA = endA.y - startA.y;
+  const dxB = endB.x - startB.x, dyB = endB.y - startB.y;
+  assert.ok(dxA > 0.25 && dyA > 0.25 && Math.abs(dxA - dyA) < 0.05, `instance A moved along [1,1,0]: (${dxA}, ${dyA})`);
+  assert.ok(dxB > 0.25 && dyB > 0.25 && Math.abs(dxB - dyB) < 0.05, `instance B moved along [1,1,0]: (${dxB}, ${dyB})`);
+  await view.unmount();
+
+  // 2. Collision filter slot reclamation across sequential mount/unmount cycles (> 15 distinct named systems)
+  const makeFilteredAsset = (prefix, count) => {
+    const s = new THREE.Scene();
+    const specs = [];
+    for (let i = 0; i < count; i++) {
+      const n = new THREE.Object3D();
+      n.name = `${prefix}_B${i}`;
+      n.position.set(i * 2, 0, 0);
+      s.add(n);
+      specs.push({
+        node: n,
+        motion: { isKinematic: true },
+        collider: {
+          shape: { type: "box", size: [0.5, 0.5, 0.5] },
+          collisionSystems: [`${prefix}_sys_${i}`],
+        },
+      });
+    }
+    return compileKhrScene(s, specs);
+  };
+  const batch1 = makeFilteredAsset("Wave1", 10);
+  const batch2 = makeFilteredAsset("Wave2", 10);
+  const warnings = [];
+  batch1.warn = (m) => warnings.push(String(m));
+  batch2.warn = (m) => warnings.push(String(m));
+
+  const slotScene = await mount(
+    physics([createElement(r3fPkg.KhrScene, { key: "w1", asset: batch1 })]),
+  );
+  await slotScene.update(physics([]));
+  await slotScene.update(physics([createElement(r3fPkg.KhrScene, { key: "w2", asset: batch2 })]));
+  assert.equal(warnings.some((w) => w.includes("exhausted")), false, "slots reclaimed cleanly across unmounts");
+  await slotScene.unmount();
+});
+
+test("r3f 13: <KhrGlb /> simulates all 11 official JointTypes.glb joints, and <KhrJoint /> drives 2-DOF gimbals with rotated body frames and in-place target updates", async () => {
+  const bytes = fs.readFileSync(path.join(fixturesDir, "JointTypes.glb"));
+  let jointAsset;
+  let resolveJointAsset;
+  const ready = new Promise((r) => {
+    resolveJointAsset = r;
+  });
+  const glbScene = await mount(
+    physics([
+      createElement(Stepper),
+      createElement(r3fPkg.KhrGlb, {
+        src: toDataUri(bytes),
+        onAsset: (v) => {
+          jointAsset = v;
+          resolveJointAsset(v);
+        },
+      }),
+    ]),
+  );
+  await ready;
+  assert.equal(jointAsset.joints.length, 11, "all 11 JointTypes.glb joints parsed");
+  assert.ok(jointAsset.joints.every((j) => j.ref.current !== null), "all 11 Rapier ImpulseJoint handles live");
+  await glbScene.advance(60);
+  await glbScene.unmount();
+
+  // 2-DOF gimbal with pre-rotated child body (90 deg Y offset) + dual-axis servo drives + in-place live update
+  const qRotY90 = new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(0, 1, 0), Math.PI / 2);
+  const gimRoot = new THREE.Scene();
+  const baseNode = new THREE.Group();
+  baseNode.name = "GimbalBase";
+  const armNode = new THREE.Group();
+  armNode.name = "GimbalArm";
+  armNode.position.set(0, 1, 0);
+  armNode.quaternion.copy(qRotY90.clone().invert());
+  gimRoot.add(baseNode, armNode);
+
+  const asset = compileKhrScene(gimRoot, [
+    { node: baseNode, motion: { isKinematic: true }, collider: { shape: { type: "box", size: [0.4, 0.4, 0.4] } } },
+    {
+      node: armNode,
+      motion: { mass: 1, gravityFactor: 0 },
+      collider: { shape: { type: "box", size: [0.3, 0.8, 0.3] } },
+      joint: {
+        connectedNode: baseNode,
+        connectedFrame: { translation: [0, 0.5, 0], rotation: [0, 0, 0, 1] },
+        frame: { translation: [0, -0.5, 0], rotation: qRotY90.toArray() },
+        limits: [
+          { linearAxes: [0, 1, 2], min: 0, max: 0 },
+          { angularAxes: [1], min: 0, max: 0 },
+          { angularAxes: [0], min: -0.6, max: 0.6 },
+          { angularAxes: [2], min: -0.6, max: 0.6 },
+        ],
+        drives: [
+          { type: "angular", axis: 0, mode: "acceleration", positionTarget: 0.35, stiffness: 250, damping: 35 },
+          { type: "angular", axis: 2, mode: "acceleration", positionTarget: -0.25, stiffness: 250, damping: 35 },
+        ],
+      },
+    },
+  ]);
+
+  let live;
+  const rig = await mount(
+    physics(
+      [createElement(Stepper), createElement(r3fPkg.KhrScene, { asset, onAsset: (v) => { live = v; } })],
+      { gravity: [0, 0, 0] },
+    ),
+  );
+  const armBody = live.bodies.find((b) => b.object.name === "GimbalArm").ref.current;
+  const liveLink = live.joints[0];
+  const initialHandle = liveLink.ref.current.handle;
+
+  await rig.advance(120);
+  const readRotVec = () => {
+    const r = armBody.rotation();
+    const q = new THREE.Quaternion(r.x, r.y, r.z, r.w).multiply(qRotY90).normalize();
+    if (q.w < 0) q.set(-q.x, -q.y, -q.z, -q.w);
+    const s = Math.hypot(q.x, q.y, q.z);
+    const k = s > 1e-8 ? (2 * Math.atan2(s, q.w)) / s : 2;
+    return new THREE.Vector3(q.x * k, q.y * k, q.z * k);
+  };
+  const rv1 = readRotVec();
+  assert.ok(Math.abs(rv1.y) < 1e-4 && Math.abs(rv1.x - 0.35) < 0.02 && Math.abs(rv1.z - -0.25) < 0.02);
+
+  // Scrub drive targets in-place and re-render: handle stays identical (zero joint recreation)
+  liveLink.drives = [
+    { type: "angular", axis: 0, mode: "acceleration", positionTarget: -0.3, stiffness: 250, damping: 35 },
+    { type: "angular", axis: 2, mode: "acceleration", positionTarget: 0.2, stiffness: 250, damping: 35 },
+  ];
+  await rig.update(
+    physics(
+      [createElement(Stepper), createElement(r3fPkg.KhrScene, { asset, onAsset: () => {} })],
+      { gravity: [0, 0, 0] },
+    ),
+  );
+  assert.equal(liveLink.ref.current.handle, initialHandle, "in-place drive update preserved ImpulseJoint handle");
+  await rig.advance(120);
+  const rv2 = readRotVec();
+  assert.ok(Math.abs(rv2.y) < 1e-4 && Math.abs(rv2.x - -0.3) < 0.02 && Math.abs(rv2.z - 0.2) < 0.02);
+  await rig.unmount();
+});
+
+test("r3f 14: <KhrJoint /> link.ref.current exposes Rapier 0.21.2 forceImpulse, torqueImpulse, isEnabled, and setEnabled breakaway release", async () => {
+  const root = new THREE.Group();
+  const post = new THREE.Group();
+  post.name = "Post";
+  post.position.set(0, 4, 0);
+  const door = new THREE.Group();
+  door.name = "Door";
+  door.position.set(0.5, 4, 0);
+  root.add(post, door);
+
+  const asset = compileKhrScene(root, [
+    { node: post, motion: { isKinematic: true }, collider: { shape: { type: "box", size: [0.2, 0.2, 0.2] }, isTrigger: true } },
+    {
+      node: door,
+      motion: { mass: 10 },
+      collider: { shape: { type: "box", size: [0.5, 0.4, 0.1] }, isTrigger: true },
+      joint: {
+        connectedNode: post,
+        connectedFrame: { translation: [0, 0, 0], rotation: [0, 0, 0, 1] },
+        frame: { translation: [-0.5, 0, 0], rotation: [0, 0, 0, 1] },
+        limits: [
+          { linearAxes: [0, 1, 2], min: 0, max: 0 },
+          { angularAxes: [0, 1], min: 0, max: 0 },
+        ],
+        drives: [
+          { type: "angular", axis: 2, mode: "force", positionTarget: 0, stiffness: 8000, damping: 200, maxForce: 60 },
+        ],
+      },
+    },
+  ]);
+
+  let live;
+  const dt = 1 / 60;
+  const rig = await mount(
+    physics(
+      [createElement(Stepper), createElement(r3fPkg.KhrScene, { asset, onAsset: (v) => { live = v; } })],
+      { gravity: [0, -9.81, 0] },
+    ),
+  );
+  await rig.advance(90);
+
+  const doorBody = live.bodies.find((b) => b.object.name === "Door").ref.current;
+  const joint = live.joints[0].ref.current;
+  assert.equal(joint.isEnabled(), true);
+
+  const fi = joint.forceImpulse();
+  const ti = joint.torqueImpulse();
+  const forceN = Math.hypot(fi.x, fi.y, fi.z) / dt;
+  const torqueNm = Math.hypot(ti.x, ti.y, ti.z) / dt;
+  assert.ok(Math.abs(forceN - 98.1) / 98.1 < 0.03, `forceN=${forceN}`);
+  assert.ok(Math.abs(torqueNm - 49.05) / 49.05 < 0.03, `torqueNm=${torqueNm}`);
+
+  const yBefore = doorBody.translation().y;
+  joint.setEnabled(false);
+  assert.equal(joint.isEnabled(), false);
+  assert.deepEqual({ ...joint.forceImpulse() }, { x: 0, y: 0, z: 0 });
+  assert.deepEqual({ ...joint.torqueImpulse() }, { x: 0, y: 0, z: 0 });
+
+  await rig.advance(15);
+  assert.ok(doorBody.translation().y < yBefore - 0.1, "disabled <KhrJoint /> released cantilevered door");
+  await rig.unmount();
+});
+
+test("r3f 15: <KhrGlb /> emits zero R3F 10 state.gl WebGPU warnings, configures Draco/Meshopt/KTX2 across WebGPU & WebGL renderers, and runs extendLoader last", async () => {
+  const bytes = fs.readFileSync(path.join(fixturesDir, "MotionProperties.glb"));
+  const uriA = toDataUri(bytes);
+
+  const warnings = [];
+  const origWarn = console.warn;
+  console.warn = (...args) => {
+    warnings.push(args.map(String).join(" "));
+  };
+
+  try {
+    r3fPkg.KhrGlb.clear(uriA);
+    r3fPkg.KhrGlb.setDecoderPath("/custom/draco/");
+    r3fPkg.KhrGlb.setKTX2TranscoderPath("/custom/basis/");
+
+    let capturedLoader = null;
+    let resolveAsset;
+    const ready = new Promise((resolve) => {
+      resolveAsset = resolve;
+    });
+
+    const rig = await mount(
+      physics([
+        createElement(Stepper),
+        createElement(r3fPkg.KhrGlb, {
+          src: uriA,
+          ktx2: true,
+          extendLoader: (loader) => {
+            capturedLoader = loader;
+          },
+          onAsset: (a) => resolveAsset(a),
+        }),
+      ]),
+    );
+    await ready;
+
+    assert.equal(
+      warnings.some((w) => w.includes("Accessing state.gl")),
+      false,
+      `unexpected R3F 10 state.gl deprecation warning: ${warnings.join(" | ")}`,
+    );
+    assert.ok(capturedLoader?.dracoLoader, "extendLoader sees attached DRACOLoader");
+    assert.equal(capturedLoader.dracoLoader.decoderPaths.wasm, "/custom/draco/draco_decoder.wasm");
+    assert.ok(capturedLoader?.ktx2Loader, "extendLoader sees attached KTX2Loader");
+    assert.equal(capturedLoader.ktx2Loader.transcoderPath, "/custom/basis/");
+    assert.ok(capturedLoader?.meshoptDecoder, "extendLoader sees attached MeshoptDecoder");
+
+    await rig.unmount();
+    r3fPkg.KhrGlb.clear(uriA);
+    r3fPkg.KhrGlb.disposeDecoders();
+
+    // WebGPU renderer support detection via KhrGlb.preload options object
+    const webgpuFeatures = [];
+    const webgpuRenderer = {
+      isWebGPURenderer: true,
+      hasFeature: (feature) => {
+        webgpuFeatures.push(feature);
+        return feature === "texture-compression-bc";
+      },
+    };
+    let preloadWebGpuKtx2 = null;
+    r3fPkg.KhrGlb.preload(uriA, {
+      draco: "/preload/draco/",
+      ktx2: "/preload/basis/",
+      renderer: webgpuRenderer,
+      extendLoader: (loader) => {
+        preloadWebGpuKtx2 = loader.ktx2Loader;
+      },
+    });
+    assert.ok(webgpuFeatures.includes("texture-compression-bc"), "queried WebGPURenderer.hasFeature");
+    assert.equal(preloadWebGpuKtx2?.transcoderPath, "/preload/basis/");
+    assert.equal(preloadWebGpuKtx2?.workerConfig?.bptcSupported, true);
+    assert.equal(preloadWebGpuKtx2?.workerConfig?.astcSupported, false);
+    r3fPkg.KhrGlb.clear(uriA);
+    r3fPkg.KhrGlb.disposeDecoders();
+
+    // WebGL renderer support detection via KhrGlb.preload options object
+    const webglExts = [];
+    const webglRenderer = {
+      extensions: {
+        has: (ext) => {
+          webglExts.push(ext);
+          return ext === "EXT_texture_compression_bptc";
+        },
+        get: () => ({ getSupportedProfiles: () => [] }),
+      },
+    };
+    let preloadWebGlKtx2 = null;
+    r3fPkg.KhrGlb.preload(uriA, {
+      ktx2: true,
+      renderer: webglRenderer,
+      extendLoader: (loader) => {
+        preloadWebGlKtx2 = loader.ktx2Loader;
+      },
+    });
+    assert.ok(webglExts.includes("EXT_texture_compression_bptc"), "queried WebGLRenderer.extensions.has");
+    assert.equal(preloadWebGlKtx2?.workerConfig?.bptcSupported, true);
+  } finally {
+    console.warn = origWarn;
+    r3fPkg.KhrGlb.clear(uriA);
+    r3fPkg.KhrGlb.disposeDecoders();
+    r3fPkg.KhrGlb.setDecoderPath("https://www.gstatic.com/draco/versioned/decoders/1.5.7/");
+    r3fPkg.KhrGlb.setKTX2TranscoderPath("https://www.gstatic.com/basis-universal/versioned/2021-04-15-ba1c3e4/");
+  }
+});
+
+test("r3f 16: more than 15 named collision systems skip with a warning instead of sharing group bits", async () => {
+  const scene = new THREE.Scene();
+  const specs = Array.from({ length: 17 }, (_, i) => {
+    const node = new THREE.Object3D();
+    node.name = `n${i}`;
+    node.position.x = i * 5;
+    scene.add(node);
+    return { node, collider: { shape: { type: "box", size: [1, 1, 1] }, collisionSystems: [`sys${i}`], collideWithSystems: [`sys${i}`] } };
+  });
+  const warnings = [];
+  const origWarn = console.warn;
+  console.warn = (...args) => warnings.push(args.join(" "));
+  try {
+    let live;
+    const sim = await mount(
+      physics([createElement(Stepper), createElement(r3fPkg.KhrScene, { asset: compileKhrScene(scene, specs), onAsset: (a) => (live = a) })]),
+    );
+    await sim.advance(2);
+    const body = live.bodies[0].ref.current;
+    const groups = Array.from({ length: body.numColliders() }, (_, i) => body.collider(i).collisionGroups());
+    assert.equal(groups.length, 15);
+    assert.equal(new Set(groups).size, 15, "every mounted system owns its own bit");
+    assert.equal(warnings.filter((w) => w.includes("collision groups exhausted")).length, 2);
+    await sim.unmount();
+  } finally {
+    console.warn = origWarn;
+  }
+});
+
+test("r3f 17: extendLoader plugins apply only to the asset that asked for them", async () => {
+  const uri = async (name) => {
+    const scene = new THREE.Scene();
+    const node = new THREE.Object3D();
+    node.name = name;
+    scene.add(node);
+    return toDataUri(new Uint8Array(await exportKhrGlb(scene)));
+  };
+  const parsedNames = [];
+  const extendLoader = (loader) =>
+    loader.register(() => ({
+      name: "TEST_plugin",
+      afterRoot(gltf) {
+        parsedNames.push(gltf.scene.children[0].name);
+        return null;
+      },
+    }));
+  const settle = () => new Promise((r) => setTimeout(r, 100));
+  const [a, b, c] = await Promise.all(["A", "B", "C"].map(uri));
+  // A and B load concurrently, C afterwards.
+  r3fPkg.KhrGlb.preload(a, { draco: false, extendLoader });
+  r3fPkg.KhrGlb.preload(b, { draco: false });
+  await settle();
+  r3fPkg.KhrGlb.preload(c, { draco: false });
+  await settle();
+  assert.deepEqual(parsedNames, ["A"]);
+  for (const src of [a, b, c]) r3fPkg.KhrGlb.clear(src);
+});
+
+test("r3f 18: a scaled parent group scales joint anchors, slider travel, and center of mass", async () => {
+  const run = async (scale) => {
+    const scene = new THREE.Scene();
+    const add = (name, x, y) => {
+      const node = new THREE.Object3D();
+      node.name = name;
+      node.position.set(x, y, 0);
+      scene.add(node);
+      return node;
+    };
+    const post = add("Post", 0, 0);
+    const welded = add("Welded", 0, 1);
+    const slider = add("Slider", 3, 0);
+    const weighted = add("Weighted", 6, 0);
+    const collider = { shape: { type: "box", size: [0.1, 0.1, 0.1] } };
+    const asset = compileKhrScene(scene, [
+      { node: post, collider },
+      { node: welded, motion: { mass: 1 }, collider, joint: { connectedNode: post, kind: "fixed" } },
+      {
+        node: slider,
+        motion: { mass: 1 },
+        collider,
+        joint: {
+          connectedNode: post,
+          kind: "prismatic",
+          axis: [0, 1, 0],
+          limits: [0, 1],
+          drive: { mode: "acceleration", positionTarget: 0.5, stiffness: 200, damping: 30 },
+        },
+      },
+      { node: weighted, motion: { mass: 2, centerOfMass: [0.25, 0, 0], inertiaDiagonal: [1, 1, 1] }, collider },
+    ]);
+    let live;
+    const sim = await mount(
+      physics(
+        [
+          createElement(Stepper),
+          createElement("group", { scale }, createElement(r3fPkg.KhrScene, { asset, onAsset: (a) => (live = a) })),
+        ],
+        { gravity: [0, 0, 0] },
+      ),
+    );
+    await sim.advance(180);
+    const body = (name) => live.bodies.find((b) => b.object.name === name).ref.current;
+    const w = body("Welded").translation();
+    const s = body("Slider").translation();
+    const result = [w.x, w.y, s.x, Math.abs(s.y), body("Weighted").localCom().x];
+    await sim.unmount();
+    return result;
+  };
+  for (const scale of [1, 2]) {
+    const got = await run(scale);
+    [0, 1, 3, 0.5, 0.25].forEach((expected, i) =>
+      assert.ok(Math.abs(got[i] - expected * scale) < 0.01 * scale, `scale ${scale} value ${i}: expected ${expected * scale}, got ${got[i]}`),
+    );
+  }
+});
