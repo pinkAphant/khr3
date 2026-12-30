@@ -1,0 +1,221 @@
+import { type BufferAttribute, type BufferGeometry, Vector3 } from "three";
+import { ensureOutwardWinding } from "./diagnostics.js";
+import type { Vec2 } from "./types.js";
+
+export interface GearProfileOptions {
+  teeth: number;
+  moduleM: number;
+  boreM?: number;
+  pressureAngleDeg?: number;
+}
+
+/** Builds a clean 2D involute-approximated spur gear outline (optionally paired with a circular center bore). */
+export function gearProfile(options: GearProfileOptions): { outline: Vec2[]; holes: Vec2[][] } {
+  const { teeth, moduleM } = options;
+  const boreM = options.boreM ?? 0;
+  if (!Number.isInteger(teeth) || teeth < 4 || teeth > 120) {
+    throw new RangeError(`gearProfile teeth must be an integer in [4, 120] (got ${teeth})`);
+  }
+  if (!Number.isFinite(moduleM) || moduleM <= 0) {
+    throw new RangeError("gearProfile moduleM must be positive and finite");
+  }
+  const pitchR = 0.5 * teeth * moduleM;
+  const addendum = moduleM;
+  const dedendum = 1.25 * moduleM;
+  const outerR = pitchR + addendum;
+  const rootR = Math.max(moduleM * 0.5, pitchR - dedendum);
+  if (!(boreM >= 0 && boreM < rootR * 1.8)) {
+    throw new RangeError(`gearProfile boreM (${boreM}) exceeds root diameter (${(rootR * 2).toFixed(4)})`);
+  }
+
+  const outline: Vec2[] = [];
+  const step = (2 * Math.PI) / teeth;
+  const tanScale = Math.tan(((options.pressureAngleDeg ?? 20) * Math.PI) / 180) * 0.14;
+  for (let i = 0; i < teeth; i++) {
+    const base = i * step;
+    const pts: Array<[number, number]> = [
+      [base - step * 0.34, rootR],
+      [base - step * (0.22 - tanScale), pitchR],
+      [base - step * 0.14, outerR],
+      [base + step * 0.14, outerR],
+      [base + step * (0.22 - tanScale), pitchR],
+      [base + step * 0.34, rootR],
+    ];
+    for (const [a, r] of pts) {
+      outline.push([r * Math.cos(a), r * Math.sin(a)]);
+    }
+  }
+
+  const holes: Vec2[][] = [];
+  if (boreM > 0) {
+    const segs = Math.max(12, Math.min(48, teeth * 2));
+    const hole: Vec2[] = [];
+    const r = boreM * 0.5;
+    for (let i = 0; i < segs; i++) {
+      const a = (2 * Math.PI * i) / segs;
+      hole.push([r * Math.cos(a), r * Math.sin(a)]);
+    }
+    holes.push(hole);
+  }
+  return { outline, holes };
+}
+
+/** Smoothly twists a shared-vertex `BufferGeometry` along `"x"`, `"y"`, or `"z"` without tearing manifold topology. */
+export function twistGeometry<T extends BufferGeometry>(
+  geometry: T,
+  totalAngleDeg: number,
+  axis: "x" | "y" | "z" = "y",
+): T {
+  if (!Number.isFinite(totalAngleDeg) || Math.abs(totalAngleDeg) <= 1e-9) return geometry;
+  const pos = geometry.getAttribute("position") as BufferAttribute | undefined;
+  if (!pos || pos.count === 0) return geometry;
+
+  geometry.computeBoundingBox();
+  const bb = geometry.boundingBox!;
+  const lo = axis === "x" ? bb.min.x : axis === "z" ? bb.min.z : bb.min.y;
+  const hi = axis === "x" ? bb.max.x : axis === "z" ? bb.max.z : bb.max.y;
+  const span = hi - lo;
+  if (!(span > 1e-9)) return geometry;
+  const mid = 0.5 * (lo + hi);
+  const radPerUnit = (totalAngleDeg * Math.PI) / 180 / span;
+
+  for (let i = 0; i < pos.count; i++) {
+    const x = pos.getX(i);
+    const y = pos.getY(i);
+    const z = pos.getZ(i);
+    const along = axis === "x" ? x : axis === "z" ? z : y;
+    const angle = (along - mid) * radPerUnit;
+    const c = Math.cos(angle);
+    const s = Math.sin(angle);
+    if (axis === "x") {
+      pos.setXYZ(i, x, y * c - z * s, y * s + z * c);
+    } else if (axis === "z") {
+      pos.setXYZ(i, x * c - y * s, x * s + y * c, z);
+    } else {
+      pos.setXYZ(i, x * c + z * s, y, -x * s + z * c);
+    }
+  }
+  pos.needsUpdate = true;
+  ensureOutwardWinding(geometry);
+  geometry.computeBoundingBox();
+  geometry.computeBoundingSphere();
+  return geometry;
+}
+
+function hash3(ix: number, iy: number, iz: number, seed: number): number {
+  let h = (Math.imul(ix, 374761393) + Math.imul(iy, 668265263) + Math.imul(iz, 2147483647) + Math.imul(seed, 1274126177)) | 0;
+  h = Math.imul(h ^ (h >>> 13), 1274126177);
+  return ((h ^ (h >>> 16)) >>> 0) / 4294967295;
+}
+
+function smoothstep(t: number): number {
+  return t * t * (3 - 2 * t);
+}
+
+function lerp(a: number, b: number, t: number): number {
+  return a + (b - a) * t;
+}
+
+function valueNoise3(x: number, y: number, z: number, seed: number): number {
+  const ix = Math.floor(x);
+  const iy = Math.floor(y);
+  const iz = Math.floor(z);
+  const fx = smoothstep(x - ix);
+  const fy = smoothstep(y - iy);
+  const fz = smoothstep(z - iz);
+  const c000 = hash3(ix, iy, iz, seed);
+  const c100 = hash3(ix + 1, iy, iz, seed);
+  const c010 = hash3(ix, iy + 1, iz, seed);
+  const c110 = hash3(ix + 1, iy + 1, iz, seed);
+  const c001 = hash3(ix, iy, iz + 1, seed);
+  const c101 = hash3(ix + 1, iy, iz + 1, seed);
+  const c011 = hash3(ix, iy + 1, iz + 1, seed);
+  const c111 = hash3(ix + 1, iy + 1, iz + 1, seed);
+  return lerp(
+    lerp(lerp(c000, c100, fx), lerp(c010, c110, fx), fy),
+    lerp(lerp(c001, c101, fx), lerp(c011, c111, fx), fy),
+    fz,
+  );
+}
+
+function fbm3(x: number, y: number, z: number, octaves: number, seed: number): number {
+  let sum = 0;
+  let amp = 0.5;
+  let freq = 1;
+  let norm = 0;
+  for (let o = 0; o < octaves; o++) {
+    sum += amp * (valueNoise3(x * freq, y * freq, z * freq, seed + o * 1013) * 2 - 1);
+    norm += amp;
+    amp *= 0.5;
+    freq *= 2;
+  }
+  return norm > 0 ? sum / norm : 0;
+}
+
+export interface DisplaceOptions {
+  amount: number;
+  frequency?: number;
+  octaves?: number;
+  seed?: number;
+}
+
+/**
+ * Deterministic seeded 3D fBm displacement along averaged manifold vertex normals.
+ * Preserves watertight shared-vertex topology with zero cracks or seams.
+ */
+export function displaceGeometry<T extends BufferGeometry>(geometry: T, options: DisplaceOptions): T {
+  const { amount } = options;
+  const frequency = options.frequency ?? 3;
+  const octaves = Math.max(1, Math.min(8, Math.round(options.octaves ?? 3)));
+  const seed = Math.round(options.seed ?? 1);
+  if (!Number.isFinite(amount) || Math.abs(amount) <= 1e-12) return geometry;
+  if (!Number.isFinite(frequency) || frequency <= 0) {
+    throw new RangeError("displaceGeometry frequency must be positive and finite");
+  }
+  const pos = geometry.getAttribute("position") as BufferAttribute | undefined;
+  const idx = geometry.index;
+  if (!pos || !idx || idx.count < 3) return geometry;
+
+  // Accumulate area-weighted face normals per vertex so displacement stays crack-free on closed meshes
+  const normals = new Float32Array(pos.count * 3);
+  const a = new Vector3();
+  const b = new Vector3();
+  const c = new Vector3();
+  const ab = new Vector3();
+  const ac = new Vector3();
+  const fn = new Vector3();
+  for (let i = 0; i + 2 < idx.count; i += 3) {
+    const i0 = idx.getX(i);
+    const i1 = idx.getX(i + 1);
+    const i2 = idx.getX(i + 2);
+    a.fromBufferAttribute(pos, i0);
+    b.fromBufferAttribute(pos, i1);
+    c.fromBufferAttribute(pos, i2);
+    ab.subVectors(b, a);
+    ac.subVectors(c, a);
+    fn.crossVectors(ab, ac);
+    for (const vi of [i0, i1, i2]) {
+      normals[vi * 3]! += fn.x;
+      normals[vi * 3 + 1]! += fn.y;
+      normals[vi * 3 + 2]! += fn.z;
+    }
+  }
+
+  for (let i = 0; i < pos.count; i++) {
+    const x = pos.getX(i);
+    const y = pos.getY(i);
+    const z = pos.getZ(i);
+    const nx = normals[i * 3]!;
+    const ny = normals[i * 3 + 1]!;
+    const nz = normals[i * 3 + 2]!;
+    const len = Math.hypot(nx, ny, nz);
+    if (!(len > 1e-12)) continue;
+    const d = amount * fbm3(x * frequency, y * frequency, z * frequency, octaves, seed);
+    pos.setXYZ(i, x + (nx / len) * d, y + (ny / len) * d, z + (nz / len) * d);
+  }
+  pos.needsUpdate = true;
+  ensureOutwardWinding(geometry);
+  geometry.computeBoundingBox();
+  geometry.computeBoundingSphere();
+  return geometry;
+}

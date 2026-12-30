@@ -2,21 +2,34 @@ import type { KhrExportNodeFields, KhrExportNodeSpec, KhrImplicitShape, KhrJoint
 import { Box3, MeshStandardMaterial, type Object3D, Quaternion, type Scene, Vector3 } from "three";
 import { createKhrAsset, type KhrAssetPartSpec } from "./assembly.js";
 import { cadValue, type CadParamDescriptor, normalizeJointAxis } from "./authoring.js";
+import { displaceGeometry, gearProfile, twistGeometry } from "./deform.js";
 import { hollowBoxSolid } from "./hollowBox.js";
 import { computeSurfaceOffsets, type ControlSurface, panelPayload, panelSolid } from "./panels.js";
 import { profileSolid, type SolidProfile } from "./profileSolid.js";
+import { geometryVolumeAndCom, revolveSolid } from "./revolveSolid.js";
+import {
+  sampleSplinePath,
+  sampleTorusKnotPath,
+  sectionCircle,
+  sectionRect,
+  sectionSuperellipse,
+  sweepSolid,
+} from "./sweepSolid.js";
 import type {
+  KhrCadDeformExpr,
   KhrCadDocument,
   KhrCadExpr,
   KhrCadJointAnchor,
   KhrCadJointSpec,
   KhrCadSolid,
+  KhrCadSweepPathExpr,
+  KhrCadSweepSectionExpr,
   KhrCadVec2Expr,
   KhrCadVec3Expr,
   KhrCadVisualStyle,
   SolidProfileExpr,
 } from "./schema.js";
-import { faceDirVector, type FaceDir, type KhrCadSolidPayload, type Quat, type Vec2, type Vec3 } from "./types.js";
+import { faceDirVector, type FaceDir, type KhrCadColliderMaterial, type KhrCadSolidPayload, type Quat, type Vec2, type Vec3 } from "./types.js";
 
 const DEG_TO_RAD = Math.PI / 180;
 
@@ -373,7 +386,163 @@ function evalProfile(profile: SolidProfileExpr, env: Readonly<Record<string, num
         outline: profile.outline.map((pt) => evalVec2(pt, env)),
         holes: profile.holes.map((h) => h.map((pt) => evalVec2(pt, env))),
       };
+    case "gear": {
+      const g = gearProfile({
+        teeth: Math.round(evalCadExpr(profile.teeth, env)),
+        moduleM: evalCadExpr(profile.moduleM, env),
+        boreM: profile.boreM !== undefined ? evalCadExpr(profile.boreM, env) : 0,
+        pressureAngleDeg: profile.pressureAngleDeg !== undefined ? evalCadExpr(profile.pressureAngleDeg, env) : undefined,
+      });
+      return g.holes.length > 0 ? { kind: "perforated", outline: g.outline, holes: g.holes } : { kind: "polygon", outline: g.outline };
+    }
   }
+}
+
+function applyDeform(
+  payload: KhrCadSolidPayload,
+  deform: KhrCadDeformExpr | undefined,
+  env: Readonly<Record<string, number>>,
+  density: number,
+  colliderMaterial?: KhrCadColliderMaterial,
+): KhrCadSolidPayload {
+  if (!deform) return payload;
+  let changed = false;
+  if (deform.twistDeg !== undefined) {
+    twistGeometry(payload.geometry, evalCadExpr(deform.twistDeg, env), deform.twistAxis ?? "z");
+    changed = true;
+  }
+  if (deform.displace) {
+    displaceGeometry(payload.geometry, {
+      amount: evalCadExpr(deform.displace.amount, env),
+      frequency: deform.displace.frequency !== undefined ? evalCadExpr(deform.displace.frequency, env) : undefined,
+      octaves: deform.displace.octaves !== undefined ? Math.round(evalCadExpr(deform.displace.octaves, env)) : undefined,
+      seed: deform.displace.seed !== undefined ? Math.round(evalCadExpr(deform.displace.seed, env)) : undefined,
+    });
+    changed = true;
+  }
+  if (!changed) return payload;
+  const { volume, centerOfMass } = geometryVolumeAndCom(payload.geometry);
+  const posArr = payload.geometry.getAttribute("position").array as Float32Array;
+  const idxArr = payload.geometry.index?.array;
+  const baseName = payload.name ?? "Deformed";
+  const colliders = idxArr
+    ? [
+        {
+          shape: {
+            type: "trimesh" as const,
+            vertices: new Float32Array(posArr),
+            indices: new Uint32Array(idxArr),
+            meshNodeName: `${baseName}_Trimesh`,
+          },
+          localPosition: [0, 0, 0] as Vec3,
+          localQuaternion: [0, 0, 0, 1] as Quat,
+          density,
+          ...colliderMaterial,
+        },
+      ]
+    : payload.colliders;
+  return { ...payload, colliders, volume, centerOfMass, mass: volume * density };
+}
+
+function evalSweepSection(section: KhrCadSweepSectionExpr, env: Readonly<Record<string, number>>): Vec2[] {
+  switch (section.kind) {
+    case "circle":
+      return sectionCircle(
+        evalCadExpr(section.radius, env),
+        section.segments !== undefined ? Math.round(evalCadExpr(section.segments, env)) : 16,
+      );
+    case "rect":
+      return sectionRect(
+        evalCadExpr(section.width, env),
+        evalCadExpr(section.height, env),
+        section.cornerRadius !== undefined ? evalCadExpr(section.cornerRadius, env) : 0,
+        section.cornerSegments !== undefined ? Math.round(evalCadExpr(section.cornerSegments, env)) : 3,
+      );
+    case "superellipse":
+      return sectionSuperellipse(
+        evalCadExpr(section.width, env),
+        evalCadExpr(section.height, env),
+        section.exponent !== undefined ? evalCadExpr(section.exponent, env) : 2.4,
+        section.segments !== undefined ? Math.round(evalCadExpr(section.segments, env)) : 24,
+      );
+    case "polygon":
+      return section.points.map((pt) => evalVec2(pt, env));
+  }
+}
+
+function evalSweepPath(
+  path: KhrCadSweepPathExpr,
+  env: Readonly<Record<string, number>>,
+): { points: Vec3[]; closed: boolean } {
+  switch (path.kind) {
+    case "points":
+      return { points: path.points.map((pt) => evalVec3(pt, env)), closed: path.closed ?? false };
+    case "spline": {
+      const closed = path.closed ?? false;
+      const segments = path.segments !== undefined ? Math.round(evalCadExpr(path.segments, env)) : 48;
+      return { points: sampleSplinePath(path.controlPoints.map((pt) => evalVec3(pt, env)), segments, closed), closed };
+    }
+    case "circle": {
+      const r = evalCadExpr(path.radius, env);
+      const segments = path.segments !== undefined ? Math.round(evalCadExpr(path.segments, env)) : 48;
+      const axis = path.axis ?? "y";
+      if (!Number.isFinite(r) || r <= 0) throw new RangeError("sweep circle path requires positive radius");
+      if (!Number.isInteger(segments) || segments < 3 || segments > 512) {
+        throw new RangeError("sweep circle path segments must be an integer in [3, 512]");
+      }
+      const pts: Vec3[] = [];
+      for (let i = 0; i < segments; i++) {
+        const a = (2 * Math.PI * i) / segments;
+        const c = r * Math.cos(a);
+        const s = r * Math.sin(a);
+        pts.push(axis === "x" ? [0, c, s] : axis === "z" ? [c, s, 0] : [c, 0, -s]);
+      }
+      return { points: pts, closed: true };
+    }
+    case "torusKnot":
+      return {
+        points: sampleTorusKnotPath({
+          p: path.p !== undefined ? Math.round(evalCadExpr(path.p, env)) : 2,
+          q: path.q !== undefined ? Math.round(evalCadExpr(path.q, env)) : 3,
+          majorRadius: evalCadExpr(path.majorRadius, env),
+          minorRadius: evalCadExpr(path.minorRadius, env),
+          segments: path.segments !== undefined ? Math.round(evalCadExpr(path.segments, env)) : 96,
+        }),
+        closed: true,
+      };
+  }
+}
+
+function mirrorPose(pos: Vec3, quat: Quat, axis: "x" | "y" | "z"): { pos: Vec3; quat: Quat } {
+  switch (axis) {
+    case "x":
+      return { pos: [-pos[0], pos[1], pos[2]], quat: [quat[0], -quat[1], -quat[2], quat[3]] };
+    case "y":
+      return { pos: [pos[0], -pos[1], pos[2]], quat: [-quat[0], quat[1], -quat[2], quat[3]] };
+    case "z":
+      return { pos: [pos[0], pos[1], -pos[2]], quat: [-quat[0], -quat[1], quat[2], quat[3]] };
+  }
+}
+
+function axisUnitVec(axis: "x" | "y" | "z"): Vector3 {
+  return axis === "x" ? new Vector3(1, 0, 0) : axis === "z" ? new Vector3(0, 0, 1) : new Vector3(0, 1, 0);
+}
+
+function radialOffset(axis: "x" | "y" | "z", r: number, theta: number): Vector3 {
+  const c = r * Math.cos(theta);
+  const s = r * Math.sin(theta);
+  return axis === "x" ? new Vector3(0, c, s) : axis === "z" ? new Vector3(c, s, 0) : new Vector3(c, 0, -s);
+}
+
+function transformSolidPose(
+  pos: Vec3,
+  quat: Quat,
+  xfPos: Vector3,
+  xfQuat: Quaternion,
+): { at: Vec3; quat: Quat } {
+  const p = new Vector3(...pos).applyQuaternion(xfQuat).add(xfPos);
+  const q = xfQuat.clone().multiply(new Quaternion(...quat).normalize()).normalize();
+  return { at: [p.x, p.y, p.z], quat: [q.x, q.y, q.z, q.w] };
 }
 
 function resolveJointAnchor(
@@ -533,11 +702,89 @@ export function compileCadDocument(
       }
     };
 
-    b.solids.forEach((s: KhrCadSolid, idx: number) => {
+    const compileSolid = (
+      s: KhrCadSolid,
+      idx: number,
+      xfPos: Vector3,
+      xfQuat: Quaternion,
+      nameSuffix = "",
+    ): void => {
+      if (s.kind === "repeat") {
+        const count = Math.round(evalCadExpr(s.count, values));
+        if (!Number.isInteger(count) || count < 1 || count > 512) {
+          throw new RangeError(`Body "${b.id}" repeat count must be an integer in [1, 512] (got ${count})`);
+        }
+        const axis = s.axis ?? "y";
+        const baseAt = new Vector3(...evalVec3(s.at, values, [0, 0, 0]));
+        if (s.mode === "linear") {
+          const start = evalVec3(s.start, values, [0, 0, 0]);
+          const step = evalVec3(s.step, values, [0, 0, 0]);
+          const rotStep = evalVec3(s.rotateStepDeg, values, [0, 0, 0]);
+          for (let i = 0; i < count; i++) {
+            const localPos = new Vector3(
+              start[0] + step[0] * i,
+              start[1] + step[1] * i,
+              start[2] + step[2] * i,
+            ).add(baseAt);
+            const localQuat = new Quaternion().setFromAxisAngle(new Vector3(1, 0, 0), rotStep[0] * i * DEG_TO_RAD)
+              .multiply(new Quaternion().setFromAxisAngle(new Vector3(0, 1, 0), rotStep[1] * i * DEG_TO_RAD))
+              .multiply(new Quaternion().setFromAxisAngle(new Vector3(0, 0, 1), rotStep[2] * i * DEG_TO_RAD));
+            const nextPos = localPos.applyQuaternion(xfQuat).add(xfPos);
+            const nextQuat = xfQuat.clone().multiply(localQuat).normalize();
+            compileSolid(s.solid, idx, nextPos, nextQuat, `${nameSuffix}_${i}`);
+          }
+        } else if (s.mode === "radial") {
+          const r = evalCadExpr(s.radius ?? 0, values);
+          const startRad = (s.startAngleDeg !== undefined ? evalCadExpr(s.startAngleDeg, values) : 0) * DEG_TO_RAD;
+          const sweepDeg = s.sweepAngleDeg !== undefined ? evalCadExpr(s.sweepAngleDeg, values) : 360;
+          const full = Math.abs(sweepDeg - 360) <= 1e-7;
+          const denom = full ? count : Math.max(1, count - 1);
+          const align = s.alignToAngle ?? true;
+          const axisVec = axisUnitVec(axis);
+          for (let i = 0; i < count; i++) {
+            const theta = startRad + (sweepDeg * DEG_TO_RAD * i) / denom;
+            const localPos = radialOffset(axis, r, theta).add(baseAt);
+            const localQuat = align ? new Quaternion().setFromAxisAngle(axisVec, theta) : new Quaternion(0, 0, 0, 1);
+            const nextPos = localPos.applyQuaternion(xfQuat).add(xfPos);
+            const nextQuat = xfQuat.clone().multiply(localQuat).normalize();
+            compileSolid(s.solid, idx, nextPos, nextQuat, `${nameSuffix}_${i}`);
+          }
+        } else {
+          // phyllotaxis (golden-angle spiral packing)
+          const outerR = evalCadExpr(s.radius ?? 0, values);
+          const angleRad = (s.angleDeg !== undefined ? evalCadExpr(s.angleDeg, values) : 137.508) * DEG_TO_RAD;
+          for (let i = 0; i < count; i++) {
+            const r = outerR * Math.sqrt((i + 0.5) / count);
+            const theta = i * angleRad;
+            const localPos = radialOffset(axis, r, theta).add(baseAt);
+            const nextPos = localPos.applyQuaternion(xfQuat).add(xfPos);
+            compileSolid(s.solid, idx, nextPos, xfQuat.clone(), `${nameSuffix}_${i}`);
+          }
+        }
+        return;
+      }
+
+      if (s.kind === "mirror") {
+        if (s.keepOriginal ?? true) {
+          compileSolid(s.solid, idx, xfPos, xfQuat, nameSuffix);
+        }
+        const mirroredPos = mirrorPose([xfPos.x, xfPos.y, xfPos.z], [xfQuat.x, xfQuat.y, xfQuat.z, xfQuat.w], s.axis);
+        compileSolid(
+          s.solid,
+          idx,
+          new Vector3(...mirroredPos.pos),
+          new Quaternion(...mirroredPos.quat).normalize(),
+          `${nameSuffix}_M${s.axis}`,
+        );
+        return;
+      }
+
+      const partName = s.name ? `${s.name}${nameSuffix}` : undefined;
       const partMat = makeStyleMaterial(s, bodyMat);
       if (s.kind === "box" || s.kind === "sphere" || s.kind === "cylinder" || s.kind === "capsule") {
-        const at = evalVec3(s.at, values, [0, 0, 0]);
-        const quat: Quat = s.quat ? ([...s.quat] as Quat) : [0, 0, 0, 1];
+        const rawAt = evalVec3(s.at, values, [0, 0, 0]);
+        const rawQuat: Quat = s.quat ? ([...s.quat] as Quat) : [0, 0, 0, 1];
+        const { at, quat } = transformSolidPose(rawAt, rawQuat, xfPos, xfQuat);
         let shape: KhrImplicitShape;
         let halfExt: Vector3;
         if (s.kind === "box") {
@@ -564,7 +811,7 @@ export function compileCadDocument(
           halfExt = new Vector3(rm, h * 0.5 + rm, rm);
         }
         parts.push({
-          ...(s.name ? { name: s.name } : {}),
+          ...(partName ? { name: partName } : {}),
           shape,
           position: at,
           quaternion: quat,
@@ -572,15 +819,16 @@ export function compileCadDocument(
           ...(s.collider !== undefined ? { collider: s.collider } : {}),
           ...(s.colliderMaterial ? { colliderMaterial: s.colliderMaterial } : {}),
         });
-        recordPart(s.name, new Vector3(...at), new Quaternion(...quat).normalize(), halfExt);
+        recordPart(partName, new Vector3(...at), new Quaternion(...quat).normalize(), halfExt);
       } else if (s.kind === "hollowBox") {
         const size = evalVec3(s.size, values);
         const thickness = evalCadExpr(s.thickness, values);
-        const at = evalVec3(s.at, values, [0, 0, 0]);
-        const quat: Quat = s.quat ? ([...s.quat] as Quat) : [0, 0, 0, 1];
+        const rawAt = evalVec3(s.at, values, [0, 0, 0]);
+        const rawQuat: Quat = s.quat ? ([...s.quat] as Quat) : [0, 0, 0, 1];
+        const { at, quat } = transformSolidPose(rawAt, rawQuat, xfPos, xfQuat);
         const density = s.density !== undefined ? evalCadExpr(s.density, values) : bodyDensity;
         const payload = hollowBoxSolid({
-          name: s.name ?? `${b.id}_Hollow_${idx}`,
+          name: partName ?? `${b.id}_Hollow_${idx}${nameSuffix}`,
           size,
           thickness,
           open: s.open,
@@ -592,18 +840,19 @@ export function compileCadDocument(
         });
         solids.push(payload);
         recordPart(
-          s.name,
+          partName,
           new Vector3(...at),
           new Quaternion(...quat).normalize(),
           new Vector3(size[0] * 0.5, size[1] * 0.5, size[2] * 0.5),
         );
       } else if (s.kind === "profile") {
         const depthM = evalCadExpr(s.depth, values);
-        const at = evalVec3(s.at, values, [0, 0, 0]);
-        const quat: Quat = s.quat ? ([...s.quat] as Quat) : [0, 0, 0, 1];
+        const rawAt = evalVec3(s.at, values, [0, 0, 0]);
+        const rawQuat: Quat = s.quat ? ([...s.quat] as Quat) : [0, 0, 0, 1];
+        const { at, quat } = transformSolidPose(rawAt, rawQuat, xfPos, xfQuat);
         const density = s.density !== undefined ? evalCadExpr(s.density, values) : (bodyDensity ?? 1000);
-        const payload = profileSolid({
-          name: s.name ?? `${b.id}_Profile_${idx}`,
+        const rawPayload = profileSolid({
+          name: partName ?? `${b.id}_Profile_${idx}${nameSuffix}`,
           depthM,
           densityKgM3: density,
           profile: evalProfile(s.profile, values),
@@ -612,6 +861,7 @@ export function compileCadDocument(
           ...(partMat ? { material: partMat } : {}),
           ...(s.colliderMaterial ? { colliderMaterial: s.colliderMaterial } : {}),
         });
+        const payload = applyDeform(rawPayload, s.deform, values, density, s.colliderMaterial);
         solids.push(payload);
         const posAttr = payload.geometry.getAttribute("position");
         const localQuat = new Quaternion(...quat).normalize();
@@ -625,7 +875,52 @@ export function compileCadDocument(
         }
         const localCenter = localBox.getCenter(new Vector3()).applyQuaternion(localQuat).add(atVec);
         const hs = localBox.getSize(new Vector3()).multiplyScalar(0.5);
-        recordPart(s.name, localCenter, localQuat, hs);
+        recordPart(partName, localCenter, localQuat, hs);
+      } else if (s.kind === "revolve") {
+        const rawAt = evalVec3(s.at, values, [0, 0, 0]);
+        const rawQuat: Quat = s.quat ? ([...s.quat] as Quat) : [0, 0, 0, 1];
+        const { at, quat } = transformSolidPose(rawAt, rawQuat, xfPos, xfQuat);
+        const density = s.density !== undefined ? evalCadExpr(s.density, values) : (bodyDensity ?? 1000);
+        const rawPayload = revolveSolid({
+          name: partName ?? `${b.id}_Revolve_${idx}${nameSuffix}`,
+          profile: s.profile.map((pt) => evalVec2(pt, values)),
+          segments: s.segments !== undefined ? Math.round(evalCadExpr(s.segments, values)) : undefined,
+          angleDeg: s.angleDeg !== undefined ? evalCadExpr(s.angleDeg, values) : undefined,
+          at,
+          quat,
+          densityKgM3: density,
+          ...(s.colliderMode ? { colliderMode: s.colliderMode } : {}),
+          ...(partMat ? { material: partMat } : {}),
+          ...(s.colliderMaterial ? { colliderMaterial: s.colliderMaterial } : {}),
+        });
+        const payload = applyDeform(rawPayload, s.deform, values, density, s.colliderMaterial);
+        solids.push(payload);
+        const bb = payload.geometry.boundingBox!;
+        recordPart(partName, bb.getCenter(new Vector3()), new Quaternion(0, 0, 0, 1), bb.getSize(new Vector3()).multiplyScalar(0.5));
+      } else if (s.kind === "sweep") {
+        const rawAt = evalVec3(s.at, values, [0, 0, 0]);
+        const rawQuat: Quat = s.quat ? ([...s.quat] as Quat) : [0, 0, 0, 1];
+        const { at, quat } = transformSolidPose(rawAt, rawQuat, xfPos, xfQuat);
+        const density = s.density !== undefined ? evalCadExpr(s.density, values) : (bodyDensity ?? 1000);
+        const pathData = evalSweepPath(s.path, values);
+        const rawPayload = sweepSolid({
+          name: partName ?? `${b.id}_Sweep_${idx}${nameSuffix}`,
+          section: evalSweepSection(s.section, values),
+          path: pathData.points,
+          closed: s.closed ?? pathData.closed,
+          frame: s.frame,
+          twistDeg: s.twistDeg !== undefined ? evalCadExpr(s.twistDeg, values) : undefined,
+          at,
+          quat,
+          densityKgM3: density,
+          ...(s.colliderMode ? { colliderMode: s.colliderMode } : {}),
+          ...(partMat ? { material: partMat } : {}),
+          ...(s.colliderMaterial ? { colliderMaterial: s.colliderMaterial } : {}),
+        });
+        const payload = applyDeform(rawPayload, s.deform, values, density, s.colliderMaterial);
+        solids.push(payload);
+        const bb = payload.geometry.boundingBox!;
+        recordPart(partName, bb.getCenter(new Vector3()), new Quaternion(0, 0, 0, 1), bb.getSize(new Vector3()).multiplyScalar(0.5));
       } else if (s.kind === "panel") {
         const surf = surfaces.get(s.surface);
         if (!surf) throw new RangeError(`Body "${b.id}" panel references unknown surface "${s.surface}"`);
@@ -633,7 +928,7 @@ export function compileCadDocument(
         const density = s.density !== undefined ? evalCadExpr(s.density, values) : (bodyDensity ?? 1000);
         const pSolid = panelSolid(surf, s.tag, thicknessM);
         const payload = panelPayload(pSolid, {
-          name: s.name ?? `${b.id}_${s.tag}`,
+          name: partName ?? `${b.id}_${s.tag}${nameSuffix}`,
           pivot: bodyPos,
           densityKgM3: density,
           ...(partMat ? { material: partMat } : {}),
@@ -643,8 +938,12 @@ export function compileCadDocument(
         const bb = payload.geometry.boundingBox!;
         const c = bb.getCenter(new Vector3());
         const hs = bb.getSize(new Vector3()).multiplyScalar(0.5);
-        recordPart(s.name, c, new Quaternion(0, 0, 0, 1), hs);
+        recordPart(partName, c, new Quaternion(0, 0, 0, 1), hs);
       }
+    };
+
+    b.solids.forEach((s: KhrCadSolid, idx: number) => {
+      compileSolid(s, idx, new Vector3(0, 0, 0), new Quaternion(0, 0, 0, 1));
     });
 
     if (!bodyUnionBox.isEmpty()) {

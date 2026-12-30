@@ -48,6 +48,29 @@ export {
   type SolidProfile,
 } from "./profileSolid.js";
 export {
+  displaceGeometry,
+  gearProfile,
+  twistGeometry,
+  type DisplaceOptions,
+  type GearProfileOptions,
+} from "./deform.js";
+export {
+  geometryVolumeAndCom,
+  revolveSolid,
+  type RevolveSolidOptions,
+  type SolidMeshColliderMode,
+} from "./revolveSolid.js";
+export {
+  sampleSplinePath,
+  sampleTorusKnotPath,
+  sectionCircle,
+  sectionRect,
+  sectionSuperellipse,
+  sweepSolid,
+  type SweepFrameMode,
+  type SweepSolidOptions,
+} from "./sweepSolid.js";
+export {
   computeSurfaceOffsets,
   panelCells,
   panelPayload,
@@ -82,6 +105,7 @@ export {
 export type {
   KhrCadBodySpec,
   KhrCadBreakawaySpec,
+  KhrCadDeformExpr,
   KhrCadDocument,
   KhrCadExpr,
   KhrCadJointAnchor,
@@ -91,6 +115,8 @@ export type {
   KhrCadSocketSpec,
   KhrCadSolid,
   KhrCadSurfaceSpec,
+  KhrCadSweepPathExpr,
+  KhrCadSweepSectionExpr,
   KhrCadTriggerSpec,
   KhrCadVec2Expr,
   KhrCadVec3Expr,

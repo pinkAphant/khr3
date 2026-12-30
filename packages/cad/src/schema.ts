@@ -1,5 +1,7 @@
 import type { KhrMotion } from "@khr3/core";
 import type { CadParamUnit } from "./authoring.js";
+import type { SolidMeshColliderMode } from "./revolveSolid.js";
+import type { SweepFrameMode } from "./sweepSolid.js";
 import type { FaceDir, KhrCadColliderMaterial, Quat, ShellFace, Vec3 } from "./types.js";
 
 /**
@@ -53,13 +55,35 @@ export type SolidProfileExpr =
       openingHeightM: KhrCadExpr;
     }
   | { kind: "polygon"; outline: readonly KhrCadVec2Expr[] }
-  | { kind: "perforated"; outline: readonly KhrCadVec2Expr[]; holes: readonly (readonly KhrCadVec2Expr[])[] };
+  | {
+      kind: "perforated";
+      outline: readonly KhrCadVec2Expr[];
+      holes: readonly (readonly KhrCadVec2Expr[])[];
+    }
+  | {
+      kind: "gear";
+      teeth: KhrCadExpr;
+      moduleM: KhrCadExpr;
+      boreM?: KhrCadExpr;
+      pressureAngleDeg?: KhrCadExpr;
+    };
 
 export interface KhrCadVisualStyle {
   color?: string | number;
   roughness?: number;
   metalness?: number;
   opacity?: number;
+}
+
+export interface KhrCadDeformExpr {
+  twistDeg?: KhrCadExpr;
+  twistAxis?: "x" | "y" | "z";
+  displace?: {
+    amount: KhrCadExpr;
+    frequency?: KhrCadExpr;
+    octaves?: KhrCadExpr;
+    seed?: KhrCadExpr;
+  };
 }
 
 export type KhrCadSolid =
@@ -122,6 +146,7 @@ export type KhrCadSolid =
       at?: KhrCadVec3Expr;
       quat?: Quat;
       density?: KhrCadExpr;
+      deform?: KhrCadDeformExpr;
       colliderMaterial?: KhrCadColliderMaterial;
     } & KhrCadVisualStyle)
   | ({
@@ -132,7 +157,83 @@ export type KhrCadSolid =
       thickness: KhrCadExpr;
       density?: KhrCadExpr;
       colliderMaterial?: KhrCadColliderMaterial;
-    } & KhrCadVisualStyle);
+    } & KhrCadVisualStyle)
+  | ({
+      kind: "revolve";
+      name?: string;
+      /** 2D `[radius, y]` profile points (`radius >= 0`). Close loop (`first === last`) for rings/tori. */
+      profile: readonly KhrCadVec2Expr[];
+      segments?: KhrCadExpr;
+      angleDeg?: KhrCadExpr;
+      at?: KhrCadVec3Expr;
+      quat?: Quat;
+      density?: KhrCadExpr;
+      deform?: KhrCadDeformExpr;
+      colliderMode?: SolidMeshColliderMode;
+      colliderMaterial?: KhrCadColliderMaterial;
+    } & KhrCadVisualStyle)
+  | ({
+      kind: "sweep";
+      name?: string;
+      section: KhrCadSweepSectionExpr;
+      path: KhrCadSweepPathExpr;
+      frame?: SweepFrameMode;
+      twistDeg?: KhrCadExpr;
+      closed?: boolean;
+      at?: KhrCadVec3Expr;
+      quat?: Quat;
+      density?: KhrCadExpr;
+      deform?: KhrCadDeformExpr;
+      colliderMode?: SolidMeshColliderMode;
+      colliderMaterial?: KhrCadColliderMaterial;
+    } & KhrCadVisualStyle)
+  | {
+      kind: "repeat";
+      name?: string;
+      mode: "linear" | "radial" | "phyllotaxis";
+      count: KhrCadExpr;
+      solid: KhrCadSolid;
+      /** Offset per step (`linear`). */
+      step?: KhrCadVec3Expr;
+      /** Starting offset (`linear`). */
+      start?: KhrCadVec3Expr;
+      /** Euler rotation step in degrees (`linear`). */
+      rotateStepDeg?: KhrCadVec3Expr;
+      /** Orbit radius (`radial`) or outer disk radius (`phyllotaxis`). */
+      radius?: KhrCadExpr;
+      /** Axis for `radial` orbit or `phyllotaxis` normal (default `"y"`). */
+      axis?: "x" | "y" | "z";
+      /** Center offset (`radial` / `phyllotaxis`). */
+      at?: KhrCadVec3Expr;
+      /** Start angle in degrees (`radial`, default `0`). */
+      startAngleDeg?: KhrCadExpr;
+      /** Total angular span in degrees (`radial`, default `360`). */
+      sweepAngleDeg?: KhrCadExpr;
+      /** Rotate each instance to face outward around the orbit (`radial`, default `true`). */
+      alignToAngle?: boolean;
+      /** Divergence angle in degrees (`phyllotaxis`, default `137.508` golden angle). */
+      angleDeg?: KhrCadExpr;
+    }
+  | {
+      kind: "mirror";
+      name?: string;
+      axis: "x" | "y" | "z";
+      /** Keep the unmirrored source solid alongside its reflection (default `true`). */
+      keepOriginal?: boolean;
+      solid: KhrCadSolid;
+    };
+
+export type KhrCadSweepSectionExpr =
+  | { kind: "circle"; radius: KhrCadExpr; segments?: KhrCadExpr }
+  | { kind: "rect"; width: KhrCadExpr; height: KhrCadExpr; cornerRadius?: KhrCadExpr; cornerSegments?: KhrCadExpr }
+  | { kind: "superellipse"; width: KhrCadExpr; height: KhrCadExpr; exponent?: KhrCadExpr; segments?: KhrCadExpr }
+  | { kind: "polygon"; points: readonly KhrCadVec2Expr[] };
+
+export type KhrCadSweepPathExpr =
+  | { kind: "points"; points: readonly KhrCadVec3Expr[]; closed?: boolean }
+  | { kind: "spline"; controlPoints: readonly KhrCadVec3Expr[]; segments?: KhrCadExpr; closed?: boolean }
+  | { kind: "circle"; radius: KhrCadExpr; segments?: KhrCadExpr; axis?: "x" | "y" | "z" }
+  | { kind: "torusKnot"; p?: KhrCadExpr; q?: KhrCadExpr; majorRadius: KhrCadExpr; minorRadius: KhrCadExpr; segments?: KhrCadExpr };
 
 export type KhrCadJointAnchor =
   | {

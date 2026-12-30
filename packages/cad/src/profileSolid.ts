@@ -73,12 +73,13 @@ function mergeConvexCells(points: readonly Vec2[], triangles: number[][]): numbe
             v = a[(ei + 1) % a.length]!;
           for (let ej = 0; ej < b.length; ej++) {
             if (b[ej] === v && b[(ej + 1) % b.length] === u) {
-              const candidate: number[] = [
-                ...a.slice(0, ei + 1),
-                ...b.slice(ej + 2),
-                ...b.slice(0, ej),
-                ...a.slice(ei + 1),
-              ];
+              const candidate: number[] = [];
+              for (let k = 0; k < a.length; k++) {
+                candidate.push(a[(ei + 1 + k) % a.length]!);
+              }
+              for (let m = 2; m < b.length; m++) {
+                candidate.push(b[(ej + m) % b.length]!);
+              }
               if (isConvexCell(points, candidate)) {
                 cells[i] = candidate;
                 cells.splice(j, 1);

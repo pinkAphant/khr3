@@ -16,6 +16,12 @@ import {
   panelPayload,
   panelSolid,
   profileSolid,
+  revolveSolid,
+  sampleSplinePath,
+  sampleTorusKnotPath,
+  sectionRect,
+  sectionSuperellipse,
+  sweepSolid,
 } from "../dist/index.js";
 import { KhrCad } from "../dist/react/index.js";
 
@@ -860,4 +866,260 @@ test("cad 7: KhrCad survives React StrictMode without disposing active geometrie
   } finally {
     THREE.BufferGeometry.prototype.dispose = origDispose;
   }
+});
+
+test("cad 8: watertight revolveSolid, Frenet trefoil/Mobius sweepSolid, and pure-JSON repeat/mirror/phyllotaxis round-trip", async () => {
+  const assertManifold = (payload, label) => {
+    const diag = analyzeGeometry(payload.geometry);
+    assert.equal(diag.finite, true, `${label} finite`);
+    assert.deepEqual(diag.boundaryEdgeKeys, [], `${label} closed boundary`);
+    assert.deepEqual(diag.nonManifoldEdgeKeys, [], `${label} manifold edges`);
+    assert.equal(diag.inconsistentOrientationEdgeCount, 0, `${label} consistent winding`);
+    assert.equal(diag.degenerateTriangleCount, 0, `${label} zero degenerate tris`);
+    assert.ok(diag.signedVolume > 0, `${label} positive signed volume`);
+    assert.equal(payload.geometry.getAttribute("normal"), undefined, `${label} omits NORMAL per glTF §3.7.2.1`);
+    return diag;
+  };
+
+  // 1a. Revolve open profile (dome/cone with pole & flat base auto-capped)
+  const cone = revolveSolid({
+    name: "Cone",
+    profile: [
+      [0.4, 0],
+      [0.2, 0.3],
+      [0, 0.6],
+    ],
+    segments: 24,
+    densityKgM3: 1000,
+  });
+  const coneDiag = assertManifold(cone, "revolve cone");
+  const expectedConeVol = (Math.PI * 0.4 * 0.4 * 0.6) / 3;
+  assert.ok(Math.abs(coneDiag.signedVolume - expectedConeVol) / expectedConeVol < 0.05);
+
+  // 1b. Revolve closed loop (torus with open center hole and ring-segment convex hull colliders)
+  const R = 0.5;
+  const r = 0.1;
+  const torusProfile = Array.from({ length: 13 }, (_, i) => {
+    const a = (2 * Math.PI * (i % 12)) / 12;
+    return [R + r * Math.cos(a), r * Math.sin(a)];
+  });
+  const torus = revolveSolid({
+    name: "Torus",
+    profile: torusProfile,
+    segments: 24,
+    densityKgM3: 800,
+  });
+  const torusDiag = assertManifold(torus, "revolve torus");
+  const expectedTorusVol = 2 * Math.PI * Math.PI * R * r * r;
+  assert.ok(Math.abs(torusDiag.signedVolume - expectedTorusVol) / expectedTorusVol < 0.08);
+  assert.ok(torus.colliders.length >= 12 && torus.colliders.every((c) => c.shape.type === "convexHull"));
+
+  // 1c. Partial 180-deg revolve wedge
+  const wedge = revolveSolid({
+    name: "Wedge",
+    profile: [
+      [0.15, 0],
+      [0.35, 0],
+      [0.35, 0.25],
+      [0.15, 0.25],
+    ],
+    segments: 12,
+    angleDeg: 180,
+    densityKgM3: 500,
+  });
+  assertManifold(wedge, "revolve partial 180 wedge");
+
+  // 2a. Frenet (2, 3) trefoil holonomy knot with rounded rect section + 360° twist
+  const trefoil = sweepSolid({
+    name: "TrefoilHolonomy",
+    section: sectionRect(0.08, 0.032, 0.01, 2),
+    path: sampleTorusKnotPath({ p: 2, q: 3, majorRadius: 0.34, minorRadius: 0.14, segments: 64 }),
+    closed: true,
+    frame: "frenet",
+    twistDeg: 360,
+    densityKgM3: 2700,
+  });
+  assertManifold(trefoil, "frenet trefoil");
+  assert.ok(trefoil.colliders.length >= 16);
+
+  // 2b. Thickened Mobius ribbon (180° half-twist closed RMF loop -> strictly closed orientable 2-manifold!)
+  const circlePts = Array.from({ length: 48 }, (_, i) => {
+    const a = (2 * Math.PI * i) / 48;
+    return [0.38 * Math.cos(a), 0, -0.38 * Math.sin(a)];
+  });
+  const mobius = sweepSolid({
+    name: "MobiusHolonomy",
+    section: sectionRect(0.18, 0.03),
+    path: circlePts,
+    closed: true,
+    frame: "rmf",
+    twistDeg: 180,
+    densityKgM3: 1200,
+  });
+  assertManifold(mobius, "mobius 180 ribbon");
+
+  // 2c. Open centripetal Catmull-Rom spline sweep with superellipse section
+  const handle = sweepSolid({
+    name: "SplineHandle",
+    section: sectionSuperellipse(0.08, 0.06, 2.4, 16),
+    path: sampleSplinePath(
+      [
+        [-0.3, 0, 0],
+        [-0.15, 0.18, 0.05],
+        [0.15, 0.18, -0.05],
+        [0.3, 0, 0],
+      ],
+      24,
+      false,
+    ),
+    closed: false,
+    frame: "rmf",
+    densityKgM3: 950,
+  });
+  assertManifold(handle, "open spline sweep");
+
+  // 3. Pure-JSON KhrCadDocument combining revolve + sweep + repeat (radial, linear, phyllotaxis) + mirror
+  const doc = {
+    name: "SandParityShowcase",
+    params: [
+      { id: "spokes", label: "Spokes", unit: "count", default: 6, min: 3, max: 12, step: 1 },
+      { id: "seeds", label: "Seeds", unit: "count", default: 21, min: 5, max: 89, step: 1 },
+    ],
+    bodies: [
+      {
+        id: "Wheel",
+        at: [0, 1, 0],
+        motion: { mass: 12 },
+        solids: [
+          {
+            kind: "revolve",
+            name: "Rim",
+            profile: torusProfile,
+            segments: 16,
+            color: "#38bdf8",
+          },
+          {
+            kind: "repeat",
+            mode: "radial",
+            count: "$spokes",
+            radius: 0.25,
+            axis: "y",
+            solid: { kind: "box", name: "Spoke", size: [0.42, 0.04, 0.05], color: "#f59e0b" },
+          },
+          {
+            kind: "sweep",
+            name: "Knot",
+            frame: "frenet",
+            twistDeg: 360,
+            section: { kind: "rect", width: 0.05, height: 0.025, cornerRadius: 0.008 },
+            path: { kind: "torusKnot", p: 2, q: 3, majorRadius: 0.22, minorRadius: 0.08, segments: 48 },
+            color: "#ff6ec7",
+          },
+          {
+            kind: "repeat",
+            mode: "phyllotaxis",
+            count: "$seeds",
+            radius: 0.16,
+            at: [0, 0.12, 0],
+            solid: { kind: "sphere", name: "Seed", radius: 0.012, collider: false, color: "#ff3b7f" },
+          },
+          {
+            kind: "mirror",
+            axis: "x",
+            solid: { kind: "box", name: "Bracket", size: [0.08, 0.1, 0.08], at: [0.62, 0, 0] },
+          },
+          {
+            kind: "repeat",
+            mode: "linear",
+            count: 3,
+            start: [0, -0.06, -0.06],
+            step: [0, 0, 0.06],
+            solid: { kind: "cylinder", name: "Pin", height: 0.05, radiusBottom: 0.012, collider: false },
+          },
+        ],
+      },
+    ],
+  };
+
+  const compiled = compileCadDocument(doc);
+  const wheelNode = compiled.scene.getObjectByName("Wheel");
+  assert.ok(wheelNode);
+  // Confirm radial spokes (6), phyllotaxis seeds (21), mirrored brackets (2), linear pins (3)
+  assert.equal(wheelNode.children.filter((c) => c.name.startsWith("Spoke_")).length, 6);
+  assert.equal(wheelNode.children.filter((c) => c.name.startsWith("Seed_")).length, 21);
+  assert.ok(wheelNode.getObjectByName("Bracket") && wheelNode.getObjectByName("Bracket_Mx"));
+  assert.equal(wheelNode.children.filter((c) => c.name.startsWith("Pin_")).length, 3);
+
+  const glb = await compiled.toGlb();
+  const parsed = await parseKhrGlb(glb);
+  assert.equal(parsed.bodies.length, 1);
+  assert.equal(parsed.bodies[0].object.name, "Wheel");
+  assert.ok(parsed.bodies[0].colliders.length >= 16);
+
+  // Mount in Rapier WASM and step cleanly
+  let liveAsset = null;
+  const sim = await mountPhysics([
+    createElement(KhrCad, {
+      document: doc,
+      onAsset: (a) => {
+        liveAsset = a;
+      },
+    }),
+  ]);
+  await sim.advance(4);
+  const rb = liveAsset.bodies.find((b) => b.object.name === "Wheel").ref.current;
+  assert.ok(rb);
+  assert.ok(rb.translation().y < 1.0, "Wheel falls cleanly under gravity in Rapier");
+  await sim.unmount();
+});
+
+test("cad 9: gearProfile, helical twist, and crack-free fBm displace preserve watertight 2-manifold invariants", async () => {
+  const twistedGearDoc = {
+    name: "TwistedGearAndCursedDonut",
+    bodies: [
+      {
+        id: "GearBody",
+        motion: "fixed",
+        solids: [
+          {
+            kind: "profile",
+            name: "HelicalGear",
+            depth: 0.28,
+            profile: { kind: "gear", teeth: 14, moduleM: 0.035, boreM: 0.14 },
+            deform: { twistDeg: 38, twistAxis: "z" },
+            color: "#f5b74a",
+          },
+          {
+            kind: "revolve",
+            name: "CursedDonut",
+            at: [0, 0.8, 0],
+            segments: 24,
+            profile: Array.from({ length: 13 }, (_, i) => {
+              const a = (2 * Math.PI * (i % 12)) / 12;
+              return [0.35 + 0.11 * Math.cos(a), 0.11 * Math.sin(a)];
+            }),
+            deform: { displace: { amount: 0.025, frequency: 6, octaves: 3, seed: 13 } },
+            color: "#b05cff",
+          },
+        ],
+      },
+    ],
+  };
+
+  const compiled = compileCadDocument(twistedGearDoc);
+  for (const name of ["HelicalGear", "CursedDonut"]) {
+    const mesh = compiled.scene.getObjectByName(name);
+    assert.ok(mesh?.geometry, `${name} mesh compiled`);
+    const diag = analyzeGeometry(mesh.geometry);
+    assert.equal(diag.finite, true, `${name} finite`);
+    assert.deepEqual(diag.boundaryEdgeKeys, [], `${name} zero boundary edges after deform`);
+    assert.deepEqual(diag.nonManifoldEdgeKeys, [], `${name} zero non-manifold edges after deform`);
+    assert.equal(diag.inconsistentOrientationEdgeCount, 0, `${name} consistent winding after deform`);
+    assert.ok(diag.signedVolume > 0, `${name} positive signed volume`);
+  }
+
+  const glb = await compiled.toGlb();
+  const parsed = await parseKhrGlb(glb);
+  assert.ok(parsed.scene.getObjectByName("HelicalGear"));
+  assert.ok(parsed.scene.getObjectByName("CursedDonut"));
 });
