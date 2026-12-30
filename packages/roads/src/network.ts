@@ -282,16 +282,20 @@ export function buildRoadNetwork(roads: readonly Road[], connections: readonly I
     options: {cornerRadius?:number} = {}) {
     const neighbors=new Map(roads.map(r=>[r,new Set<Road>()]));
     const cuts=new Map(roads.map(r=>[r,[] as {from:Section;to:Section}[]]));
-    const vertices:Point[]=[], ids=new Map<Point,number>(), faces:number[]=[];
+    const vertices:Point[]=[], ids=new Map<string,number>(), faces:number[]=[];
     const boundary=new Map<string,[number,number]>();
     function id(point:Point) {
-        const existing=ids.get(point);
+        const vx = Math.fround(point[0]) || 0;
+        const vy = Math.fround(point[1]) || 0;
+        const vz = Math.fround(point[2]) || 0;
+        const key = `${vx}:${vy}:${vz}`;
+        const existing=ids.get(key);
         if (existing!==undefined) return existing;
         const i=vertices.length;
-        const vertex: Point = [Math.fround(point[0]),Math.fround(point[1]),Math.fround(point[2])];
+        const vertex: Point = [vx, vy, vz];
         requireFinite("Float32 road vertex", ...vertex);
         vertices.push(vertex);
-        ids.set(point,i);
+        ids.set(key,i);
         return i;
     }
     function face(a:Point,b:Point,c:Point) {

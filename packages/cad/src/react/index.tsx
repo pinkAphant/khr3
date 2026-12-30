@@ -192,7 +192,9 @@ function JointGizmo({
       const primary: 0 | 1 | 2 =
         link.axis !== undefined && link.axis >= 3 && link.axis <= 5
           ? ((link.axis - 3) as 0 | 1 | 2)
-          : 0;
+          : link.axis !== undefined && link.axis >= 0 && link.axis <= 2
+            ? (link.axis as 0 | 1 | 2)
+            : 0;
       _axis.set(0, 0, 0).setComponent(primary, 1).applyQuaternion(_qLive).normalize();
     } else {
       _pivot.set(joint.worldPivot[0], joint.worldPivot[1], joint.worldPivot[2]);
@@ -215,7 +217,7 @@ function JointGizmo({
   });
 
   return (
-    <lineSegments ref={linesRef} renderOrder={10}>
+    <lineSegments ref={linesRef} renderOrder={10} frustumCulled={false}>
       <bufferGeometry>
         <bufferAttribute ref={attrRef} attach="attributes-position" args={[pts, 3]} />
       </bufferGeometry>
@@ -383,19 +385,43 @@ function LandmarkPin({
     (e.target as { releasePointerCapture?: (id: number) => void })?.releasePointerCapture?.(e.pointerId);
   }, []);
 
+  const [hovered, setHovered] = useState(false);
+  const { gl } = useThree();
+  useEffect(() => {
+    if (!hovered) return;
+    const prev = gl.domElement.style.cursor;
+    gl.domElement.style.cursor = "grab";
+    return () => {
+      gl.domElement.style.cursor = prev;
+    };
+  }, [hovered, gl]);
+
   return (
     <mesh
       ref={meshRef}
       name={`KhrCadHandle_${landmark.id}`}
       position={landmark.worldPosition}
       quaternion={quat}
+      onPointerOver={(e) => {
+        e.stopPropagation();
+        setHovered(true);
+      }}
+      onPointerOut={(e) => {
+        e.stopPropagation();
+        setHovered(false);
+      }}
       onPointerDown={onPointerDown}
       onPointerMove={onPointerMove}
       onPointerUp={onPointerUp}
       onPointerCancel={onPointerUp}
     >
-      <coneGeometry args={[0.028, 0.075, 16]} />
-      <meshStandardMaterial color={0x38bdf8} roughness={0.25} metalness={0.1} />
+      <coneGeometry args={[0.032, 0.082, 16]} />
+      <meshStandardMaterial
+        color={hovered ? 0xfbbf24 : 0x38bdf8}
+        emissive={hovered ? 0x78350f : 0x000000}
+        roughness={0.25}
+        metalness={0.1}
+      />
     </mesh>
   );
 }
@@ -432,9 +458,24 @@ export function KhrCad({
   const onDiagnosticRef = useRef(onDiagnostic);
   onDiagnosticRef.current = onDiagnostic;
 
+  const valuesKey = valueOverrides
+    ? Object.keys(valueOverrides)
+        .sort()
+        .map((k) => `${k}=${valueOverrides[k]}`)
+        .join("|")
+    : "";
+  const stableValuesRef = useRef<{ key: string; values: Readonly<Record<string, number>> | undefined }>({
+    key: valuesKey,
+    values: valueOverrides,
+  });
+  if (stableValuesRef.current.key !== valuesKey) {
+    stableValuesRef.current = { key: valuesKey, values: valueOverrides };
+  }
+  const stableValues = stableValuesRef.current.values;
+
   const compileResult = useMemo(() => {
     try {
-      const next = compileCadDocument(document, valueOverrides);
+      const next = compileCadDocument(document, stableValues);
       lastValidCompiledRef.current = next;
       return { compiled: next, error: null as Error | null };
     } catch (err) {
@@ -447,7 +488,7 @@ export function KhrCad({
       }
       throw error;
     }
-  }, [document, valueOverrides]);
+  }, [document, stableValues]);
 
   useEffect(() => {
     if (compileResult.error) {
@@ -613,6 +654,14 @@ export function KhrCad({
     [displayCompiled, pokeImpulseNs, simulate],
   );
 
+  const handleGroupClick = useCallback(
+    (e: ThreeEvent<MouseEvent>) => {
+      groupProps.onClick?.(e);
+      if (pokeImpulseNs) handlePoke(e);
+    },
+    [groupProps.onClick, pokeImpulseNs, handlePoke],
+  );
+
   if (!displayCompiled) {
     return (
       <group ref={rootGroupRef} {...groupProps}>
@@ -622,7 +671,7 @@ export function KhrCad({
   }
 
   return (
-    <group ref={rootGroupRef} {...groupProps} onClick={pokeImpulseNs ? handlePoke : groupProps.onClick}>
+    <group ref={rootGroupRef} {...groupProps} onClick={pokeImpulseNs ? handleGroupClick : groupProps.onClick}>
       {simulate && parsedAsset ? (
         <>
           <group visible={!dragging}>
@@ -647,7 +696,7 @@ export function KhrCad({
             key={lm.id}
             landmark={lm}
             assetRef={liveAssetRef}
-            simulate={simulate}
+            simulate={simulate && !dragging}
             values={displayCompiled.values}
             onChange={onChange}
             onDragStart={handleDragStart}
@@ -660,7 +709,7 @@ export function KhrCad({
             key={`${j.parentBodyId}->${j.childBodyId}`}
             joint={j}
             assetRef={liveAssetRef}
-            simulate={simulate}
+            simulate={simulate && !dragging}
           />
         ))}
     </group>

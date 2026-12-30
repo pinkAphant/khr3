@@ -149,6 +149,13 @@ export function ensureOutwardWinding<T extends BufferGeometry>(geometry: T): T {
         attr.needsUpdate = true;
       }
     }
+    const normal = geometry.getAttribute("normal");
+    if (normal) {
+      for (let i = 0; i < normal.count; i++) {
+        normal.setXYZ(i, -normal.getX(i), -normal.getY(i), -normal.getZ(i));
+      }
+      normal.needsUpdate = true;
+    }
   }
   return geometry;
 }

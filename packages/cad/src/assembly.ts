@@ -16,6 +16,7 @@ import {
   MeshStandardMaterial,
   Object3D,
   Points,
+  PointsMaterial,
   Quaternion,
   Scene,
   Vector3,
@@ -111,6 +112,23 @@ function claimUniqueName(desired: string, used: Set<string>): string {
 }
 
 let sharedColliderOnlyMaterial: MeshStandardMaterial | null = null;
+let sharedColliderOnlyPointsMaterial: PointsMaterial | null = null;
+
+function getColliderOnlyPointsMaterial(): PointsMaterial {
+  if (!sharedColliderOnlyPointsMaterial) {
+    sharedColliderOnlyPointsMaterial = new PointsMaterial({
+      name: "khrColliderOnlyPoints",
+      size: 0,
+      opacity: 0,
+      alphaTest: 1,
+      transparent: false,
+      depthWrite: false,
+      colorWrite: false,
+    });
+    sharedCadMaterials.add(sharedColliderOnlyPointsMaterial);
+  }
+  return sharedColliderOnlyPointsMaterial;
+}
 
 const sharedCadMaterials = new WeakSet<Material>();
 
@@ -150,7 +168,7 @@ function ensureMaterialForGeometry(mat: Material, geometry: BufferGeometry): Mat
     flatClone.flatShading = true;
     cached = flatClone;
     flatMaterialCache.set(mat, cached);
-    sharedCadMaterials.add(cached);
+    if (sharedCadMaterials.has(mat)) sharedCadMaterials.add(cached);
   }
   return cached;
 }
@@ -174,7 +192,7 @@ function makeMeshColliderNode(
     return mesh;
   }
   // glTF 2.0 §3.7.2.1: arbitrary vertex counts (e.g. 8-vertex quad prisms) are mode 0 (POINTS), not unindexed mode 4 (TRIANGLES).
-  const pts = new Points(geometry, getColliderOnlyMaterial() as unknown as Material);
+  const pts = new Points(geometry, getColliderOnlyPointsMaterial());
   pts.name = nodeName;
   pts.frustumCulled = false;
   pts.userData.khrColliderOnly = true;
@@ -502,7 +520,7 @@ export function createKhrAsset(name = "Asset"): KhrAssetBuilder {
               base.mass ??= totalM;
               const resolvedCom: Vec3 = base.centerOfMass ?? [wx / totalM, wy / totalM, wz / totalM];
               base.centerOfMass = resolvedCom;
-              if (canDeriveInertia && base.inertiaDiagonal === undefined) {
+              if (canDeriveInertia && base.inertiaDiagonal === undefined && base.inertiaOrientation === undefined) {
                 const acc: SymMat3 = [0, 0, 0, 0, 0, 0];
                 for (const item of inertiaContributions) {
                   addSteinerInertia(acc, item.inertiaCom, item.m, item.c, resolvedCom);
@@ -513,7 +531,7 @@ export function createKhrAsset(name = "Asset"): KhrAssetBuilder {
                   Math.max(0, eig.values[1] * massScale),
                   Math.max(0, eig.values[2] * massScale),
                 ];
-                base.inertiaOrientation ??= eig.quat;
+                base.inertiaOrientation = eig.quat;
               }
             }
           } else if (base.mass === undefined) {

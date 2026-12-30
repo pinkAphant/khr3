@@ -1151,3 +1151,52 @@ test("core 20: specs append to raw root KHR tables instead of re-pointing author
     assert.deepEqual(resolve("Added"), ["box", 0.1, "added"]);
   }
 });
+
+test("core 21: extractColliderBuffers stops at child glTF nodes, revolute/prismatic reject KHR limits[], and zero-component scale is skipped", async () => {
+  const scene = new THREE.Scene();
+  const chassis = new THREE.Mesh(new THREE.BoxGeometry(1, 1, 1));
+  chassis.name = "Chassis";
+  const door = new THREE.Mesh(new THREE.BoxGeometry(4, 4, 4));
+  door.name = "ChildDoor";
+  door.position.set(10, 0, 0);
+  chassis.add(door);
+  const flatNode = new THREE.Mesh(new THREE.BoxGeometry(1, 1, 1));
+  flatNode.name = "FlatZeroScale";
+  flatNode.scale.set(0, 1, 1);
+  scene.add(chassis, flatNode);
+
+  const asset = compileKhrScene(scene, [
+    { node: chassis, motion: { mass: 10 }, collider: { meshNode: chassis, convexHull: false } },
+    { node: flatNode, collider: { shape: { type: "box", size: [1, 1, 1] } } },
+  ]);
+  const chassisCol = asset.bodies.find((b) => b.object.name === "Chassis")?.colliders[0];
+  assert.ok(chassisCol);
+  const buf = extractColliderBuffers(chassisCol, asset);
+  assert.ok(buf && typeof buf !== "string");
+  for (let i = 0; i < buf.points.length; i += 3) {
+    assert.ok(Math.abs(buf.points[i]) <= 0.501, `ChildDoor vertex leaked into Chassis collider: x=${buf.points[i]}`);
+  }
+  assert.equal(
+    asset.bodies.flatMap((b) => b.colliders).some((c) => c.name === "FlatZeroScale"),
+    false,
+    "Zero-component scale node must not emit a degenerate collider",
+  );
+
+  const jScene = new THREE.Scene();
+  const a = new THREE.Object3D();
+  const b = new THREE.Object3D();
+  jScene.add(a, b);
+  assert.throws(
+    () =>
+      compileKhrScene(jScene, [
+        { node: a, collider: { shape: { type: "box", size: [1, 1, 1] } } },
+        {
+          node: b,
+          motion: { mass: 1 },
+          collider: { shape: { type: "box", size: [1, 1, 1] } },
+          joint: { kind: "revolute", connectedNode: a, limits: [{ angularAxes: [0], min: -1, max: 1 }] },
+        },
+      ]),
+    /expects \[min, max\] tuple limits/,
+  );
+});

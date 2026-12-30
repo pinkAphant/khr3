@@ -244,20 +244,6 @@ export function gradeTerrainAlongRoad(
         for (let col = 0; col < m.columns; col++) {
             const x = coordinate(m.originX, m.spacing, col);
 
-            // Preserve open river channels underneath road bridge crossings (never dump fill into wet riverbeds).
-            let riverMask = 1;
-            if (rivers.length > 0) {
-                let minRiverEdgeDist = Infinity;
-                for (const rv of rivers) {
-                    const d = rv.distanceToEdge(x, z) - cellPad;
-                    if (d < minRiverEdgeDist) minRiverEdgeDist = d;
-                }
-                if (minRiverEdgeDist <= 0) continue;
-                if (abutmentWidth > 0 && minRiverEdgeDist < abutmentWidth) {
-                    riverMask = quinticSmoothstep(minRiverEdgeDist / abutmentWidth);
-                }
-            }
-
             const sec = road.closestPoint(x, z);
             const bank = sec.bank ?? 0;
             if (!Number.isFinite(bank) || Math.abs(bank) >= Math.PI / 2 - 1e-4)
@@ -281,6 +267,20 @@ export function gradeTerrainAlongRoad(
             const dynamicRun = maxSlope > 0 ? shoulder + Math.abs(curY - roadY) / maxSlope : shoulder;
             const outer = edge + dynamicRun;
             if (dist >= outer) continue;
+
+            // Preserve open river channels underneath road bridge crossings (never dump fill into wet riverbeds).
+            let riverMask = 1;
+            if (rivers.length > 0) {
+                let minRiverEdgeDist = Infinity;
+                for (const rv of rivers) {
+                    const d = rv.distanceToEdge(x, z) - cellPad;
+                    if (d < minRiverEdgeDist) minRiverEdgeDist = d;
+                }
+                if (minRiverEdgeDist <= 0) continue;
+                if (abutmentWidth > 0 && minRiverEdgeDist < abutmentWidth) {
+                    riverMask = quinticSmoothstep(minRiverEdgeDist / abutmentWidth);
+                }
+            }
 
             let targetY: number;
             if (dist <= edge || dynamicRun === 0) {

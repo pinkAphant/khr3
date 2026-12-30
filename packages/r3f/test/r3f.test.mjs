@@ -1421,3 +1421,31 @@ test("r3f 18: a scaled parent group scales joint anchors, slider travel, and cen
     );
   }
 });
+
+test("r3f 19: scalar motion.mass < baseMass scales mass down accurately in Rapier WASM instead of clamping to unit-density volume", async () => {
+  const root = new THREE.Scene();
+  const lightBox = new THREE.Mesh(new THREE.BoxGeometry(2, 2, 2)); // volume = 8 m^3 -> unit-density baseMass = 8
+  lightBox.name = "LightBox";
+  root.add(lightBox);
+
+  const asset = compileKhrScene(root, [
+    {
+      node: lightBox,
+      motion: { mass: 2 },
+      collider: { shape: { type: "box", size: [2, 2, 2] } },
+    },
+  ]);
+
+  let live;
+  const sim = await mount(
+    physics([createElement(Stepper), createElement(r3fPkg.KhrScene, { asset, onAsset: (a) => (live = a) })]),
+  );
+  await sim.advance(1);
+  const rb = live.bodies.find((b) => b.object.name === "LightBox")?.ref.current;
+  assert.ok(rb);
+  assert.ok(Math.abs(rb.mass() - 2) < 1e-4, `Expected mass=2, got ${rb.mass()}`);
+  // Solid 2x2x2 cube of mass 2 has principal inertia I = m*(a^2+b^2)/12 = 2*8/12 = 4/3
+  const inertia = rb.principalInertia();
+  assert.ok(Math.abs(inertia.x - 4 / 3) < 1e-3, `Expected I_x=4/3, got ${inertia.x}`);
+  await sim.unmount();
+});

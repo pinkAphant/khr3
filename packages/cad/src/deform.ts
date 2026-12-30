@@ -46,9 +46,20 @@ export function gearProfile(options: GearProfileOptions): { outline: Vec2[]; hol
   const halfBaseAngle = halfPitchAngle + invAlpha;
   const startR = Math.max(rootR, baseR);
   const tStart = startR > baseR ? Math.sqrt((startR / baseR) ** 2 - 1) : 0;
-  const tEnd = Math.sqrt(Math.max(0, (outerR / baseR) ** 2 - 1));
   const invAt = (t: number) => t - Math.atan(t);
   const rAt = (t: number) => baseR * Math.sqrt(1 + t * t);
+  let tEnd = Math.sqrt(Math.max(0, (outerR / baseR) ** 2 - 1));
+  // Clamp tip before leading and trailing involutes cross (prevents self-intersecting bowtie teeth)
+  if (invAt(tEnd) >= halfBaseAngle - 1e-3) {
+    let lo = tStart;
+    let hi = tEnd;
+    for (let k = 0; k < 32; k++) {
+      const mid = 0.5 * (lo + hi);
+      if (invAt(mid) < halfBaseAngle - 1e-3) lo = mid;
+      else hi = mid;
+    }
+    tEnd = lo;
+  }
 
   const outline: Vec2[] = [];
   const step = (2 * Math.PI) / teeth;
@@ -140,6 +151,7 @@ export function twistGeometry<T extends BufferGeometry>(
   }
   pos.needsUpdate = true;
   ensureOutwardWinding(geometry);
+  if (geometry.getAttribute("normal")) geometry.computeVertexNormals();
   geometry.computeBoundingBox();
   geometry.computeBoundingSphere();
   return geometry;
@@ -217,20 +229,27 @@ export function displaceGeometry<T extends BufferGeometry>(geometry: T, options:
   }
   const pos = geometry.getAttribute("position") as BufferAttribute | undefined;
   const idx = geometry.index;
-  if (!pos || !idx || idx.count < 3) return geometry;
+  const triCount = idx ? idx.count : (pos?.count ?? 0);
+  if (!pos || triCount < 3) return geometry;
 
-  // Accumulate area-weighted face normals per vertex so displacement stays crack-free on closed meshes
-  const normals = new Float32Array(pos.count * 3);
+  // Accumulate area-weighted face normals by spatial position so split-UV/normal seams stay crack-free
+  const posKey = (x: number, y: number, z: number) =>
+    `${Math.round(x * 1e6)},${Math.round(y * 1e6)},${Math.round(z * 1e6)}`;
+  const normalSums = new Map<string, [number, number, number]>();
+  const keys = new Array<string>(pos.count);
+  for (let i = 0; i < pos.count; i++) {
+    keys[i] = posKey(pos.getX(i), pos.getY(i), pos.getZ(i));
+  }
   const a = new Vector3();
   const b = new Vector3();
   const c = new Vector3();
   const ab = new Vector3();
   const ac = new Vector3();
   const fn = new Vector3();
-  for (let i = 0; i + 2 < idx.count; i += 3) {
-    const i0 = idx.getX(i);
-    const i1 = idx.getX(i + 1);
-    const i2 = idx.getX(i + 2);
+  for (let i = 0; i + 2 < triCount; i += 3) {
+    const i0 = idx ? idx.getX(i) : i;
+    const i1 = idx ? idx.getX(i + 1) : i + 1;
+    const i2 = idx ? idx.getX(i + 2) : i + 2;
     a.fromBufferAttribute(pos, i0);
     b.fromBufferAttribute(pos, i1);
     c.fromBufferAttribute(pos, i2);
@@ -238,9 +257,15 @@ export function displaceGeometry<T extends BufferGeometry>(geometry: T, options:
     ac.subVectors(c, a);
     fn.crossVectors(ab, ac);
     for (const vi of [i0, i1, i2]) {
-      normals[vi * 3]! += fn.x;
-      normals[vi * 3 + 1]! += fn.y;
-      normals[vi * 3 + 2]! += fn.z;
+      const k = keys[vi]!;
+      let acc = normalSums.get(k);
+      if (!acc) {
+        acc = [0, 0, 0];
+        normalSums.set(k, acc);
+      }
+      acc[0] += fn.x;
+      acc[1] += fn.y;
+      acc[2] += fn.z;
     }
   }
 
@@ -248,16 +273,16 @@ export function displaceGeometry<T extends BufferGeometry>(geometry: T, options:
     const x = pos.getX(i);
     const y = pos.getY(i);
     const z = pos.getZ(i);
-    const nx = normals[i * 3]!;
-    const ny = normals[i * 3 + 1]!;
-    const nz = normals[i * 3 + 2]!;
-    const len = Math.hypot(nx, ny, nz);
+    const acc = normalSums.get(keys[i]!);
+    if (!acc) continue;
+    const len = Math.hypot(acc[0], acc[1], acc[2]);
     if (!(len > 1e-12)) continue;
     const d = amount * fbm3(x * frequency, y * frequency, z * frequency, octaves, seed);
-    pos.setXYZ(i, x + (nx / len) * d, y + (ny / len) * d, z + (nz / len) * d);
+    pos.setXYZ(i, x + (acc[0] / len) * d, y + (acc[1] / len) * d, z + (acc[2] / len) * d);
   }
   pos.needsUpdate = true;
   ensureOutwardWinding(geometry);
+  if (geometry.getAttribute("normal")) geometry.computeVertexNormals();
   geometry.computeBoundingBox();
   geometry.computeBoundingSphere();
   return geometry;

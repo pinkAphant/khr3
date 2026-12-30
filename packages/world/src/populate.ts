@@ -1025,7 +1025,6 @@ export function populateWorld<
     const slotById = new Map<string, SpawnSlot<BiomeId, ArchetypeId>>();
     const allSlotsGrid = new SpatialGrid<SpawnSlot<BiomeId, ArchetypeId>>(cellSize);
     const activeSlotsGrid = new SpatialGrid<SpawnSlot<BiomeId, ArchetypeId>>(cellSize);
-    const sameArchAnchorGrid = new Map<ArchetypeId, SpatialGrid<{ x: number; z: number; active: boolean }>>();
 
     const registerSlot = (slot: SpawnSlot<BiomeId, ArchetypeId>) => {
         slots.push(slot);
@@ -1094,7 +1093,6 @@ export function populateWorld<
         }
 
         const anchorGrid = new SpatialGrid<{ x: number; z: number; active: boolean }>(cellSize);
-        sameArchAnchorGrid.set(arch.archetype, anchorGrid);
 
         interface RawCandidate {
             x: number;
@@ -1294,7 +1292,7 @@ export function populateWorld<
                 footprintRadius: footR,
             };
             registerSlot(anchorSlot);
-            anchorGrid.insertAABB({ x: cand.x, z: cand.z, active: isActive }, cand.x - minSpacing, cand.z - minSpacing, cand.x + minSpacing, cand.z + minSpacing);
+            anchorGrid.insertAABB({ x: cand.x, z: cand.z, active: isActive }, cand.x, cand.z, cand.x, cand.z);
 
             if (isActive) budget.activeCount++;
             budget.totalCount++;

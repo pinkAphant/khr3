@@ -332,7 +332,7 @@ export function profileSolid(options: ProfileSolidOptions): ProfileSolidResult {
   geometry.computeBoundingSphere();
 
   const qTuple = rot.toArray() as unknown as Quat;
-  const isSolidCylinder = horizontal && profile.boreM === 0;
+  const isSolidCylinder = horizontal && profile.boreM === 0 && (profile.segments ?? 12) >= 12;
   const r = horizontal ? profile.diameterM * 0.5 : 0;
   const colliders: KhrCadColliderSpec[] = isSolidCylinder
     ? [

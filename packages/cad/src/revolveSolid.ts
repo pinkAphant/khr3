@@ -33,16 +33,17 @@ export interface RevolveSolidOptions {
 export function geometryVolumeAndCom(geometry: BufferGeometry): { volume: number; centerOfMass: Vec3 } {
   const pos = geometry.getAttribute("position") as BufferAttribute | undefined;
   const idx = geometry.index;
-  if (!pos || !idx || idx.count < 3) return { volume: 0, centerOfMass: [0, 0, 0] };
+  const count = idx ? idx.count : (pos?.count ?? 0);
+  if (!pos || count < 3) return { volume: 0, centerOfMass: [0, 0, 0] };
 
   let vol6 = 0;
   let cx24 = 0;
   let cy24 = 0;
   let cz24 = 0;
-  for (let i = 0; i + 2 < idx.count; i += 3) {
-    const ia = idx.getX(i);
-    const ib = idx.getX(i + 1);
-    const ic = idx.getX(i + 2);
+  for (let i = 0; i + 2 < count; i += 3) {
+    const ia = idx ? idx.getX(i) : i;
+    const ib = idx ? idx.getX(i + 1) : i + 1;
+    const ic = idx ? idx.getX(i + 2) : i + 2;
     const ax = pos.getX(ia);
     const ay = pos.getY(ia);
     const az = pos.getZ(ia);

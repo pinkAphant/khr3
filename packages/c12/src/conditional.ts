@@ -124,16 +124,32 @@ export function resolveConditionalPieces(index: PlacementIndex): ConditionalPiec
         if (!vote.edge1Id || !vote.edge2Id) continue;
         // Skip if any placed slab at the same elevation already occupies this triangle cell.
         let occupied = false;
-        for (const slab of index.slabs) {
-            if (
-                slab.pose.pos.y.a === vote.pose.pos.y.a &&
-                slab.pose.pos.y.b === vote.pose.pos.y.b &&
-                slab.pose.pos.y.k === vote.pose.pos.y.k &&
-                slabsOverlap2D(slab.kind, slab.pose, "RoofTriangleSlope", vote.pose)
-            ) {
-                occupied = true;
-                break;
+        const checkedSlabs = new Set<string>();
+        for (const bucket of nearbyCells(index.cells, vote.pose.pos)) {
+            for (const slab of bucket) {
+                if (checkedSlabs.has(slab.id)) continue;
+                checkedSlabs.add(slab.id);
+                if (
+                    !slab.kind.startsWith("Foundation") &&
+                    !slab.kind.startsWith("Floor") &&
+                    !slab.kind.startsWith("Roof")
+                ) continue;
+                if (
+                    slab.kind === "RoofGable" ||
+                    slab.kind === "FloorFrame" ||
+                    slab.kind === "FloorTriangleFrame"
+                ) continue;
+                if (
+                    slab.pose.pos.y.a === vote.pose.pos.y.a &&
+                    slab.pose.pos.y.b === vote.pose.pos.y.b &&
+                    slab.pose.pos.y.k === vote.pose.pos.y.k &&
+                    slabsOverlap2D(slab.kind, slab.pose, "RoofTriangleSlope", vote.pose)
+                ) {
+                    occupied = true;
+                    break;
+                }
             }
+            if (occupied) break;
         }
         if (occupied) continue;
 

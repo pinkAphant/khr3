@@ -235,8 +235,9 @@ export function toJSON(x: Exact): ExactJSON {
 export function fromJSON(j: ExactJSON): Exact {
     if (!Array.isArray(j) || j.length !== 3 ||
         typeof j[0] !== "string" || !/^-?[0-9]+$/.test(j[0]) ||
-        typeof j[1] !== "string" || !/^-?[0-9]+$/.test(j[1]))
-        throw new TypeError("fromJSON: expected [a, b, k] with decimal strings for a and b");
+        typeof j[1] !== "string" || !/^-?[0-9]+$/.test(j[1]) ||
+        typeof j[2] !== "number" || !Number.isSafeInteger(j[2]) || j[2] < 0 || j[2] > 1024)
+        throw new TypeError("fromJSON: expected [a, b, k] with decimal strings for a, b and 0 <= k <= 1024");
     return exact(BigInt(j[0]), BigInt(j[1]), j[2]);
 }
 

@@ -50,7 +50,10 @@ type OpToken =
   | ">"
   | ">="
   | "=="
-  | "!=";
+  | "!="
+  | "&&"
+  | "||"
+  | "!";
 
 type Token =
   | { kind: "num"; value: number }
@@ -67,7 +70,15 @@ function tokenizeFormula(src: string): Token[] {
       continue;
     }
     const two = src.slice(i, i + 2);
-    if (two === "**" || two === "<=" || two === ">=" || two === "==" || two === "!=") {
+    if (
+      two === "**" ||
+      two === "<=" ||
+      two === ">=" ||
+      two === "==" ||
+      two === "!=" ||
+      two === "&&" ||
+      two === "||"
+    ) {
       tokens.push({ kind: "op", op: two });
       i += 2;
       continue;
@@ -84,7 +95,8 @@ function tokenizeFormula(src: string): Token[] {
       ch === "?" ||
       ch === ":" ||
       ch === "<" ||
-      ch === ">"
+      ch === ">" ||
+      ch === "!"
     ) {
       tokens.push({ kind: "op", op: ch });
       i++;
@@ -149,53 +161,82 @@ function evalFormulaString(formula: string, env: Readonly<Record<string, number>
     return false;
   };
 
-  const parseExpr = (): number => parseTernary();
+  const parseExpr = (active = true): number => parseTernary(active);
 
-  const parseTernary = (): number => {
-    const cond = parseComparison();
+  const parseTernary = (active = true): number => {
+    const cond = parseOr(active);
     if (consumeOp("?")) {
-      const whenTrue = parseExpr();
+      const takeTrue = active && cond !== 0;
+      const whenTrue = parseExpr(takeTrue);
       if (!consumeOp(":")) throw new RangeError(`Missing ":" in ternary CAD expression "${formula}"`);
-      const whenFalse = parseExpr();
-      return cond !== 0 ? whenTrue : whenFalse;
+      const whenFalse = parseExpr(active && !takeTrue);
+      return takeTrue ? whenTrue : whenFalse;
     }
     return cond;
   };
 
-  const parseComparison = (): number => {
-    let left = parseAdditive();
+  const parseOr = (active = true): number => {
+    let left = parseAnd(active);
+    while (consumeOp("||")) {
+      const rhsActive = active && left === 0;
+      const right = parseAnd(rhsActive);
+      left = left !== 0 || right !== 0 ? 1 : 0;
+    }
+    return left;
+  };
+
+  const parseAnd = (active = true): number => {
+    let left = parseComparison(active);
+    while (consumeOp("&&")) {
+      const rhsActive = active && left !== 0;
+      const right = parseComparison(rhsActive);
+      left = left !== 0 && right !== 0 ? 1 : 0;
+    }
+    return left;
+  };
+
+  const parseComparison = (active = true): number => {
+    let left = parseAdditive(active);
     while (true) {
-      if (consumeOp("<=")) left = left <= parseAdditive() ? 1 : 0;
-      else if (consumeOp(">=")) left = left >= parseAdditive() ? 1 : 0;
-      else if (consumeOp("<")) left = left < parseAdditive() ? 1 : 0;
-      else if (consumeOp(">")) left = left > parseAdditive() ? 1 : 0;
-      else if (consumeOp("==")) left = left === parseAdditive() ? 1 : 0;
-      else if (consumeOp("!=")) left = left !== parseAdditive() ? 1 : 0;
+      if (consumeOp("<=")) left = left <= parseAdditive(active) ? 1 : 0;
+      else if (consumeOp(">=")) left = left >= parseAdditive(active) ? 1 : 0;
+      else if (consumeOp("<")) left = left < parseAdditive(active) ? 1 : 0;
+      else if (consumeOp(">")) left = left > parseAdditive(active) ? 1 : 0;
+      else if (consumeOp("==")) left = left === parseAdditive(active) ? 1 : 0;
+      else if (consumeOp("!=")) left = left !== parseAdditive(active) ? 1 : 0;
       else break;
     }
     return left;
   };
 
-  const parseAdditive = (): number => {
-    let left = parseTerm();
+  const parseAdditive = (active = true): number => {
+    let left = parseTerm(active);
     while (true) {
-      if (consumeOp("+")) left += parseTerm();
-      else if (consumeOp("-")) left -= parseTerm();
+      if (consumeOp("+")) left += parseTerm(active);
+      else if (consumeOp("-")) left -= parseTerm(active);
       else break;
     }
     return left;
   };
 
-  const parseTerm = (): number => {
-    let left = parsePower();
+  const parseTerm = (active = true): number => {
+    let left = parseUnary(active);
     while (true) {
-      if (consumeOp("*")) left *= parsePower();
+      if (consumeOp("*")) left *= parseUnary(active);
       else if (consumeOp("/")) {
-        const denom = parsePower();
+        const denom = parseUnary(active);
+        if (!active) {
+          left = 0;
+          continue;
+        }
         if (denom === 0) throw new RangeError(`Division by zero in CAD expression "${formula}"`);
         left /= denom;
       } else if (consumeOp("%")) {
-        const denom = parsePower();
+        const denom = parseUnary(active);
+        if (!active) {
+          left = 0;
+          continue;
+        }
         if (denom === 0) throw new RangeError(`Modulo by zero in CAD expression "${formula}"`);
         left %= denom;
       } else break;
@@ -203,24 +244,25 @@ function evalFormulaString(formula: string, env: Readonly<Record<string, number>
     return left;
   };
 
-  const parsePower = (): number => {
-    const base = parseUnary();
+  const parseUnary = (active = true): number => {
+    if (consumeOp("+")) return parseUnary(active);
+    if (consumeOp("-")) return -parseUnary(active);
+    if (consumeOp("!")) return parseUnary(active) === 0 ? 1 : 0;
+    return parsePower(active);
+  };
+
+  const parsePower = (active = true): number => {
+    const base = parsePrimary(active);
     if (consumeOp("**")) {
-      const exp = parsePower();
-      return base ** exp;
+      const exp = parseUnary(active);
+      return active ? base ** exp : 0;
     }
     return base;
   };
 
-  const parseUnary = (): number => {
-    if (consumeOp("+")) return parseUnary();
-    if (consumeOp("-")) return -parseUnary();
-    return parsePrimary();
-  };
-
-  const parsePrimary = (): number => {
+  const parsePrimary = (active = true): number => {
     if (consumeOp("(")) {
-      const inner = parseExpr();
+      const inner = parseExpr(active);
       if (!consumeOp(")")) throw new RangeError(`Missing ")" in CAD expression "${formula}"`);
       return inner;
     }
@@ -235,10 +277,11 @@ function evalFormulaString(formula: string, env: Readonly<Record<string, number>
       if (consumeOp("(")) {
         const args: number[] = [];
         if (!consumeOp(")")) {
-          args.push(parseExpr());
-          while (consumeOp(",")) args.push(parseExpr());
+          args.push(parseExpr(active));
+          while (consumeOp(",")) args.push(parseExpr(active));
           if (!consumeOp(")")) throw new RangeError(`Missing ")" after call "${tok.name}" in "${formula}"`);
         }
+        if (!active) return 0;
         switch (tok.name) {
           case "min":
             if (args.length < 1) throw new RangeError("min() requires arguments");
@@ -553,13 +596,6 @@ function placeSolid(
     return out;
   };
 
-  const position = geometry.getAttribute("position");
-  position.array.set(placeVertices(position.array));
-  position.needsUpdate = true;
-  if (geometry.index) {
-    geometry.index.array.set(placeIndices(new Uint32Array(geometry.index.array)));
-    geometry.index.needsUpdate = true;
-  }
   if (deform?.displace) {
     const d = deform.displace;
     displaceGeometry(geometry, {
@@ -569,24 +605,46 @@ function placeSolid(
       seed: d.seed !== undefined ? Math.round(evalCadExpr(d.seed, env)) : undefined,
     });
   }
+
+  const position = geometry.getAttribute("position");
+  position.array.set(placeVertices(position.array));
+  position.needsUpdate = true;
+  if (geometry.index) {
+    geometry.index.array.set(placeIndices(new Uint32Array(geometry.index.array)));
+    geometry.index.needsUpdate = true;
+  }
+  if (geometry.getAttribute("normal")) geometry.computeVertexNormals();
   geometry.computeBoundingBox();
   geometry.computeBoundingSphere();
 
-  if (geometry.index && (deform?.twistDeg !== undefined || deform?.displace)) {
+  if (deform?.twistDeg !== undefined || deform?.displace) {
     const { volume, centerOfMass } = geometryVolumeAndCom(geometry);
-    const trimesh = {
-      shape: {
-        type: "trimesh" as const,
-        vertices: new Float32Array(position.array),
-        indices: new Uint32Array(geometry.index.array),
-        meshNodeName: `${payload.name ?? "Deformed"}_Trimesh`,
-      },
-      localPosition: [0, 0, 0] as Vec3,
-      localQuaternion: [0, 0, 0, 1] as Quat,
-      density,
-      ...colliderMaterial,
-    };
-    return { ...payload, colliders: [trimesh], volume, centerOfMass, mass: volume * density };
+    const preferTrimesh = Boolean(geometry.index) && payload.colliders.some((c) => c.shape.type === "trimesh");
+    const deformedCollider = preferTrimesh
+      ? {
+          shape: {
+            type: "trimesh" as const,
+            vertices: new Float32Array(position.array),
+            indices: new Uint32Array(geometry.index!.array),
+            meshNodeName: `${payload.name ?? "Deformed"}_Trimesh`,
+          },
+          localPosition: [0, 0, 0] as Vec3,
+          localQuaternion: [0, 0, 0, 1] as Quat,
+          density,
+          ...colliderMaterial,
+        }
+      : {
+          shape: {
+            type: "convexHull" as const,
+            vertices: new Float32Array(position.array),
+            meshNodeName: `${payload.name ?? "Deformed"}_Hull`,
+          },
+          localPosition: [0, 0, 0] as Vec3,
+          localQuaternion: [0, 0, 0, 1] as Quat,
+          density,
+          ...colliderMaterial,
+        };
+    return { ...payload, colliders: [deformedCollider], volume, centerOfMass, mass: volume * density };
   }
 
   const colliders = payload.colliders.map((col) => {

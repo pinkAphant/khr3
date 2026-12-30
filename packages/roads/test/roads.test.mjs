@@ -245,13 +245,19 @@ test("5. placeRoadBarriers tiles a straight road, opens junctions, and keeps inn
     junctions: network.junctions,
   });
   assert.ok(cleared.length > 0 && cleared.length < 50);
-  for (const placement of cleared) {
+  const clearedLeft = cleared.filter((p) => p.side === "left");
+  const clearedRight = cleared.filter((p) => p.side === "right");
+  for (const placement of clearedLeft) {
     for (const gap of gaps) {
       const overlap = Math.min(placement.s + placement.length / 2, gap.to)
         - Math.max(placement.s - placement.length / 2, gap.from);
       assert.ok(overlap <= 1e-3);
     }
   }
+  assert.ok(
+    clearedRight.some((p) => p.s - p.length / 2 <= 50 && p.s + p.length / 2 >= 50),
+    "Uninterrupted right shoulder of a left-branch T-junction must keep its barriers",
+  );
 
   const pts = [];
   const count = 36;

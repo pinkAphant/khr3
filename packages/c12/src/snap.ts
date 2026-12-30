@@ -605,7 +605,7 @@ const isDirectionalEdgeKind = (k: PieceKind): boolean =>
     k === "Wall" || k === "HalfWall" || k === "LowWall" ||
     k === "Doorway" || k === "DoorLeaf" ||
     k === "WindowWall" || k === "WindowLeaf" ||
-    k === "WallFrame" || k === "DoubleDoor" || k === "GarageDoor";
+    k === "WallFrame" || k === "DoubleDoor" || k === "GarageDoor" || k === "RoofGable";
 
 /** Closest distance between a ray `O + t*D` (`t in [0, maxT]`) and a 3D line segment `[A, B]`. */
 function rayToSegmentDistance(

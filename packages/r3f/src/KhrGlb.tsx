@@ -206,17 +206,28 @@ function applyBodyMotion(
   if (motion.isKinematic) return;
 
   body.setAdditionalMassProperties(0, ZERO_VEC, ZERO_VEC, IDENTITY_QUAT, false);
+  if (!declarativeZeroDensity && !hasDensityOverride) {
+    for (let i = 0; i < body.numColliders(); i++) {
+      const c = body.collider(i);
+      if (!c.isSensor()) c.setDensity(1);
+    }
+  }
   body.recomputeMassPropertiesFromColliders();
   if (hasDensityOverride) return;
 
   const hasExplicitFrame = Boolean(motion.centerOfMass || motion.inertiaDiagonal || motion.inertiaOrientation);
   if (motion.mass === undefined && !hasExplicitFrame) return;
 
-  // Scalar mass-only specification: scale Rapier's native collider-derived mass & inertia without zeroing colliders.
+  // Scalar mass-only specification: scale collider densities proportionally so mass < baseMass and mass > baseMass
+  // both preserve volume-weighted CoM and exact scaled principal inertia.
   if (motion.mass !== undefined && motion.mass > 0 && !hasExplicitFrame) {
     const baseMass = body.mass();
     if (baseMass > 0) {
-      body.setAdditionalMass(motion.mass - baseMass, wakeUp);
+      const ratio = motion.mass / baseMass;
+      for (let i = 0; i < body.numColliders(); i++) {
+        const c = body.collider(i);
+        if (!c.isSensor()) c.setDensity(ratio);
+      }
     } else {
       body.setAdditionalMassProperties(motion.mass, ZERO_VEC, ZERO_VEC, IDENTITY_QUAT, wakeUp);
     }
@@ -404,8 +415,14 @@ export function KhrJoint({ link, firstRef, secondRef, mountedScene, warn }: KhrJ
     for (let ax = 0; ax < 6; ax++) {
       const lim = axisBounds[ax];
       const unit = ax < 3 ? size : 1;
-      if (lim) raw.jointSetLimits(joint.handle, ax, lim[0] * unit, lim[1] * unit);
+      const F32_MAX = 3.4028234663852886e38;
+      if (lim) {
+        const lo = Number.isFinite(lim[0]) ? lim[0] * unit : -F32_MAX;
+        const hi = Number.isFinite(lim[1]) ? lim[1] * unit : F32_MAX;
+        raw.jointSetLimits(joint.handle, ax, lo, hi);
+      }
     }
+    const F32_MAX = 3.4028234663852886e38;
     for (const d of drives) {
       const ax = d.axis + (d.type === "angular" ? 3 : 0);
       const unit = ax < 3 ? size : 1;
@@ -425,7 +442,7 @@ export function KhrJoint({ link, firstRef, secondRef, mountedScene, warn }: KhrJ
       raw.jointSetMotorMaxForce(
         joint.handle,
         ax,
-        d.maxForce !== undefined && Number.isFinite(d.maxForce) ? d.maxForce : Number.MAX_VALUE,
+        d.maxForce !== undefined && Number.isFinite(d.maxForce) ? Math.min(d.maxForce, F32_MAX) : F32_MAX,
       );
     }
   });
@@ -530,6 +547,7 @@ export function KhrCollider({
     return asset.warn(`Node ${item.index} (${item.name}): skipped ${kind} — ${reason}`);
   }
   const [x, y, z] = scale.toArray().map(Math.abs);
+  const hasZeroScale = !(x > 1e-6 && y > 1e-6 && z > 1e-6);
   const circular = nearEqualScale(x, z);
   const uniform = circular && nearEqualScale(x, y);
   const rScale = 0.5 * (x + z);
@@ -553,6 +571,7 @@ export function KhrCollider({
   }, [shape, scale, circular, uniform]);
 
   const hasMeshRef = geo?.node !== undefined || geo?.mesh !== undefined;
+  if (hasZeroScale) return skip("degenerate zero-component scale");
   if (!geo || (geo.shape !== undefined) === hasMeshRef)
     return skip("expected either a shape reference or a node/mesh reference");
   if (typeof buffers === "string") return skip(buffers);
@@ -614,14 +633,17 @@ export function KhrCollider({
       if (height <= 0 || radiusTop < 0 || radiusBottom < 0 || (radiusTop === 0 && radiusBottom === 0))
         return skip(`Invalid capsule dimensions at shape ${geo.shape}`);
       const half = (height * y) / 2;
-      if (radiusTop === radiusBottom) {
-        return <CapsuleCollider key={density ?? "khr"} {...props} args={[half, radiusTop * rScale]} />;
+      const flipY = scale.y < 0;
+      const effTop = flipY ? radiusBottom : radiusTop;
+      const effBottom = flipY ? radiusTop : radiusBottom;
+      if (effTop === effBottom) {
+        return <CapsuleCollider key={density ?? "khr"} {...props} args={[half, effTop * rScale]} />;
       }
       return (
         <TaperedCapsuleCollider
           key={density ?? "khr"}
           {...props}
-          args={[half, radiusBottom * rScale, radiusTop * rScale]}
+          args={[half, effBottom * rScale, effTop * rScale]}
         />
       );
     }
@@ -630,20 +652,23 @@ export function KhrCollider({
       if (height <= 0 || radiusTop < 0 || radiusBottom < 0 || (radiusTop === 0 && radiusBottom === 0))
         return skip(`Invalid cylinder dimensions at shape ${geo.shape}`);
       const half = (height * y) / 2;
-      if (radiusTop === 0)
-        return <ConeCollider key={density ?? "khr"} {...props} args={[half, radiusBottom * rScale]} />;
-      if (radiusBottom === 0) {
+      const flipY = scale.y < 0;
+      const effTop = flipY ? radiusBottom : radiusTop;
+      const effBottom = flipY ? radiusTop : radiusBottom;
+      if (effTop === 0)
+        return <ConeCollider key={density ?? "khr"} {...props} args={[half, effBottom * rScale]} />;
+      if (effBottom === 0) {
         const flipped = quaternion.clone().multiply(new Quaternion(1, 0, 0, 0));
-        return <ConeCollider key={density ?? "khr"} {...props} quaternion={flipped.toArray()} args={[half, radiusTop * rScale]} />;
+        return <ConeCollider key={density ?? "khr"} {...props} quaternion={flipped.toArray()} args={[half, effTop * rScale]} />;
       }
-      if (radiusTop === radiusBottom) {
-        return <CylinderCollider key={density ?? "khr"} {...props} args={[half, radiusTop * rScale]} />;
+      if (effTop === effBottom) {
+        return <CylinderCollider key={density ?? "khr"} {...props} args={[half, effTop * rScale]} />;
       }
       return (
         <TaperedCylinderCollider
           key={density ?? "khr"}
           {...props}
-          args={[half, radiusBottom * rScale, radiusTop * rScale]}
+          args={[half, effBottom * rScale, effTop * rScale]}
         />
       );
     }
@@ -677,15 +702,25 @@ export function KhrScene({
     set.add(instance);
     return () => {
       set!.delete(instance);
-      if (set!.size === 0) mountedInstances.delete(asset);
-      for (let i = 0; i < asset.bodies.length; i++) {
-        if (asset.bodies[i]!.ref.current === instance.bodies[i]!.ref.current) {
-          asset.bodies[i]!.ref.current = null;
+      if (set!.size === 0) {
+        mountedInstances.delete(asset);
+        for (let i = 0; i < asset.bodies.length; i++) {
+          if (asset.bodies[i]!.ref.current === instance.bodies[i]!.ref.current) {
+            asset.bodies[i]!.ref.current = null;
+          }
         }
-      }
-      for (let i = 0; i < asset.joints.length; i++) {
-        if (asset.joints[i]!.ref.current === instance.joints[i]!.ref.current) {
-          asset.joints[i]!.ref.current = null;
+        for (let i = 0; i < asset.joints.length; i++) {
+          if (asset.joints[i]!.ref.current === instance.joints[i]!.ref.current) {
+            asset.joints[i]!.ref.current = null;
+          }
+        }
+      } else if (set!.size === 1) {
+        const remaining = set!.values().next().value!;
+        for (let i = 0; i < asset.bodies.length; i++) {
+          asset.bodies[i]!.ref.current = remaining.bodies[i]!.ref.current;
+        }
+        for (let i = 0; i < asset.joints.length; i++) {
+          asset.joints[i]!.ref.current = remaining.joints[i]!.ref.current;
         }
       }
     };
@@ -727,7 +762,10 @@ export function KhrScene({
           if (sk.isSkinnedMesh && sk.skeleton) skeletons.add(sk.skeleton);
         });
       }
-      skeletons.forEach((s) => s.dispose());
+      skeletons.forEach((s) => {
+        s.dispose();
+        s.boneTexture = null;
+      });
     };
   }, [instance]);
 
@@ -782,9 +820,8 @@ export function KhrScene({
 
 let defaultDracoDecoderPath = "https://www.gstatic.com/draco/versioned/decoders/1.5.7/";
 let defaultKtx2TranscoderPath = "https://www.gstatic.com/basis-universal/versioned/2021-04-15-ba1c3e4/";
-let sharedDracoLoader: DRACOLoader | null = null;
-let sharedKtx2Loader: KTX2Loader | null = null;
-let detectedKtx2Renderers = new WeakSet<object>();
+const sharedDracoLoaders = new Map<string, DRACOLoader>();
+const sharedKtx2Loaders = new Map<string, { loader: KTX2Loader; detected: WeakSet<object> }>();
 
 type Ktx2CapableRenderer = Parameters<KTX2Loader["detectSupport"]>[0];
 
@@ -867,26 +904,33 @@ function buildGltfExtensions(
     loader.reset();
     loader.register(createKhrLoaderPlugin<RapierRigidBody, RAPIER.ImpulseJoint>({ src }));
     if (options.draco) {
-      sharedDracoLoader ??= new DRACOLoader();
-      sharedDracoLoader.setDecoderPath(
-        typeof options.draco === "string" ? options.draco : defaultDracoDecoderPath,
-      );
-      loader.setDRACOLoader(sharedDracoLoader);
+      const dracoPath = typeof options.draco === "string" ? options.draco : defaultDracoDecoderPath;
+      let dracoLoader = sharedDracoLoaders.get(dracoPath);
+      if (!dracoLoader) {
+        dracoLoader = new DRACOLoader();
+        dracoLoader.setDecoderPath(dracoPath);
+        sharedDracoLoaders.set(dracoPath, dracoLoader);
+      }
+      loader.setDRACOLoader(dracoLoader);
     }
     if (options.meshopt) {
       loader.setMeshoptDecoder(MeshoptDecoder);
     }
     if (options.ktx2) {
-      sharedKtx2Loader ??= new KTX2Loader();
-      sharedKtx2Loader.setTranscoderPath(
-        typeof options.ktx2 === "string" ? options.ktx2 : defaultKtx2TranscoderPath,
-      );
-      const targetRenderer = renderer ?? options.renderer;
-      if (canDetectKtx2Support(targetRenderer) && !detectedKtx2Renderers.has(targetRenderer)) {
-        sharedKtx2Loader.detectSupport(targetRenderer);
-        detectedKtx2Renderers.add(targetRenderer);
+      const ktx2Path = typeof options.ktx2 === "string" ? options.ktx2 : defaultKtx2TranscoderPath;
+      let entry = sharedKtx2Loaders.get(ktx2Path);
+      if (!entry) {
+        const ktx2Loader = new KTX2Loader();
+        ktx2Loader.setTranscoderPath(ktx2Path);
+        entry = { loader: ktx2Loader, detected: new WeakSet<object>() };
+        sharedKtx2Loaders.set(ktx2Path, entry);
       }
-      loader.setKTX2Loader(sharedKtx2Loader);
+      const targetRenderer = renderer ?? options.renderer;
+      if (canDetectKtx2Support(targetRenderer) && !entry.detected.has(targetRenderer)) {
+        entry.loader.detectSupport(targetRenderer);
+        entry.detected.add(targetRenderer);
+      }
+      loader.setKTX2Loader(entry.loader);
     }
     options.extendLoader?.(loader);
   };
@@ -940,18 +984,15 @@ KhrGlb.clear = (input: string | string[]) => useLoader.clear(KhrGltfLoader, inpu
 
 KhrGlb.setDecoderPath = (path: string) => {
   defaultDracoDecoderPath = path;
-  sharedDracoLoader?.setDecoderPath(path);
 };
 
 KhrGlb.setKTX2TranscoderPath = (path: string) => {
   defaultKtx2TranscoderPath = path;
-  sharedKtx2Loader?.setTranscoderPath(path);
 };
 
 KhrGlb.disposeDecoders = () => {
-  sharedDracoLoader?.dispose();
-  sharedDracoLoader = null;
-  sharedKtx2Loader?.dispose();
-  sharedKtx2Loader = null;
-  detectedKtx2Renderers = new WeakSet<object>();
+  for (const loader of sharedDracoLoaders.values()) loader.dispose();
+  sharedDracoLoaders.clear();
+  for (const entry of sharedKtx2Loaders.values()) entry.loader.dispose();
+  sharedKtx2Loaders.clear();
 };

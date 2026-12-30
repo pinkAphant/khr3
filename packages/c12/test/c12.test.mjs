@@ -803,9 +803,12 @@ test("RoofSlope slanted rake edges support matching co-sloped roofs without allo
   // Horizontal flat Roof cannot cantilever off the slanted 45-degree rake edge alone
   assert.equal(canPlace(idx.pieces, "Roof", neighborUpper).ok, false);
 
-  // previewConditionalDelta reports suppressed RoofSideRight when placing a flat Roof/LowWall next to RoofSlope
-  const beforeSide = previewConditionalDelta(idx, "Roof", neighborUpper);
-  assert.ok(Array.isArray(beforeSide.removedIds));
+  // previewConditionalDelta reports suppressed RoofSideRight when placing a co-sloped RoofSlope next to RoofSlope
+  const beforeSide = previewConditionalDelta(idx, "RoofSlope", neighborUpper);
+  assert.ok(
+    beforeSide.removedIds.some((id) => id.includes("RoofSideRight") || id.includes("RoofSideLeft")),
+    `Expected placing adjacent RoofSlope to suppress gable side, got removedIds=${JSON.stringify(beforeSide.removedIds)}`,
+  );
 });
 
 test("partitioned houses with w >= 2 and d >= 3 have zero sealed ground-floor rooms", () => {

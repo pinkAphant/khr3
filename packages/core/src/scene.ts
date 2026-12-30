@@ -351,8 +351,12 @@ function readSceneInternal<TBody = unknown, TJoint = unknown>(
       const standaloneTrigger =
         trigger && "geometry" in trigger && !claimedByCompound.has(index) ? trigger : undefined;
       if (collider || standaloneTrigger) {
-        const scale = node.getWorldScale(new Vector3());
-        if (scale.lengthSq() > 0) {
+        const e = node.matrixWorld.elements;
+        const sx = Math.hypot(e[0]!, e[1]!, e[2]!);
+        const sy = Math.hypot(e[4]!, e[5]!, e[6]!);
+        const sz = Math.hypot(e[8]!, e[9]!, e[10]!);
+        if (sx > 1e-6 && sy > 1e-6 && sz > 1e-6) {
+          const scale = node.getWorldScale(new Vector3());
           const pose = { ...local(owner, node), scale, name: node.name, index };
           if (collider) owner.colliders.push({ ...pose, data: collider, sensor: false });
           if (standaloneTrigger) owner.colliders.push({ ...pose, data: standaloneTrigger, sensor: true });
@@ -518,6 +522,7 @@ export function extractColliderBuffers<TBody, TJoint>(
       }
     }
     for (const child of part.children) {
+      if (asset.parser.associations.get(child)?.nodes !== undefined) continue;
       const error = collect(child, transform.clone().multiply(child.matrix));
       if (error) return error;
     }

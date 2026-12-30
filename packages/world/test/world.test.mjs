@@ -606,7 +606,7 @@ test("12. Open-terminal road & river grading tapers cleanly without flat pavemen
   const cols = 61, rows = 61, spacing = 1;
   const tile = { originX: -30, originZ: -30, columns: cols, rows, spacing, heights: new Float32Array(cols * rows) };
   const deadEnd = connectRoad([[-3, 4, -5], [3, 4, -5]], [[-3, 4, 10], [3, 4, 10]]);
-  gradeTerrainAlongRoad(tile, deadEnd, { shoulderWidth: 2, maxSlope: 1, padCellDiagonal: false });
+  gradeTerrainAlongRoad(tile, deadEnd, { shoulderWidth: 2, maxEmbankmentSlope: 0.45, padCellDiagonal: false });
   // Directly past terminal s = length (z = 12, 2 m beyond z = 10), flat pavement height (4.0) is NOT held as a semicircular pad (unclamped radial dist=2 <= halfWidth=3 would leave height=4.000); instead it slopes monotonically down along the quintic shoulder ramp (dynamicRun = 2 + 3.92/0.45 = 10.71 m, ending at z ≈ 20.7)
   assert.ok(height(tile, 0, 12) < 3.85 && height(tile, 0, 17) < 1.0, `Expected shoulder slope past terminal z=10, got z12=${height(tile, 0, 12)}, z17=${height(tile, 0, 17)}`);
   assert.equal(height(tile, 0, 22), 0);

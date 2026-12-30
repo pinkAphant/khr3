@@ -1455,3 +1455,45 @@ test("cad 15: <KhrCad /> composes JSX children, retains last valid scene on onDi
 
   await sim.unmount();
 });
+
+test("cad 16: ternary short-circuits untaken branch, extreme gearProfile stays manifold, displaceGeometry welds split-vertex seams, and geometryVolumeAndCom handles non-indexed meshes", () => {
+  assert.equal(cadPkg.evalCadExpr("x > 0 ? 1 / x : 0", { x: 0 }), 0);
+  assert.equal(cadPkg.evalCadExpr("x >= 0 ? sqrt(x) : -1", { x: -4 }), -1);
+
+  const extremeGear = profileSolid({
+    name: "ExtremeGear",
+    depthM: 0.05,
+    densityKgM3: 1000,
+    profile: { kind: "polygon", ...cadPkg.gearProfile({ teeth: 3, moduleM: 0.1, pressureAngleDeg: 40, boreM: 0.02 }) },
+  });
+  const gDiag = analyzeGeometry(extremeGear.geometry);
+  assert.equal(gDiag.boundaryEdgeKeys.length, 0);
+  assert.equal(gDiag.nonManifoldEdgeKeys.length, 0);
+  assert.ok(gDiag.signedVolume > 0);
+
+  // BoxGeometry has split vertices at corners; displaceGeometry must move coincident vertices identically (zero cracks)
+  const box = new THREE.BoxGeometry(1, 1, 1, 2, 2, 2);
+  cadPkg.displaceGeometry(box, { amount: 0.08, frequency: 2.5, octaves: 3, seed: 7 });
+  const pos = box.getAttribute("position");
+  const norm = box.getAttribute("normal");
+  assert.ok(norm && norm.count === pos.count);
+  // Check that vertices sharing the same original corner stayed welded after displacement
+  const freshBox = new THREE.BoxGeometry(1, 1, 1, 2, 2, 2);
+  const fPos = freshBox.getAttribute("position");
+  const byOrig = new Map();
+  for (let i = 0; i < fPos.count; i++) {
+    const k = `${fPos.getX(i).toFixed(4)},${fPos.getY(i).toFixed(4)},${fPos.getZ(i).toFixed(4)}`;
+    const cur = [pos.getX(i), pos.getY(i), pos.getZ(i)];
+    if (byOrig.has(k)) {
+      const prev = byOrig.get(k);
+      assert.ok(Math.hypot(cur[0] - prev[0], cur[1] - prev[1], cur[2] - prev[2]) < 1e-6, `Split seam cracked at ${k}`);
+    } else {
+      byOrig.set(k, cur);
+    }
+  }
+
+  // Non-indexed geometryVolumeAndCom must return exact box volume (not 0)
+  const nonIndexed = new THREE.BoxGeometry(2, 3, 4).toNonIndexed();
+  const vc = cadPkg.geometryVolumeAndCom(nonIndexed);
+  assert.ok(Math.abs(vc.volume - 24) < 1e-5, `Expected non-indexed volume=24, got ${vc.volume}`);
+});

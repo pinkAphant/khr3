@@ -7,7 +7,7 @@
  * Manual placement and procedural auto-furnishing execute the exact same `canPlaceFurnishing` query.
  */
 import type { PlacedAperture } from "./footprint.js";
-import { canonicalEdgeKey, type PlacementIndex } from "./piecePlacement.js";
+import { canonicalEdgeKey, exactVecKey, type PlacementIndex } from "./piecePlacement.js";
 import { resolveConditionalPieces } from "./conditional.js";
 import {
     type AperturePieceKind,
@@ -48,6 +48,7 @@ import {
     obbsOverlap3D,
     poseFromYaw,
     quatFromAxisAngle,
+    quatNormalize,
     quatRotateVec,
     transformVolumeSpec,
 } from "./volumes.js";
@@ -400,12 +401,12 @@ export function extractBuildingRooms(index: PlacementIndex, scale?: C12Scale): B
             p.kind === "HalfWall" ||
             p.kind === "Doorway" ||
             p.kind === "WindowWall" ||
-            p.kind === "WallFrame"
+            p.kind === "WallFrame" ||
+            p.kind === "RoofGable"
         ) {
             edgePieceByKey.set(canonicalEdgeKey(p.pose.pos, p.pose.yaw), p.kind);
         } else if (p.kind === "Stairs") {
-            const pf = poseToFloat(p.pose, sc);
-            stairKeySet.add(`${pf.position[0].toFixed(3)},${pf.position[1].toFixed(3)},${pf.position[2].toFixed(3)}`);
+            stairKeySet.add(exactVecKey(p.pose.pos));
         }
     }
 
@@ -429,7 +430,7 @@ export function extractBuildingRooms(index: PlacementIndex, scale?: C12Scale): B
                 mid: c12ToMeters(s.mid, sc),
                 outwardYaw: s.yaw,
             }));
-        const sKey = `${pf.position[0].toFixed(3)},${pf.position[1].toFixed(3)},${pf.position[2].toFixed(3)}`;
+        const sKey = exactVecKey(piece.pose.pos);
         return {
             idx,
             piece,
@@ -808,13 +809,28 @@ export function mountAperture<ItemId extends string = string>(
     }
     const pf = poseToFloat(aperture.pose, interior.scale);
     const pose: RigidPose3 = { position: pf.position, quaternion: pf.quaternion };
-    const swingSign = options.swingSign ?? chooseInwardSwingSign(interior.rooms, aperture.pose, interior.scale);
+    const preferredSwing = options.swingSign ?? chooseInwardSwingSign(interior.rooms, aperture.pose, interior.scale);
     const dropHeight = aperture.kind === "LadderHatch" || aperture.kind === "LadderHatchTriangle"
         ? measureDropBelowHatch(interior.rooms, pf.position, interior.scale.moduleMeters)
         : undefined;
-    const spec = options.spec ?? apertureVolumeSpec(aperture.kind, swingSign, interior.scale, dropHeight);
+    const candidateSwings: readonly (1 | -1)[] =
+        options.swingSign !== undefined || options.spec !== undefined
+            ? [preferredSwing]
+            : [preferredSwing, (preferredSwing === 1 ? -1 : 1) as 1 | -1];
 
-    const check = canPlaceFurnishing(interior, spec, pose, { requireSupport: false });
+    let swingSign: 1 | -1 = preferredSwing;
+    let spec: PlaceableVolumeSpec = options.spec ?? apertureVolumeSpec(aperture.kind, swingSign, interior.scale, dropHeight);
+    let check = canPlaceFurnishing(interior, spec, pose, { requireSupport: false });
+    if (!check.ok && candidateSwings.length > 1) {
+        const altSwing = candidateSwings[1]!;
+        const altSpec = apertureVolumeSpec(aperture.kind, altSwing, interior.scale, dropHeight);
+        const altCheck = canPlaceFurnishing(interior, altSpec, pose, { requireSupport: false });
+        if (altCheck.ok) {
+            swingSign = altSwing;
+            spec = altSpec;
+            check = altCheck;
+        }
+    }
     if (!check.ok) {
         return { ok: false, reason: check.reason };
     }
@@ -908,12 +924,8 @@ export function canPlaceFurnishing<ItemId extends string = string>(
             if (host.id === options.ignoreItemId) continue;
             for (const surf of host.spec.surfaces ?? []) {
                 if (hostSurfaceName && surf.name !== hostSurfaceName) continue;
-                const invHostQ: QuatTuple = [
-                    -host.pose.quaternion[0],
-                    -host.pose.quaternion[1],
-                    -host.pose.quaternion[2],
-                    host.pose.quaternion[3],
-                ];
+                const hq = quatNormalize(host.pose.quaternion);
+                const invHostQ: QuatTuple = [-hq[0], -hq[1], -hq[2], hq[3]];
                 const halfSW = surf.sizeXZ[0] * 0.5 + 1e-3;
                 const halfSD = surf.sizeXZ[1] * 0.5 + 1e-3;
                 const scx = surf.centerXZ?.[0] ?? 0;
@@ -1216,14 +1228,14 @@ export function furnishBuilding<
                 } else {
                     for (const cell of room.cells) {
                         if (cell.hasStairs) continue;
-                        if (anchor === "center") {
+                        if (anchor === "center" || anchor === "floor") {
                             for (const k of [0, 1, 2, 3]) {
                                 const yaw = yawToFloat(cell.pose.yaw) + (k * Math.PI) / 2;
                                 candidates.push({
                                     pose: poseForBaseCenter(cell.center[0], room.floorY, cell.center[2], yaw, base),
                                 });
                             }
-                            continue;
+                            if (anchor === "center") continue;
                         }
 
                         const isTri = isTriFloorCell(cell.kind);
@@ -1246,7 +1258,7 @@ export function furnishBuilding<
                             const tx = edge.inwardNormal[2];
                             const tz = -edge.inwardNormal[0];
                             const lateralSlides = anchor === "corner"
-                                ? [-maxSlide, maxSlide]
+                                ? (maxSlide > 1e-6 ? [-maxSlide, maxSlide] : [0])
                                 : maxSlide > 0.25
                                     ? [0, -maxSlide * 0.55, maxSlide * 0.55, -maxSlide * 0.9, maxSlide * 0.9]
                                     : [0];

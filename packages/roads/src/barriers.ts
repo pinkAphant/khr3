@@ -395,14 +395,32 @@ function seamOnRoad(road: BarrierRoadLike, seam: { s: number; pos: readonly [num
     return dist3(sample.pos, seam.pos) <= 0.05;
 }
 
-/** Station ranges this road gives up to each junction mouth. */
-export function roadJunctionGaps(road: BarrierRoadLike, junctions: readonly BarrierJunction[]): StationRange[] {
+/** Station ranges this road gives up to each junction mouth. Pass `side` to omit gaps on the uninterrupted shoulder of a T-junction. */
+export function roadJunctionGaps(
+    road: BarrierRoadLike,
+    junctions: readonly BarrierJunction[],
+    side?: BarrierSide,
+): StationRange[] {
     requireRoad(road);
     const raw: StationRange[] = [];
     for (const junction of junctions) {
         const link = junction?.link;
         if (!link || (link.host !== road && link.branch !== road)) continue;
-        const mine = (junction.seams ?? []).filter(seam => seamOnRoad(road, seam));
+        const seams = junction.seams ?? [];
+        const mine = seams.filter(seam => seamOnRoad(road, seam));
+        if (side && link.host === road && mine.length >= 2) {
+            const otherSeams = seams.filter(seam => !seamOnRoad(road, seam));
+            if (otherSeams.length > 0) {
+                const hostSec = road.at(clamp(link.hostS, 0, road.length));
+                const sign = side === "left" ? 1 : -1;
+                const opensThisSide = otherSeams.some(seam => {
+                    const dx = seam.pos[0] - hostSec.pos[0];
+                    const dz = seam.pos[2] - hostSec.pos[2];
+                    return (dx * hostSec.left[0] + dz * hostSec.left[2]) * sign > 0;
+                });
+                if (!opensThisSide) continue;
+            }
+        }
         if (mine.length >= 2) {
             const stations = mine.map(seam => clamp(seam.s, 0, road.length)).sort((a, b) => a - b);
             raw.push({ from: stations[0], to: stations[stations.length - 1] });
@@ -415,9 +433,14 @@ export function roadJunctionGaps(road: BarrierRoadLike, junctions: readonly Barr
     return normalizeGaps(road.length, raw, !!road.closed).map(([from, to]) => ({ from, to }));
 }
 
-function combinedGaps(road: BarrierRoadLike, gaps: readonly StationRange[] | undefined, junctions: readonly BarrierJunction[] | undefined) {
+function combinedGaps(
+    road: BarrierRoadLike,
+    gaps: readonly StationRange[] | undefined,
+    junctions: readonly BarrierJunction[] | undefined,
+    side?: BarrierSide,
+) {
     const listed = gaps ?? [];
-    const cut = junctions?.length ? roadJunctionGaps(road, junctions) : [];
+    const cut = junctions?.length ? roadJunctionGaps(road, junctions, side) : [];
     return normalizeGaps(road.length, [...listed, ...cut], !!road.closed);
 }
 
@@ -546,8 +569,6 @@ export function extrudeRoadWall(road: BarrierRoadLike, options: ExtrudeRoadWallO
         if (!(options.step > 0) || road.length / options.step > 2_000_000)
             throw new RangeError("wall step must be a positive finite spacing");
     }
-    const gaps = combinedGaps(road, options.gaps, options.junctions);
-    const spans = wallSpans(road, gaps);
     const positions: number[] = [];
     const normals: number[] = [];
     const uvs: number[] = [];
@@ -612,6 +633,7 @@ export function extrudeRoadWall(road: BarrierRoadLike, options: ExtrudeRoadWallO
     }
 
     for (const side of sides) {
+        const spans = wallSpans(road, combinedGaps(road, options.gaps, options.junctions, side));
         const probe = crossSection(road, sampleAt(road, 0));
         const sign = side === "left" ? 1 : -1;
         const mirror = dot3(
@@ -793,7 +815,7 @@ function posesOverlap(a: Pose, b: Pose, halfLen: number, halfLat: number): boole
     return footprintsOverlap(footprint(a, halfLen, halfLat), footprint(b, halfLen, halfLat));
 }
 
-function pruneOverlaps(poses: Pose[], halfLen: number, halfLat: number, cell: number): Pose[] {
+function pruneOverlaps(poses: Pose[], halfLen: number, halfLat: number, halfUp: number, cell: number): Pose[] {
     const grid = new Map<string, number[]>();
     const kept: Pose[] = [];
     const key = (ix: number, iz: number) => ix + ":" + iz;
@@ -806,7 +828,10 @@ function pruneOverlaps(poses: Pose[], halfLen: number, halfLat: number, cell: nu
                 const bucket = grid.get(key(ix + dx, iz + dz));
                 if (!bucket) continue;
                 for (const index of bucket) {
-                    if (posesOverlap(kept[index], pose, halfLen, halfLat)) {
+                    if (
+                        Math.abs(kept[index].position[1] - pose.position[1]) < 2 * halfUp &&
+                        posesOverlap(kept[index], pose, halfLen, halfLat)
+                    ) {
                         hit = true;
                         break;
                     }
@@ -838,12 +863,12 @@ export function placeRoadBarriers(road: BarrierRoadLike, options: PlaceRoadBarri
         throw new RangeError("collision length exceeds the module length");
     const outward = options.outward ?? halfLat;
     requireFinite("outward", outward);
-    const gaps = combinedGaps(road, options.gaps, options.junctions);
     const closed = !!road.closed;
     const poses: Pose[] = [];
     const hop = Math.min(Math.max(moduleLength * 0.25, 0.25), 1);
 
     for (const side of sides) {
+        const gaps = combinedGaps(road, options.gaps, options.junctions, side);
         let start = 0;
         let guard = 0;
         const limit = Math.ceil(road.length / hop) + 16;
@@ -910,5 +935,5 @@ export function placeRoadBarriers(road: BarrierRoadLike, options: PlaceRoadBarri
     }
 
     const cell = Math.max(moduleLength + halfLat * 2, 1);
-    return pruneOverlaps(poses, halfLen, halfLat, cell).map(({ tangent: _tangent, left: _left, ...placement }) => placement);
+    return pruneOverlaps(poses, halfLen, halfLat, halfUp, cell).map(({ tangent: _tangent, left: _left, ...placement }) => placement);
 }

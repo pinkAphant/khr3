@@ -175,7 +175,7 @@ function encodeJoint(j: NonNullable<KhrExportNodeSpec["joint"]>, name: string): 
     }
     return { limits: [{ linearAxes: [0, 1, 2], min: 0, max: 0 }, { angularAxes: [0, 1, 2], min: 0, max: 0 }] };
   }
-  if (kind === "generic" || kind === "spherical" || isKhrLimitArray(j.limits)) {
+  if (kind === "generic" || kind === "spherical") {
     if (j.limits && !isKhrLimitArray(j.limits)) throw new KhrValidationError(`${kind} joint on "${name}" needs KHR limits[]`);
     const raw = (j.limits ?? []).map((lim) => validateLimit(lim, `joint.limits on "${name}"`));
     const limits = kind === "spherical" ? [{ linearAxes: [0, 1, 2], min: 0, max: 0 }, ...raw] : raw;
@@ -187,6 +187,9 @@ function encodeJoint(j: NonNullable<KhrExportNodeSpec["joint"]>, name: string): 
       return encodeDrive(d, type, d.axis, name);
     });
     return { ...(limits.length ? { limits } : {}), ...(encodedDrives.length ? { drives: encodedDrives } : {}) };
+  }
+  if (isKhrLimitArray(j.limits)) {
+    throw new KhrValidationError(`${kind} joint on "${name}" expects [min, max] tuple limits, not KHR limits[]`);
   }
 
   const { primary: ax } = normalizeAxis(j.axis ?? [1, 0, 0], name);
