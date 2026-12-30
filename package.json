@@ -8,8 +8,8 @@
   "workspaces": [
     "packages/core",
     "packages/c12",
-    "packages/r3f",
     "packages/cad",
+    "packages/r3f",
     "packages/roads",
     "packages/world"
   ],

@@ -1,4 +1,5 @@
-import { KhrScene, type KhrParsedAsset } from "@khr3/r3f";
+import type { KhrParsedAsset } from "./types.js";
+import { KhrScene } from "./KhrGlb.js";
 import { useAfterPhysicsStep, useRapier } from "@pinkaphant/react-three-rapier";
 import { type ThreeElements, type ThreeEvent, useFrame, useThree } from "@react-three/fiber";
 import { type ReactNode, useCallback, useEffect, useMemo, useRef, useState } from "react";
@@ -14,16 +15,16 @@ import {
   Quaternion,
   Vector3,
 } from "three";
-import { isSharedCadMaterial } from "../assembly.js";
-import { dragCadParam } from "../authoring.js";
 import {
   compileCadDocument,
+  dragCadParam,
+  isSharedCadMaterial,
   type CompiledCadDocument,
   type CompiledCadJointInfo,
+  type KhrCadDocument,
   type ResolvedCadBreakaway,
   type ResolvedCadLandmark,
-} from "../compiler.js";
-import type { KhrCadDocument } from "../schema.js";
+} from "@khr3/cad";
 
 const _up = new Vector3(0, 1, 0);
 const _p1 = new Vector3();

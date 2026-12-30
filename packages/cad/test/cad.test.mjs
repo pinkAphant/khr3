@@ -23,7 +23,7 @@ import {
   sectionSuperellipse,
   sweepSolid,
 } from "../dist/index.js";
-import { KhrCad } from "../dist/react/index.js";
+import { KhrCad } from "../../r3f/dist/index.js";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 
@@ -104,7 +104,7 @@ const HINGED_CHEST_DOC = {
   ],
 };
 
-test("cad 1: headless @khr3/cad has zero React/Rapier/DOM imports, and @khr3/cad/react avoids root @react-three/drei barrel", () => {
+test("cad 1: headless @khr3/cad has zero React/Rapier/DOM imports, and @khr3/r3f KhrCad avoids @react-three/drei", () => {
   assert.equal(typeof cadPkg.compileCadDocument, "function");
   assert.equal(typeof KhrCad, "function");
 
@@ -118,12 +118,9 @@ test("cad 1: headless @khr3/cad has zero React/Rapier/DOM imports, and @khr3/cad
     assert.ok(!code.includes("rapier"), `headless ${entry} must not reference rapier`);
   }
 
-  const reactDir = path.join(distDir, "react");
-  for (const entry of fs.readdirSync(reactDir)) {
-    if (!entry.endsWith(".js")) continue;
-    const code = fs.readFileSync(path.join(reactDir, entry), "utf8");
-    assert.ok(!code.includes("@react-three/drei"), `react/${entry} must not import broken @react-three/drei barrel`);
-  }
+  const r3fCadPath = path.join(__dirname, "../../r3f/dist/KhrCad.js");
+  const code = fs.readFileSync(r3fCadPath, "utf8");
+  assert.ok(!code.includes("@react-three/drei"), "r3f/dist/KhrCad.js must not import @react-three/drei");
 });
 
 test("cad 2: hollowBox, profileSolid (Hertel-Mehlhorn + c12 annulus), and mitered panelSolid satisfy watertight 2-manifold and zero-overlap invariants", () => {

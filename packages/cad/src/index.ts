@@ -95,6 +95,7 @@ export {
   attachColliders,
   createKhrAsset,
   getColliderOnlyMaterial,
+  isSharedCadMaterial,
   type AttachCollidersOptions,
   type KhrAssetBodyOptions,
   type KhrAssetBuilder,

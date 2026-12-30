@@ -37,6 +37,7 @@
     "prepack": "npm run build"
   },
   "dependencies": {
+    "@khr3/cad": "^0.30.0",
     "@khr3/core": "^0.30.0"
   },
   "peerDependencies": {
