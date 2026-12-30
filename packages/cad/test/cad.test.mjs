@@ -1191,3 +1191,139 @@ test("cad 10: explicit mass scales mixed-density inertia tensor and nested mirro
     );
   }
 });
+
+function solidBounds(solid, name, extra = {}) {
+  const compiled = compileCadDocument({ name: "Doc", ...extra, bodies: [{ id: "Body", solids: [solid] }] });
+  compiled.scene.updateMatrixWorld(true);
+  const mesh = compiled.scene.getObjectByName(name);
+  const box = new THREE.Box3().setFromObject(mesh, true);
+  return { compiled, mesh, min: box.min.toArray(), max: box.max.toArray() };
+}
+
+function assertNear(actual, expected, label, eps = 1e-5) {
+  assert.equal(actual.length, expected.length, label);
+  actual.forEach((v, i) => assert.ok(Math.abs(v - expected[i]) <= eps, `${label}: expected ${expected}, got ${actual}`));
+}
+
+test("cad 11: twist spins a solid in place about its own axis wherever the solid is placed", () => {
+  const twisted = (placement) => ({
+    kind: "profile",
+    name: "Bar",
+    depth: 1,
+    profile: { kind: "polygon", outline: [[-0.1, -0.05], [0.1, -0.05], [0.1, 0.05], [-0.1, 0.05]] },
+    deform: { twistDeg: 90, twistAxis: "z" },
+    ...placement,
+  });
+  const home = solidBounds(twisted({}), "Bar");
+  const moved = solidBounds(twisted({ at: [2, 0, 0] }), "Bar");
+  assertNear(moved.min, [home.min[0] + 2, home.min[1], home.min[2]], "moved min");
+  assertNear(moved.max, [home.max[0] + 2, home.max[1], home.max[2]], "moved max");
+
+  // A quarter turn about +Y carries the twist axis from local +Z onto +X.
+  const turned = solidBounds(twisted({ quat: [0, Math.SQRT1_2, 0, Math.SQRT1_2] }), "Bar");
+  assertNear(turned.max, [home.max[2], home.max[1], home.max[0]], "turned max");
+});
+
+test("cad 12: repeat and mirror place panel solids", () => {
+  const surfaces = {
+    s: { positions: [[1, 0, 0], [2, 0, 0], [2, 1, 0], [1, 1, 0]], triangles: [[0, 1, 2], [0, 2, 3]], faceTags: ["t", "t"] },
+  };
+  const panel = { kind: "panel", name: "Skin", surface: "s", tag: "t", thickness: 0.1 };
+  const repeated = { kind: "repeat", mode: "linear", count: 2, step: [5, 0, 0], solid: panel };
+  assertNear(solidBounds(repeated, "Skin_0", { surfaces }).min, [1, 0, -0.1], "first panel");
+  assertNear(solidBounds(repeated, "Skin_1", { surfaces }).min, [6, 0, -0.1], "second panel");
+  const mirrored = solidBounds({ kind: "mirror", axis: "x", solid: panel }, "Skin_Mx", { surfaces });
+  assertNear(mirrored.min, [-2, 0, -0.1], "mirrored panel min");
+  assertNear(mirrored.max, [-1, 1, 0], "mirrored panel max");
+});
+
+test("cad 13: mirror reflects asymmetric shapes, their winding, and their colliders", () => {
+  const wedge = {
+    kind: "profile",
+    name: "Wedge",
+    depth: 0.2,
+    at: [1, 0, 0],
+    profile: { kind: "polygon", outline: [[0, 0], [1, 0], [0, 1]] },
+  };
+  const { compiled, mesh, min, max } = solidBounds({ kind: "mirror", axis: "x", solid: wedge }, "Wedge_Mx");
+  assertNear(min, [-2, 0, -0.1], "wedge min");
+  assertNear(max, [-1, 1, 0.1], "wedge max");
+  const xAtTop = (points) => {
+    for (let i = 0; i < points.length; i += 3) if (Math.abs(points[i + 1] - 1) < 1e-6) return points[i];
+  };
+  assert.ok(Math.abs(xAtTop(mesh.geometry.getAttribute("position").array) + 1) < 1e-6, "tall edge stays on the inner side");
+  assert.ok(analyzeGeometry(mesh.geometry).signedVolume > 0, "faces still point outward");
+  const hulls = [];
+  compiled.scene.traverse((o) => o.name.startsWith("Wedge_Mx_Cell") && hulls.push(o));
+  assert.equal(hulls.length, 1);
+  assert.ok(Math.abs(xAtTop(hulls[0].geometry.getAttribute("position").array) + 1) < 1e-6, "collider is reflected too");
+
+  const tray = { kind: "hollowBox", name: "Tray", size: [1, 1, 1], thickness: 0.1, open: "+x", at: [2, 0, 0] };
+  const trayRun = solidBounds({ kind: "mirror", axis: "x", keepOriginal: false, solid: tray }, "Tray_Mx");
+  const slabX = trayRun.compiled.specs
+    .filter((s) => s.collider?.shape?.type === "box" && Math.abs(s.collider.shape.size[0] - 0.1) < 1e-9)
+    .map((s) => s.node.position.x);
+  assertNear(slabX, [-1.55], "tray base slab sits opposite its -x opening");
+
+  const cone = { kind: "cylinder", name: "Cone", height: 1, radiusBottom: 0.5, radiusTop: 0.2, at: [0, 2, 0] };
+  const coneRun = solidBounds({ kind: "mirror", axis: "y", keepOriginal: false, solid: cone }, "Cone_My");
+  const { shape } = coneRun.compiled.specs.find((s) => s.nodeName === "Cone_My").collider;
+  assert.deepEqual([shape.radiusBottom, shape.radiusTop], [0.2, 0.5], "taper flips with a vertical mirror");
+});
+
+test("cad 14: <KhrCad /> handles and joint gizmos follow a transformed group, and drags stay in scale", async () => {
+  const document = {
+    name: "Rig",
+    params: [
+      { id: "len", label: "Length", unit: "m", default: 1, min: 0.5, max: 4, step: 0.01, handle: { frame: "Arm", position: [0.5, 0, 0], tangent: [1, 0, 0] } },
+    ],
+    bodies: [
+      { id: "Post", at: [0, 1, 0], motion: "fixed", solids: [{ kind: "box", size: [0.2, 0.2, 0.2] }] },
+      {
+        id: "Arm",
+        at: [0, 1, 0],
+        motion: { mass: 1 },
+        solids: [{ kind: "box", size: ["$len", 0.1, 0.1] }],
+        joint: { parent: "Post", kind: "fixed", anchor: { worldPivot: [0, 1, 0], worldAxis: [0, 1, 0] }, enableCollision: false },
+      },
+    ],
+  };
+  for (const { simulate, scale } of [{ simulate: true, scale: 1 }, { simulate: false, scale: 2 }]) {
+    const changes = [];
+    const sim = await mountPhysics([
+      createElement(KhrCad, {
+        document,
+        simulate,
+        scale,
+        position: [10, 0, 0],
+        rotation: [0, 0, Math.PI / 2],
+        onChange: (_next, patch) => changes.push(patch.len),
+      }),
+    ]);
+    await sim.advance(3);
+
+    // Roll 90 deg maps group-local (x, y, 0) onto (10 - y * scale, x * scale, 0).
+    const pin = sim.renderer.scene.findByProps({ name: "KhrCadHandle_len" });
+    const handle = pin.instance.getWorldPosition(new THREE.Vector3()).toArray();
+    assertNear(handle, [10 - scale, 0.5 * scale, 0], "handle world position", 0.02);
+
+    const gizmo = sim.renderer.scene.findByType("LineSegments").instance;
+    gizmo.updateWorldMatrix(true, false);
+    const pos = gizmo.geometry.getAttribute("position");
+    const mid = new THREE.Vector3().fromBufferAttribute(pos, 0).add(new THREE.Vector3().fromBufferAttribute(pos, 1)).multiplyScalar(0.5);
+    assertNear(mid.applyMatrix4(gizmo.matrixWorld).toArray(), [10 - scale, 0, 0], "gizmo world pivot", 0.02);
+
+    // Dragging the pin by 0.25 group units changes the length by 0.25 whatever the group scale.
+    const event = (dy) => ({
+      stopPropagation() {},
+      pointerId: 1,
+      target: {},
+      ray: new THREE.Ray(new THREE.Vector3(handle[0], handle[1] + dy, 5), new THREE.Vector3(0, 0, -1)),
+    });
+    await act(async () => pin.props.onPointerDown(event(0)));
+    await act(async () => sim.renderer.scene.findByProps({ name: "KhrCadHandle_len" }).props.onPointerMove(event(0.25 * scale)));
+    assert.equal(changes.length, 1);
+    assert.ok(Math.abs(changes[0] - 1.25) < 0.011, `dragged length ${changes[0]}`);
+    await sim.unmount();
+  }
+});

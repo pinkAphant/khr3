@@ -398,50 +398,94 @@ function evalProfile(profile: SolidProfileExpr, env: Readonly<Record<string, num
   }
 }
 
-function applyDeform(
+/**
+ * Finishes a payload built around its own origin: twists it in place, then reflects and poses it into the
+ * body frame, then displaces its surface. A deformed solid collides as its final triangle mesh.
+ */
+function placeSolid(
   payload: KhrCadSolidPayload,
-  deform: KhrCadDeformExpr | undefined,
-  env: Readonly<Record<string, number>>,
-  density: number,
+  at: Vec3,
+  quat: Quat,
+  sign: MirrorSign,
+  deform?: KhrCadDeformExpr,
+  env: Readonly<Record<string, number>> = {},
+  density = 0,
   colliderMaterial?: KhrCadColliderMaterial,
 ): KhrCadSolidPayload {
-  if (!deform) return payload;
-  let changed = false;
-  if (deform.twistDeg !== undefined) {
-    twistGeometry(payload.geometry, evalCadExpr(deform.twistDeg, env), deform.twistAxis ?? "z");
-    changed = true;
+  const { geometry } = payload;
+  if (deform?.twistDeg !== undefined) {
+    twistGeometry(geometry, evalCadExpr(deform.twistDeg, env), deform.twistAxis ?? "z");
   }
-  if (deform.displace) {
-    displaceGeometry(payload.geometry, {
-      amount: evalCadExpr(deform.displace.amount, env),
-      frequency: deform.displace.frequency !== undefined ? evalCadExpr(deform.displace.frequency, env) : undefined,
-      octaves: deform.displace.octaves !== undefined ? Math.round(evalCadExpr(deform.displace.octaves, env)) : undefined,
-      seed: deform.displace.seed !== undefined ? Math.round(evalCadExpr(deform.displace.seed, env)) : undefined,
+
+  const rot = new Quaternion(...quat).normalize();
+  const offset = new Vector3(...at);
+  const placePoint = (p: Vec3): Vec3 => {
+    const v = new Vector3(...mirrorVec3(p, sign)).applyQuaternion(rot).add(offset);
+    return [v.x, v.y, v.z];
+  };
+  const placeVertices = (src: ArrayLike<number>): Float32Array => {
+    const out = new Float32Array(src.length);
+    for (let i = 0; i < src.length; i += 3) out.set(placePoint([src[i]!, src[i + 1]!, src[i + 2]!]), i);
+    return out;
+  };
+  const reflected = sign[0] * sign[1] * sign[2] < 0;
+  const placeIndices = (src: Uint32Array): Uint32Array => {
+    const out = new Uint32Array(src);
+    if (reflected) for (let i = 0; i + 2 < out.length; i += 3) [out[i + 1], out[i + 2]] = [out[i + 2]!, out[i + 1]!];
+    return out;
+  };
+
+  const position = geometry.getAttribute("position");
+  position.array.set(placeVertices(position.array));
+  position.needsUpdate = true;
+  if (geometry.index) {
+    geometry.index.array.set(placeIndices(new Uint32Array(geometry.index.array)));
+    geometry.index.needsUpdate = true;
+  }
+  if (deform?.displace) {
+    const d = deform.displace;
+    displaceGeometry(geometry, {
+      amount: evalCadExpr(d.amount, env),
+      frequency: d.frequency !== undefined ? evalCadExpr(d.frequency, env) : undefined,
+      octaves: d.octaves !== undefined ? Math.round(evalCadExpr(d.octaves, env)) : undefined,
+      seed: d.seed !== undefined ? Math.round(evalCadExpr(d.seed, env)) : undefined,
     });
-    changed = true;
   }
-  if (!changed) return payload;
-  const { volume, centerOfMass } = geometryVolumeAndCom(payload.geometry);
-  const posArr = payload.geometry.getAttribute("position").array as Float32Array;
-  const idxArr = payload.geometry.index?.array;
-  const baseName = payload.name ?? "Deformed";
-  const colliders = idxArr
-    ? [
-        {
-          shape: {
-            type: "trimesh" as const,
-            vertices: new Float32Array(posArr),
-            indices: new Uint32Array(idxArr),
-            meshNodeName: `${baseName}_Trimesh`,
-          },
-          localPosition: [0, 0, 0] as Vec3,
-          localQuaternion: [0, 0, 0, 1] as Quat,
-          density,
-          ...colliderMaterial,
-        },
-      ]
-    : payload.colliders;
-  return { ...payload, colliders, volume, centerOfMass, mass: volume * density };
+  geometry.computeBoundingBox();
+  geometry.computeBoundingSphere();
+
+  if (geometry.index && (deform?.twistDeg !== undefined || deform?.displace)) {
+    const { volume, centerOfMass } = geometryVolumeAndCom(geometry);
+    const trimesh = {
+      shape: {
+        type: "trimesh" as const,
+        vertices: new Float32Array(position.array),
+        indices: new Uint32Array(geometry.index.array),
+        meshNodeName: `${payload.name ?? "Deformed"}_Trimesh`,
+      },
+      localPosition: [0, 0, 0] as Vec3,
+      localQuaternion: [0, 0, 0, 1] as Quat,
+      density,
+      ...colliderMaterial,
+    };
+    return { ...payload, colliders: [trimesh], volume, centerOfMass, mass: volume * density };
+  }
+
+  const colliders = payload.colliders.map((col) => {
+    const { shape } = col;
+    // Solid builders bake mesh colliders into the solid's own frame; analytic boxes and cylinders carry a pose.
+    if (shape.type === "convexHull") return { ...col, shape: { ...shape, vertices: placeVertices(shape.vertices) } };
+    if (shape.type === "trimesh") {
+      return { ...col, shape: { ...shape, vertices: placeVertices(shape.vertices), indices: placeIndices(shape.indices) } };
+    }
+    const q = rot.clone().multiply(new Quaternion(...mirrorQuat(col.localQuaternion ?? [0, 0, 0, 1], sign))).normalize();
+    return {
+      ...col,
+      localPosition: placePoint(col.localPosition ?? [0, 0, 0]),
+      localQuaternion: [q.x, q.y, q.z, q.w] as Quat,
+    };
+  });
+  return { ...payload, colliders, centerOfMass: placePoint(payload.centerOfMass) };
 }
 
 function evalSweepSection(section: KhrCadSweepSectionExpr, env: Readonly<Record<string, number>>): Vec2[] {
@@ -824,14 +868,18 @@ export function compileCadDocument(
           const h = evalCadExpr(s.height, values);
           const rb = evalCadExpr(s.radiusBottom, values);
           const rt = s.radiusTop !== undefined ? evalCadExpr(s.radiusTop, values) : rb;
-          shape = { type: "cylinder", height: h, radiusBottom: rb, radiusTop: rt };
+          shape = mirrorSign[1] < 0
+            ? { type: "cylinder", height: h, radiusBottom: rt, radiusTop: rb }
+            : { type: "cylinder", height: h, radiusBottom: rb, radiusTop: rt };
           const rm = Math.max(rb, rt);
           halfExt = new Vector3(rm, h * 0.5, rm);
         } else {
           const h = evalCadExpr(s.height, values);
           const rb = evalCadExpr(s.radiusBottom, values);
           const rt = s.radiusTop !== undefined ? evalCadExpr(s.radiusTop, values) : rb;
-          shape = { type: "capsule", height: h, radiusBottom: rb, radiusTop: rt };
+          shape = mirrorSign[1] < 0
+            ? { type: "capsule", height: h, radiusBottom: rt, radiusTop: rb }
+            : { type: "capsule", height: h, radiusBottom: rb, radiusTop: rt };
           const rm = Math.max(rb, rt);
           halfExt = new Vector3(rm, h * 0.5 + rm, rm);
         }
@@ -852,17 +900,16 @@ export function compileCadDocument(
         const rawQuat: Quat = s.quat ? ([...s.quat] as Quat) : [0, 0, 0, 1];
         const { at, quat } = transformSolidPose(rawAt, rawQuat, xfPos, xfQuat, mirrorSign);
         const density = s.density !== undefined ? evalCadExpr(s.density, values) : bodyDensity;
-        const payload = hollowBoxSolid({
+        const rawPayload = hollowBoxSolid({
           name: partName ?? `${b.id}_Hollow_${idx}${nameSuffix}`,
           size,
           thickness,
           open: s.open,
-          at,
-          quat,
           ...(density !== undefined ? { densityKgM3: density } : {}),
           ...(partMat ? { material: partMat } : {}),
           ...(s.colliderMaterial ? { colliderMaterial: s.colliderMaterial } : {}),
         });
+        const payload = placeSolid(rawPayload, at, quat, mirrorSign);
         solids.push(payload);
         recordPart(
           partName,
@@ -881,12 +928,10 @@ export function compileCadDocument(
           depthM,
           densityKgM3: density,
           profile: evalProfile(s.profile, values),
-          at,
-          quat,
           ...(partMat ? { material: partMat } : {}),
           ...(s.colliderMaterial ? { colliderMaterial: s.colliderMaterial } : {}),
         });
-        const payload = applyDeform(rawPayload, s.deform, values, density, s.colliderMaterial);
+        const payload = placeSolid(rawPayload, at, quat, mirrorSign, s.deform, values, density, s.colliderMaterial);
         solids.push(payload);
         const posAttr = payload.geometry.getAttribute("position");
         const localQuat = new Quaternion(...quat).normalize();
@@ -911,14 +956,12 @@ export function compileCadDocument(
           profile: s.profile.map((pt) => evalVec2(pt, values)),
           segments: s.segments !== undefined ? Math.round(evalCadExpr(s.segments, values)) : undefined,
           angleDeg: s.angleDeg !== undefined ? evalCadExpr(s.angleDeg, values) : undefined,
-          at,
-          quat,
           densityKgM3: density,
           ...(s.colliderMode ? { colliderMode: s.colliderMode } : {}),
           ...(partMat ? { material: partMat } : {}),
           ...(s.colliderMaterial ? { colliderMaterial: s.colliderMaterial } : {}),
         });
-        const payload = applyDeform(rawPayload, s.deform, values, density, s.colliderMaterial);
+        const payload = placeSolid(rawPayload, at, quat, mirrorSign, s.deform, values, density, s.colliderMaterial);
         solids.push(payload);
         const bb = payload.geometry.boundingBox!;
         recordPart(partName, bb.getCenter(new Vector3()), new Quaternion(0, 0, 0, 1), bb.getSize(new Vector3()).multiplyScalar(0.5));
@@ -935,14 +978,12 @@ export function compileCadDocument(
           closed: s.closed ?? pathData.closed,
           frame: s.frame,
           twistDeg: s.twistDeg !== undefined ? evalCadExpr(s.twistDeg, values) : undefined,
-          at,
-          quat,
           densityKgM3: density,
           ...(s.colliderMode ? { colliderMode: s.colliderMode } : {}),
           ...(partMat ? { material: partMat } : {}),
           ...(s.colliderMaterial ? { colliderMaterial: s.colliderMaterial } : {}),
         });
-        const payload = applyDeform(rawPayload, s.deform, values, density, s.colliderMaterial);
+        const payload = placeSolid(rawPayload, at, quat, mirrorSign, s.deform, values, density, s.colliderMaterial);
         solids.push(payload);
         const bb = payload.geometry.boundingBox!;
         recordPart(partName, bb.getCenter(new Vector3()), new Quaternion(0, 0, 0, 1), bb.getSize(new Vector3()).multiplyScalar(0.5));
@@ -952,13 +993,15 @@ export function compileCadDocument(
         const thicknessM = evalCadExpr(s.thickness, values);
         const density = s.density !== undefined ? evalCadExpr(s.density, values) : (bodyDensity ?? 1000);
         const pSolid = panelSolid(surf, s.tag, thicknessM);
-        const payload = panelPayload(pSolid, {
+        const { at, quat } = transformSolidPose([0, 0, 0], [0, 0, 0, 1], xfPos, xfQuat, mirrorSign);
+        const rawPayload = panelPayload(pSolid, {
           name: partName ?? `${b.id}_${s.tag}${nameSuffix}`,
           pivot: bodyPos,
           densityKgM3: density,
           ...(partMat ? { material: partMat } : {}),
           ...(s.colliderMaterial ? { colliderMaterial: s.colliderMaterial } : {}),
         });
+        const payload = placeSolid(rawPayload, at, quat, mirrorSign);
         solids.push(payload);
         const bb = payload.geometry.boundingBox!;
         const c = bb.getCenter(new Vector3());

@@ -167,6 +167,30 @@ function smoothedDownhillDir(
     return [-gx * 0.5, -gz * 0.5];
 }
 
+/** Cuts every closed loop out of a path where it crosses its own earlier course (a meander cutoff). */
+function cutLoops2(pts: readonly Vec2[]): Vec2[] {
+    const out: Vec2[] = [pts[0]!];
+    for (let i = 1; i < pts.length; i++) {
+        const c = out[out.length - 1]!, d = pts[i]!;
+        const sx = d[0] - c[0], sz = d[1] - c[1];
+        for (let k = 0; k + 2 < out.length; k++) {
+            const a = out[k]!, b = out[k + 1]!;
+            const rx = b[0] - a[0], rz = b[1] - a[1];
+            const det = rx * sz - rz * sx;
+            if (Math.abs(det) < 1e-12) continue;
+            const t = ((c[0] - a[0]) * sz - (c[1] - a[1]) * sx) / det;
+            const u = ((c[0] - a[0]) * rz - (c[1] - a[1]) * rx) / det;
+            if (t < 0 || t > 1 || u < 0 || u > 1) continue;
+            // The earliest crossing along the old course removes the whole loop.
+            out.length = k + 1;
+            out.push([a[0] + rx * t, a[1] + rz * t]);
+            break;
+        }
+        out.push([d[0], d[1]]);
+    }
+    return out;
+}
+
 function smoothPolyline2(pts: readonly Vec2[], passes: number): Vec2[] {
     let cur = pts.map(([x, z]): Vec2 => [x, z]);
     for (let p = 0; p < passes; p++) {
@@ -826,7 +850,8 @@ export function traceRiver(terrain: Heightfield, options: TraceRiverOptions = {}
         rawPts.push([fallbackX, fallbackZ]);
     }
 
-    const smoothed = smoothPolyline2(rawPts, 3);
+    // Smoothing can pull two close reaches across each other, so cut again afterwards.
+    const smoothed = cutLoops2(smoothPolyline2(cutLoops2(rawPts), 3));
     return buildRiverFromPlan(terrain, bounds, smoothed, options);
 }
 

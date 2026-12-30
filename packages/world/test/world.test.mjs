@@ -690,3 +690,31 @@ test("13. Wilderness spawn density scales by each biome's area share, not total 
   );
   assert.ok(pop.slots.every((s) => s.biome === "oasis"));
 });
+
+test("14. traceRiver never crosses its own course, on rolling terrain or in a closed bowl", () => {
+  const cross = (a, b, c) => (b[0] - a[0]) * (c[2] - a[2]) - (b[2] - a[2]) * (c[0] - a[0]);
+  const crossings = (river) => {
+    const p = river.samples.map((s) => s.pos);
+    let n = 0;
+    for (let i = 0; i + 1 < p.length; i++) {
+      for (let k = i + 2; k + 1 < p.length; k++) {
+        const [a, b, c, d] = [p[i], p[i + 1], p[k], p[k + 1]];
+        if (cross(a, b, c) * cross(a, b, d) < 0 && cross(c, d, a) * cross(c, d, b) < 0) n++;
+      }
+    }
+    return n;
+  };
+  for (let seed = 1; seed <= 30; seed++) {
+    const tile = makeTerrain(seed, { originX: -120, originZ: -120, columns: 121, rows: 121, spacing: 2, amplitude: 18, wavelength: 96 });
+    const river = traceRiver(tile, { seed });
+    assert.equal(crossings(river), 0, `seed ${seed}`);
+    const [x, , z] = river.samples.at(-1).pos;
+    assert.ok(Math.max(Math.abs(x), Math.abs(z)) > 119, `seed ${seed} still reaches the tile edge`);
+  }
+  const bowl = makeTerrain(1, { originX: -100, originZ: -100, columns: 101, rows: 101, spacing: 2, amplitude: 0 });
+  for (let i = 0; i < bowl.heights.length; i++) {
+    const x = -100 + 2 * (i % 101), z = -100 + 2 * Math.floor(i / 101);
+    bowl.heights[i] = (x * x + z * z) / 500;
+  }
+  assert.equal(crossings(traceRiver(bowl, { seed: 3, source: [60, 10] })), 0, "bowl");
+});

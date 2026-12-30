@@ -1305,3 +1305,61 @@ test("r3f 15: <KhrGlb /> emits zero R3F 10 state.gl WebGPU warnings, configures 
     r3fPkg.KhrGlb.setKTX2TranscoderPath("https://www.gstatic.com/basis-universal/versioned/2021-04-15-ba1c3e4/");
   }
 });
+
+test("r3f 16: more than 15 named collision systems skip with a warning instead of sharing group bits", async () => {
+  const scene = new THREE.Scene();
+  const specs = Array.from({ length: 17 }, (_, i) => {
+    const node = new THREE.Object3D();
+    node.name = `n${i}`;
+    node.position.x = i * 5;
+    scene.add(node);
+    return { node, collider: { shape: { type: "box", size: [1, 1, 1] }, collisionSystems: [`sys${i}`], collideWithSystems: [`sys${i}`] } };
+  });
+  const warnings = [];
+  const origWarn = console.warn;
+  console.warn = (...args) => warnings.push(args.join(" "));
+  try {
+    let live;
+    const sim = await mount(
+      physics([createElement(Stepper), createElement(r3fPkg.KhrScene, { asset: compileKhrScene(scene, specs), onAsset: (a) => (live = a) })]),
+    );
+    await sim.advance(2);
+    const body = live.bodies[0].ref.current;
+    const groups = Array.from({ length: body.numColliders() }, (_, i) => body.collider(i).collisionGroups());
+    assert.equal(groups.length, 15);
+    assert.equal(new Set(groups).size, 15, "every mounted system owns its own bit");
+    assert.equal(warnings.filter((w) => w.includes("collision groups exhausted")).length, 2);
+    await sim.unmount();
+  } finally {
+    console.warn = origWarn;
+  }
+});
+
+test("r3f 17: extendLoader plugins apply only to the asset that asked for them", async () => {
+  const uri = async (name) => {
+    const scene = new THREE.Scene();
+    const node = new THREE.Object3D();
+    node.name = name;
+    scene.add(node);
+    return toDataUri(new Uint8Array(await exportKhrGlb(scene)));
+  };
+  const parsedNames = [];
+  const extendLoader = (loader) =>
+    loader.register(() => ({
+      name: "TEST_plugin",
+      afterRoot(gltf) {
+        parsedNames.push(gltf.scene.children[0].name);
+        return null;
+      },
+    }));
+  const settle = () => new Promise((r) => setTimeout(r, 100));
+  const [a, b, c] = await Promise.all(["A", "B", "C"].map(uri));
+  // A and B load concurrently, C afterwards.
+  r3fPkg.KhrGlb.preload(a, { draco: false, extendLoader });
+  r3fPkg.KhrGlb.preload(b, { draco: false });
+  await settle();
+  r3fPkg.KhrGlb.preload(c, { draco: false });
+  await settle();
+  assert.deepEqual(parsedNames, ["A"]);
+  for (const src of [a, b, c]) r3fPkg.KhrGlb.clear(src);
+});

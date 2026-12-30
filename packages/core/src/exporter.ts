@@ -334,12 +334,29 @@ export function applyKhrSpecsToGltf(ctx: KhrSpecPatchContext): void {
     return { idx, object: foundObj, label: name };
   };
 
-  const shapes: Record<string, unknown>[] = [], shapeMap = new Map<string, number>();
-  const materials: Record<string, unknown>[] = [], matMap = new Map<string, number>();
-  const filters: Record<string, unknown>[] = [], filterMap = new Map<string, number>();
-  const joints: Record<string, unknown>[] = [], jointMap = new Map<string, number>();
   const seenNodes = new Set<number>();
   const used = new Set(gltf.extensionsUsed ?? []);
+  const sceneDef = gltf.scenes?.[gltf.scene ?? 0];
+  if (sceneDef?.extensions) {
+    for (const rootExt of ["KHR_physics_rigid_bodies", "KHR_implicit_shapes"] as const) {
+      if (sceneDef.extensions[rootExt] !== undefined) {
+        gltf.extensions ??= {};
+        gltf.extensions[rootExt] ??= sceneDef.extensions[rootExt];
+        delete sceneDef.extensions[rootExt];
+        used.add(rootExt);
+      }
+    }
+    if (Object.keys(sceneDef.extensions).length === 0) delete sceneDef.extensions;
+  }
+  // Spec entries append after raw root tables so indices already authored on raw nodes stay valid.
+  const rawShapes = gltf.extensions?.KHR_implicit_shapes as { shapes?: Record<string, unknown>[] } | undefined;
+  const rawPhysics = gltf.extensions?.KHR_physics_rigid_bodies as
+    | Partial<Record<"physicsMaterials" | "collisionFilters" | "physicsJoints", Record<string, unknown>[]>>
+    | undefined;
+  const shapes = [...(rawShapes?.shapes ?? [])], shapeMap = new Map<string, number>();
+  const materials = [...(rawPhysics?.physicsMaterials ?? [])], matMap = new Map<string, number>();
+  const filters = [...(rawPhysics?.collisionFilters ?? [])], filterMap = new Map<string, number>();
+  const joints = [...(rawPhysics?.physicsJoints ?? [])], jointMap = new Map<string, number>();
   let hasPhysics = false;
 
   const encodeGeoRef = (
@@ -419,31 +436,20 @@ export function applyKhrSpecsToGltf(ctx: KhrSpecPatchContext): void {
     if (Object.keys(khr).length > 0) node.extensions = { ...node.extensions, KHR_physics_rigid_bodies: khr };
   }
 
-  const sceneDef = gltf.scenes?.[gltf.scene ?? 0];
   if (sceneExtras) {
     const holder = sceneDef ?? gltf;
     holder.extras = { ...holder.extras, ...sceneExtras };
   }
-  if (sceneDef?.extensions) {
-    for (const rootExt of ["KHR_physics_rigid_bodies", "KHR_implicit_shapes"] as const) {
-      if (sceneDef.extensions[rootExt] !== undefined) {
-        gltf.extensions ??= {};
-        gltf.extensions[rootExt] ??= sceneDef.extensions[rootExt];
-        delete sceneDef.extensions[rootExt];
-        used.add(rootExt);
-      }
-    }
-    if (Object.keys(sceneDef.extensions).length === 0) delete sceneDef.extensions;
-  }
   if (shapes.length > 0) {
     used.add("KHR_implicit_shapes");
     gltf.extensions ??= {};
-    gltf.extensions.KHR_implicit_shapes = { shapes };
+    gltf.extensions.KHR_implicit_shapes = { ...rawShapes, shapes };
   }
   if (hasPhysics) {
     used.add("KHR_physics_rigid_bodies");
     gltf.extensions ??= {};
     gltf.extensions.KHR_physics_rigid_bodies = {
+      ...rawPhysics,
       ...(materials.length > 0 ? { physicsMaterials: materials } : {}),
       ...(filters.length > 0 ? { collisionFilters: filters } : {}),
       ...(joints.length > 0 ? { physicsJoints: joints } : {}),
