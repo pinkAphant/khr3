@@ -1,5 +1,5 @@
 import type { Ref, RefObject } from "react";
-import type { Group } from "three";
+import type { Group, Object3D } from "three";
 import type { GLTFLoader } from "three/addons/loaders/GLTFLoader.js";
 import type { ThreeElements } from "@react-three/fiber";
 import type {
@@ -63,6 +63,8 @@ export interface KhrJointProps {
   link: KhrParsedJoint;
   firstRef?: RefObject<RapierRigidBody | null>;
   secondRef?: RefObject<RapierRigidBody | null>;
+  /** Mounted `asset.scene`; joint distances follow the world scale of the group it sits in. */
+  mountedScene?: Object3D;
   warn?: (message: string) => unknown;
 }
 

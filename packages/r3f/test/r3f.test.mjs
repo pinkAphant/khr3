@@ -1363,3 +1363,61 @@ test("r3f 17: extendLoader plugins apply only to the asset that asked for them",
   assert.deepEqual(parsedNames, ["A"]);
   for (const src of [a, b, c]) r3fPkg.KhrGlb.clear(src);
 });
+
+test("r3f 18: a scaled parent group scales joint anchors, slider travel, and center of mass", async () => {
+  const run = async (scale) => {
+    const scene = new THREE.Scene();
+    const add = (name, x, y) => {
+      const node = new THREE.Object3D();
+      node.name = name;
+      node.position.set(x, y, 0);
+      scene.add(node);
+      return node;
+    };
+    const post = add("Post", 0, 0);
+    const welded = add("Welded", 0, 1);
+    const slider = add("Slider", 3, 0);
+    const weighted = add("Weighted", 6, 0);
+    const collider = { shape: { type: "box", size: [0.1, 0.1, 0.1] } };
+    const asset = compileKhrScene(scene, [
+      { node: post, collider },
+      { node: welded, motion: { mass: 1 }, collider, joint: { connectedNode: post, kind: "fixed" } },
+      {
+        node: slider,
+        motion: { mass: 1 },
+        collider,
+        joint: {
+          connectedNode: post,
+          kind: "prismatic",
+          axis: [0, 1, 0],
+          limits: [0, 1],
+          drive: { mode: "acceleration", positionTarget: 0.5, stiffness: 200, damping: 30 },
+        },
+      },
+      { node: weighted, motion: { mass: 2, centerOfMass: [0.25, 0, 0], inertiaDiagonal: [1, 1, 1] }, collider },
+    ]);
+    let live;
+    const sim = await mount(
+      physics(
+        [
+          createElement(Stepper),
+          createElement("group", { scale }, createElement(r3fPkg.KhrScene, { asset, onAsset: (a) => (live = a) })),
+        ],
+        { gravity: [0, 0, 0] },
+      ),
+    );
+    await sim.advance(180);
+    const body = (name) => live.bodies.find((b) => b.object.name === name).ref.current;
+    const w = body("Welded").translation();
+    const s = body("Slider").translation();
+    const result = [w.x, w.y, s.x, Math.abs(s.y), body("Weighted").localCom().x];
+    await sim.unmount();
+    return result;
+  };
+  for (const scale of [1, 2]) {
+    const got = await run(scale);
+    [0, 1, 3, 0.5, 0.25].forEach((expected, i) =>
+      assert.ok(Math.abs(got[i] - expected * scale) < 0.01 * scale, `scale ${scale} value ${i}: expected ${expected * scale}, got ${got[i]}`),
+    );
+  }
+});
