@@ -11,10 +11,9 @@ import RAPIER from "@pinkaphant/rapier3d-simd-compat";
 import {
   compileKhrScene,
   exportKhrGlb,
-  loadKhrGlb,
 } from "../../core/dist/index.js";
 import * as r3fPkg from "../dist/index.js";
-import { createElement, mount, physics, Stepper } from "./helpers/r3f.mjs";
+import { createElement, mount, parseKhrGlb, physics, Stepper } from "./helpers/r3f.mjs";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const fixturesDir = path.join(__dirname, "../../core/test/fixtures");
@@ -687,7 +686,7 @@ test("r3f 10: <KhrScene /> mounts pre-parsed KhrParsedAsset directly, binds grou
     },
   ]);
 
-  const asset = await loadKhrGlb(glb);
+  const asset = await parseKhrGlb(glb);
   const warnings = [];
   const origWarn = console.warn;
   console.warn = (msg) => warnings.push(String(msg));
@@ -755,7 +754,7 @@ test("r3f 10: <KhrScene /> mounts pre-parsed KhrParsedAsset directly, binds grou
     },
   ]);
 
-  const rigAsset = await loadKhrGlb(rigGlb);
+  const rigAsset = await parseKhrGlb(rigGlb);
   const chassisParsed = rigAsset.bodies.find((b) => b.object.name === "Chassis");
   const doorParsed = rigAsset.bodies.find((b) => b.object.name === "LeftDoor");
   const jointParsed = rigAsset.joints[0];
@@ -861,7 +860,7 @@ test("r3f 11: static KHR trigger sensors detect kinematic bodies without fixed-f
     },
   ]);
 
-  const asset = await loadKhrGlb(glb);
+  const asset = await parseKhrGlb(glb);
   const kinRef = createRef();
   const entered = [];
   const exited = [];

@@ -41,47 +41,6 @@ function readQuat(val: unknown, label: string): QuatTuple {
   return [val[0] / n, val[1] / n, val[2] / n, val[3] / n];
 }
 
-export function ensureHeadlessFileReader(): void {
-  if (globalThis.FileReader !== undefined) return;
-  (globalThis as Record<string, unknown>).FileReader = class HeadlessFileReader extends EventTarget {
-    result: string | ArrayBuffer | null = null;
-    onload: ((ev: { target: HeadlessFileReader }) => void) | null = null;
-    onloadend: ((ev: { target: HeadlessFileReader }) => void) | null = null;
-    onerror: ((err: unknown) => void) | null = null;
-    private finish(value: string | ArrayBuffer): void {
-      this.result = value;
-      this.onload?.({ target: this });
-      this.dispatchEvent(new Event("load"));
-      this.onloadend?.({ target: this });
-      this.dispatchEvent(new Event("loadend"));
-    }
-    readAsArrayBuffer(blob: Blob): void {
-      blob.arrayBuffer().then((b) => this.finish(b), (e) => { this.onerror?.(e); this.dispatchEvent(new Event("error")); });
-    }
-    readAsDataURL(blob: Blob): void {
-      blob.arrayBuffer().then(
-        (b) => {
-          const bytes = new Uint8Array(b) as Uint8Array & { toBase64?: () => string };
-          let b64: string;
-          if (typeof bytes.toBase64 === "function") {
-            b64 = bytes.toBase64();
-          } else if (typeof Buffer !== "undefined") {
-            b64 = Buffer.from(bytes).toString("base64");
-          } else {
-            const chunks: string[] = [];
-            for (let i = 0; i < bytes.length; i += 0x8000) {
-              chunks.push(String.fromCharCode(...bytes.subarray(i, i + 0x8000)));
-            }
-            b64 = btoa(chunks.join(""));
-          }
-          this.finish(`data:${blob.type || "application/octet-stream"};base64,${b64}`);
-        },
-        (e) => { this.onerror?.(e); this.dispatchEvent(new Event("error")); },
-      );
-    }
-  };
-}
-
 export interface MutableGltfJson {
   scene?: number;
   scenes?: Array<{ nodes?: number[]; extras?: Record<string, unknown>; extensions?: Record<string, unknown> }>;
@@ -546,7 +505,6 @@ export async function exportKhrGlb(
   options: Omit<GLTFExporterOptions, "binary"> = {},
 ): Promise<ArrayBuffer> {
   if (!isObject3D(root)) throw new KhrValidationError("exportKhrGlb: root must be a THREE.Object3D");
-  ensureHeadlessFileReader();
   root.updateMatrixWorld(true);
   const exporter = new GLTFExporter();
   if (typeof document !== "undefined") exporter.setTextureUtils(WebGLTextureUtils);

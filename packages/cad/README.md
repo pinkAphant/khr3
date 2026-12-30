@@ -1,11 +1,15 @@
 # @khr3/cad
 
-Declarative JSON-serializable CAD schema compiler (`@khr3/cad`) and domain-agnostic React Three Fiber + Rapier Workshop component (`@khr3/cad/react`) for glTF 2.0 `KHR_physics_rigid_bodies` and `KHR_implicit_shapes`.
+Compile JSON CAD documents into Three.js scenes and glTF 2.0 `.glb` files carrying `KHR_physics_rigid_bodies` and `KHR_implicit_shapes`, and mount them interactively in React Three Fiber and Rapier.
 
-- **`@khr3/cad` (Headless):** Pure `three` + `@khr3/core` + `@khr3/c12`. Zero React, zero DOM, and zero Rapier dependencies.
-- **`@khr3/cad/react` (`<KhrCad />`):** Interactive R3F 10 + `@khr3/r3f` + `@pinkaphant/react-three-rapier` component supporting live simulation, 3D landmark handle dragging, two-stage `maxForce` latches, and `forceImpulse()` / `torqueImpulse()` breakaway joints.
+```sh
+npm install @khr3/cad three
+```
 
-## Quick start: *"Can you make a box that opens?"*
+- `@khr3/cad` runs in Node or the browser on `three`, `@khr3/core`, and `@khr3/c12` with no React, DOM, or Rapier dependency.
+- `@khr3/cad/react` exports `<KhrCad />` for `@react-three/fiber`, `@khr3/r3f`, and `@pinkaphant/react-three-rapier` with live joint simulation, landmark drag handles, two-stage `maxForce` latches, and `forceImpulse()` / `torqueImpulse()` breakaway thresholds.
+
+## Compile a hinged chest to `.glb`
 
 ```ts
 import { compileCadDocument, type KhrCadDocument } from "@khr3/cad";

@@ -166,6 +166,10 @@ export interface KhrCadJointDriveDoc {
 export interface KhrCadJointSpec {
   parent: string;
   kind: "revolute" | "prismatic" | "fixed" | "spherical";
+  /**
+   * Joint pivot and axis specification. When omitted, defaults to the child body's center
+   * (or world origin `[0, 0, 0]` if it has no bounds) with world axis `[1, 0, 0]` (`+X`).
+   */
   anchor?: KhrCadJointAnchor;
   /** Angular bounds in degrees (for `revolute`). */
   rangeDeg?: [KhrCadExpr, KhrCadExpr] | null;

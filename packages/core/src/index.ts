@@ -37,15 +37,12 @@ export {
 } from "./schema.js";
 export {
   compileKhrScene,
-  createHeadlessTexturePlugin,
   createKhrLoaderPlugin,
   disposeSceneResources,
   extractColliderBuffers,
-  loadKhrGlb,
   readScene,
 } from "./scene.js";
 export {
   createKhrExporterPlugin,
-  ensureHeadlessFileReader,
   exportKhrGlb,
 } from "./exporter.js";

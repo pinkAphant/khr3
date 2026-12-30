@@ -2,10 +2,9 @@ import type { KhrImplicitShape } from "@khr3/core";
 import {
   Box3,
   BoxGeometry,
-  type BufferGeometry,
-  CapsuleGeometry,
+  BufferAttribute,
+  BufferGeometry,
   CylinderGeometry,
-  LatheGeometry,
   type Material,
   Mesh,
   MeshStandardMaterial,
@@ -13,7 +12,6 @@ import {
   PlaneGeometry,
   Quaternion,
   SphereGeometry,
-  Vector2,
   Vector3,
 } from "three";
 import { ensureOutwardWinding } from "./diagnostics.js";
@@ -156,13 +154,13 @@ function buildTaperedCapsuleGeometry(
   const y1 = -halfH + radiusBottom * sinT;
   const y2 = halfH + radiusTop * sinT;
   // Exact profile points (r, y) paired with analytical profile meridian normal (nr, ny)
-  const profile: Vector2[] = [];
+  const profile: Array<[number, number]> = [];
   const profileNormals: Array<[number, number]> = [];
   const pushPoint = (r: number, y: number, nr: number, ny: number) => {
     const clampedR = Math.max(0, r);
     const prev = profile[profile.length - 1];
-    if (!prev || Math.hypot(clampedR - prev.x, y - prev.y) > 1e-9) {
-      profile.push(new Vector2(clampedR, y));
+    if (!prev || Math.hypot(clampedR - prev[0], y - prev[1]) > 1e-9) {
+      profile.push([clampedR, y]);
       const len = Math.hypot(nr, ny) || 1;
       profileNormals.push([nr / len, ny / len]);
     }
@@ -187,35 +185,71 @@ function buildTaperedCapsuleGeometry(
   } else {
     pushPoint(0, halfH, cosT, sinT);
   }
-  const lathe = new LatheGeometry(profile, radialSegments);
-  ensureOutwardWinding(lathe);
-  // Assign exact closed-form surface normals (eliminating Three.js LatheGeometry's
-  // phi=0/2pi UV seam crease, polar triangle pinch, and cone-to-cap vertex-averaging kink).
-  const pos = lathe.getAttribute("position");
-  const nrm = lathe.getAttribute("normal");
-  const ringLen = profile.length;
-  if (pos && nrm && pos.count === (radialSegments + 1) * ringLen) {
-    for (let s = 0; s <= radialSegments; s++) {
-      // LatheGeometry uses phi = (s / radialSegments) * 2*PI with x = -r * sin(phi)? Verify from actual vertex x,z, or exact angle:
-      const phi = (s === radialSegments ? 0 : s / radialSegments) * Math.PI * 2;
-      // In Three.js LatheGeometry: x = r * sin(phi), z = r * cos(phi)
-      const sinPhi = Math.sin(phi);
-      const cosPhi = Math.cos(phi);
-      for (let j = 0; j < ringLen; j++) {
-        const idx = s * ringLen + j;
-        const [nr, ny] = profileNormals[j]!;
-        if (nr <= 1e-12) {
-          nrm.setXYZ(idx, 0, ny >= 0 ? 1 : -1, 0);
-        } else {
-          nrm.setXYZ(idx, nr * sinPhi, ny, nr * cosPhi);
-        }
+
+  // Watertight indexed revolution mesh: shared single vertex at each pole (zero degenerate
+  // triangles, zero duplicate pole rings, zero non-manifold seam edges).
+  const positions: number[] = [];
+  const normals: number[] = [];
+  const uvs: number[] = [];
+  const indices: number[] = [];
+  const ringStarts: number[] = [];
+
+  for (let j = 0; j < profile.length; j++) {
+    const [r, y] = profile[j]!;
+    const [nr, ny] = profileNormals[j]!;
+    const v = profile.length > 1 ? j / (profile.length - 1) : 0;
+    if (r <= 1e-12) {
+      ringStarts.push(positions.length / 3);
+      positions.push(0, y, 0);
+      normals.push(0, ny >= 0 ? 1 : -1, 0);
+      uvs.push(0.5, v);
+    } else {
+      ringStarts.push(positions.length / 3);
+      for (let s = 0; s < radialSegments; s++) {
+        const phi = (s / radialSegments) * Math.PI * 2;
+        const sinPhi = Math.sin(phi);
+        const cosPhi = Math.cos(phi);
+        positions.push(r * sinPhi, y, r * cosPhi);
+        normals.push(nr * sinPhi, ny, nr * cosPhi);
+        uvs.push(s / radialSegments, v);
       }
     }
-    nrm.needsUpdate = true;
-  } else {
-    lathe.computeVertexNormals();
   }
-  return lathe;
+
+  for (let j = 0; j < profile.length - 1; j++) {
+    const r0 = profile[j]![0];
+    const r1 = profile[j + 1]![0];
+    const start0 = ringStarts[j]!;
+    const start1 = ringStarts[j + 1]!;
+    if (r0 <= 1e-12 && r1 > 1e-12) {
+      for (let s = 0; s < radialSegments; s++) {
+        const next = (s + 1) % radialSegments;
+        indices.push(start0, start1 + next, start1 + s);
+      }
+    } else if (r0 > 1e-12 && r1 <= 1e-12) {
+      for (let s = 0; s < radialSegments; s++) {
+        const next = (s + 1) % radialSegments;
+        indices.push(start1, start0 + s, start0 + next);
+      }
+    } else if (r0 > 1e-12 && r1 > 1e-12) {
+      for (let s = 0; s < radialSegments; s++) {
+        const next = (s + 1) % radialSegments;
+        const a = start0 + s;
+        const b = start0 + next;
+        const c = start1 + s;
+        const d = start1 + next;
+        indices.push(a, b, d, a, d, c);
+      }
+    }
+  }
+
+  const geo = new BufferGeometry();
+  geo.setAttribute("position", new BufferAttribute(new Float32Array(positions), 3));
+  geo.setAttribute("normal", new BufferAttribute(new Float32Array(normals), 3));
+  geo.setAttribute("uv", new BufferAttribute(new Float32Array(uvs), 2));
+  geo.setIndex(indices);
+  ensureOutwardWinding(geo);
+  return geo;
 }
 
 export interface ImplicitGeometryOptions {
@@ -253,23 +287,13 @@ export function implicitGeometry(shape: KhrImplicitShape, options: ImplicitGeome
       geometry = new CylinderGeometry(shape.radiusTop, shape.radiusBottom, shape.height, radialSegments);
       break;
     case "capsule": {
-      const maxR = Math.max(shape.radiusTop, shape.radiusBottom);
-      if (Math.abs(shape.radiusTop - shape.radiusBottom) <= 1e-9 * maxR) {
-        geometry = new CapsuleGeometry(
-          (shape.radiusTop + shape.radiusBottom) * 0.5,
-          shape.height,
-          capSegments,
-          radialSegments,
-        );
-      } else {
-        geometry = buildTaperedCapsuleGeometry(
-          shape.height,
-          shape.radiusBottom,
-          shape.radiusTop,
-          radialSegments,
-          capSegments,
-        );
-      }
+      geometry = buildTaperedCapsuleGeometry(
+        shape.height,
+        shape.radiusBottom,
+        shape.radiusTop,
+        radialSegments,
+        capSegments,
+      );
       break;
     }
     case "plane":

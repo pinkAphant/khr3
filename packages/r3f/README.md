@@ -29,7 +29,7 @@ export function Scene() {
 
 ## Mount an in-memory asset (`<KhrScene />`)
 
-Pass a pre-parsed `KhrParsedAsset` from `loadKhrGlb`, `readScene`, or `compileKhrScene` straight into `<KhrScene />`:
+Pass a pre-parsed `KhrParsedAsset` from `GLTFLoader` (`createKhrLoaderPlugin`), `readScene`, or `compileKhrScene` straight into `<KhrScene />`:
 
 ```tsx
 import { useMemo } from "react";

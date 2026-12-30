@@ -10,7 +10,8 @@ npm install @khr3/core three
 
 ```ts
 import * as THREE from "three";
-import { exportKhrGlb, loadKhrGlb } from "@khr3/core";
+import { GLTFLoader } from "three/addons/loaders/GLTFLoader.js";
+import { createKhrLoaderPlugin, exportKhrGlb } from "@khr3/core";
 
 const scene = new THREE.Scene();
 const crate = new THREE.Mesh(new THREE.BoxGeometry(0.8, 0.6, 0.8));
@@ -30,7 +31,10 @@ const glb = await exportKhrGlb(scene, [
   },
 ]);
 
-const parsed = await loadKhrGlb(glb);
+const loader = new GLTFLoader();
+loader.register(createKhrLoaderPlugin());
+const gltf = await loader.parseAsync(glb, "");
+const parsed = gltf.userData.khr;
 console.log(parsed.bodies.length, parsed.shapes?.length); // 1, 1
 ```
 
@@ -40,8 +44,9 @@ Use `compileKhrScene(scene, specs, sceneExtras)` when you want the same `KhrPars
 
 | Call | Purpose |
 | --- | --- |
-| `exportKhrGlb(root, specs?, sceneExtras?, options?)` | Serialize a `THREE.Object3D` tree (via `GLTFExporter` with `includeCustomExtensions: true` + optional body/collider/trigger/6-DOF joint specs) into a `.glb`, preserving `userData`, `gltfExtensions`, and `AnimationClip[]`. |
-| `loadKhrGlb(bytes, options?)` | Parse `.glb` bytes via `GLTFLoader` (`MeshoptDecoder` + headless Node texture stubs) into a `KhrParsedAsset`. |
+| `createKhrLoaderPlugin(options?)` | Register on Three.js `GLTFLoader` to attach the parsed `KhrParsedAsset` to `gltf.userData.khr`. |
+| `createKhrExporterPlugin(root, specs?, sceneExtras?)` | Register on Three.js `GLTFExporter` (`includeCustomExtensions: true`) to emit `KHR_physics_rigid_bodies` and `KHR_implicit_shapes`. |
+| `exportKhrGlb(root, specs?, sceneExtras?, options?)` | Serialize a `THREE.Object3D` tree with `GLTFExporter` + `createKhrExporterPlugin` into a `.glb`, preserving `userData`, `gltfExtensions`, and `AnimationClip[]`. |
 | `readScene(gltf, src?)` | Extract bodies, colliders, triggers, 6-DOF joints (`lockedAxes`, `axisBounds`, `drives`, independent local `SE(3)` frames `a` and `b`), and animations from a loaded `GLTF`. |
-| `compileKhrScene(root, specs?, sceneExtras?)` | Build a `KhrParsedAsset` in memory matching `loadKhrGlb(await exportKhrGlb(...))` in a single clone pass. |
+| `compileKhrScene(root, specs?, sceneExtras?)` | Build a `KhrParsedAsset` in memory matching export + reload (clones the source scene once up front and once inside `readScene` to keep node/mesh snapshots immutable). |
 | `compileKhrJointLimits(limits)` | Compile `KHR_physics_rigid_bodies` `limits[]` into a 6-bit `lockedAxes` mask and 6-slot per-axis `axisBounds` tuple. |

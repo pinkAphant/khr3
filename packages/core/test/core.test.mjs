@@ -8,18 +8,25 @@ import { GLTFLoader } from "three/addons/loaders/GLTFLoader.js";
 import * as corePkg from "../dist/index.js";
 import {
   compileKhrScene,
-  createHeadlessTexturePlugin,
   createKhrExporterPlugin,
   createKhrLoaderPlugin,
   disposeSceneResources,
-  ensureHeadlessFileReader,
   exportKhrGlb,
   extractColliderBuffers,
-  loadKhrGlb,
   readScene,
 } from "../dist/index.js";
 
-ensureHeadlessFileReader();
+globalThis.FileReader ??= class TestFileReader extends EventTarget {
+  result = null;
+  onloadend = null;
+  readAsArrayBuffer(blob) {
+    blob.arrayBuffer().then((b) => {
+      this.result = b;
+      this.onloadend?.({ target: this });
+      this.dispatchEvent(new Event("loadend"));
+    });
+  }
+};
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const fixturesDir = path.join(__dirname, "fixtures");
@@ -35,9 +42,16 @@ const OFFICIAL_FIXTURES = [
 
 async function parseGltfHeadless(bytes) {
   const loader = new GLTFLoader();
-  loader.register(createHeadlessTexturePlugin());
-  const ab = bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength);
+  loader.register(createKhrLoaderPlugin({ headlessTextures: true }));
+  const ab =
+    bytes instanceof ArrayBuffer
+      ? bytes
+      : bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength);
   return loader.parseAsync(ab, "");
+}
+
+async function loadKhrGlb(bytes) {
+  return (await parseGltfHeadless(bytes)).userData.khr;
 }
 
 test("core 1: thin public barrel and zero React or Rapier imports anywhere in @khr3/core", () => {
@@ -50,14 +64,11 @@ test("core 1: thin public barrel and zero React or Rapier imports anywhere in @k
       "KhrValidationError",
       "compileKhrJointLimits",
       "compileKhrScene",
-      "createHeadlessTexturePlugin",
       "createKhrExporterPlugin",
       "createKhrLoaderPlugin",
       "disposeSceneResources",
-      "ensureHeadlessFileReader",
       "exportKhrGlb",
       "extractColliderBuffers",
-      "loadKhrGlb",
       "readScene",
     ],
   );
@@ -1043,40 +1054,64 @@ test("core 18: official JointTypes.glb parses all 11 joints with zero warnings, 
   assert.equal(reExported.shapes?.length, 1);
 });
 
-test("core 19: headless FileReader chunked btoa fallback encodes >128 KB payloads without call-stack overflow", async () => {
-  const { ensureHeadlessFileReader } = await import("../dist/exporter.js");
-  const origFileReader = globalThis.FileReader;
-  const origToBase64 = Uint8Array.prototype.toBase64;
-  const origBuffer = globalThis.Buffer;
-  try {
-    delete globalThis.FileReader;
-    ensureHeadlessFileReader();
-    const ReaderCtor = globalThis.FileReader;
-    const payload = new Uint8Array(200_000);
-    for (let i = 0; i < payload.length; i++) payload[i] = i & 0xff;
-    const blob = new Blob([payload], { type: "application/octet-stream" });
+test("core 19: compileKhrScene throws on non-JSON-serializable extras and preserves nested node snapshots", () => {
+  const circular = {};
+  circular.self = circular;
+  const circScene = new THREE.Scene();
+  const circNode = new THREE.Object3D();
+  circNode.name = "Circular";
+  circNode.userData = { bad: circular };
+  circScene.add(circNode);
+  assert.throws(() => compileKhrScene(circScene), TypeError);
 
-    Uint8Array.prototype.toBase64 = undefined;
-    globalThis.Buffer = undefined;
+  const bigScene = new THREE.Scene();
+  const bigNode = new THREE.Object3D();
+  bigNode.name = "BigIntNode";
+  bigNode.userData = { id: 123n };
+  bigScene.add(bigNode);
+  assert.throws(() => compileKhrScene(bigScene), TypeError);
 
-    const dataUrl = await new Promise((resolve, reject) => {
-      const reader = new ReaderCtor();
-      reader.onload = () => resolve(reader.result);
-      reader.onerror = reject;
-      reader.readAsDataURL(blob);
-    });
-    globalThis.Buffer = origBuffer;
-    assert.ok(typeof dataUrl === "string" && dataUrl.startsWith("data:application/octet-stream;base64,"));
-    const decoded = origBuffer.from(dataUrl.slice("data:application/octet-stream;base64,".length), "base64");
-    assert.equal(decoded.length, payload.length);
-    assert.equal(decoded[199_999], payload[199_999]);
-  } finally {
-    Uint8Array.prototype.toBase64 = origToBase64;
-    globalThis.Buffer = origBuffer;
-    if (origFileReader === undefined) {
-      delete globalThis.FileReader;
-    } else {
-      globalThis.FileReader = origFileReader;
-    }
-  }
+  // Nested gltfExtensions key survives cloning inside nodeDef.extensions while top-level is stripped from extras
+  const extScene = new THREE.Scene();
+  const extNode = new THREE.Object3D();
+  extNode.name = "ExtNode";
+  extNode.userData = {
+    label: "ok",
+    gltfExtensions: {
+      EXT_custom: { gltfExtensions: { inner: true }, count: 2 },
+    },
+  };
+  extScene.add(extNode);
+  const compiledExt = compileKhrScene(extScene);
+  const foundExt = compiledExt.scene.getObjectByName("ExtNode");
+  assert.ok(foundExt);
+  assert.equal(foundExt.userData.label, "ok");
+  assert.equal(foundExt.userData.gltfExtensions, undefined);
+  assert.deepEqual(compiledExt.parser.json.nodes[0].extensions, {
+    EXT_custom: { gltfExtensions: { inner: true }, count: 2 },
+  });
+
+  // Dynamic parent + child mesh collider snapshots remain intact without O(N^2) per-node clones
+  const nestedScene = new THREE.Scene();
+  const parent = new THREE.Group();
+  parent.name = "ParentBody";
+  parent.position.set(1, 2, 3);
+  const child = new THREE.Mesh(new THREE.BoxGeometry(1, 1, 1));
+  child.name = "ChildCollider";
+  child.position.set(0.5, 0, 0);
+  parent.add(child);
+  nestedScene.add(parent);
+  const compiledNested = compileKhrScene(nestedScene, [
+    { node: parent, motion: { mass: 5 } },
+    { node: child, collider: { meshNode: child, convexHull: false } },
+  ]);
+  const col = compiledNested.bodies.find((b) => b.object.name === "ParentBody")?.colliders[0];
+  assert.ok(col);
+  const sourceNode = compiledNested.nodes.get(col.index)?.source;
+  assert.ok(sourceNode);
+  assert.notEqual(sourceNode, col.node);
+  assert.equal(sourceNode.position.x, 0.5);
+  assert.equal(compiledNested.bodies.find((b) => b.object.name === "ParentBody")?.object.position.x, 0);
+  const buffers = extractColliderBuffers(col, compiledNested);
+  assert.ok(buffers && typeof buffers !== "string" && buffers.points.length > 0 && buffers.indices.length > 0);
 });

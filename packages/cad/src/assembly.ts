@@ -112,6 +112,12 @@ function claimUniqueName(desired: string, used: Set<string>): string {
 
 let sharedColliderOnlyMaterial: MeshStandardMaterial | null = null;
 
+const sharedCadMaterials = new WeakSet<Material>();
+
+export function isSharedCadMaterial(mat: Material): boolean {
+  return sharedCadMaterials.has(mat);
+}
+
 /**
  * Standard glTF 2.0 `alphaMode: "MASK"` (`alphaCutoff: 1, baseColorFactor: [1,1,1,0]`) material
  * so collider-only trimesh/convex-hull nodes remain `node.visible === true` for `GLTFExporter`
@@ -127,17 +133,26 @@ export function getColliderOnlyMaterial(): MeshStandardMaterial {
       depthWrite: false,
       colorWrite: false,
     });
+    sharedCadMaterials.add(sharedColliderOnlyMaterial);
   }
   return sharedColliderOnlyMaterial;
 }
+
+const flatMaterialCache = new WeakMap<Material, Material>();
 
 function ensureMaterialForGeometry(mat: Material, geometry: BufferGeometry): Material {
   if (geometry.getAttribute("normal")) return mat;
   const std = mat as MeshStandardMaterial;
   if (std.flatShading === true) return mat;
-  const flatClone = mat.clone() as MeshStandardMaterial;
-  flatClone.flatShading = true;
-  return flatClone;
+  let cached = flatMaterialCache.get(mat);
+  if (!cached) {
+    const flatClone = mat.clone() as MeshStandardMaterial;
+    flatClone.flatShading = true;
+    cached = flatClone;
+    flatMaterialCache.set(mat, cached);
+    sharedCadMaterials.add(cached);
+  }
+  return cached;
 }
 
 function makeMeshColliderNode(

@@ -13,10 +13,9 @@ import {
   Texture,
   Vector3,
 } from "three";
-import { GLTFLoader, type GLTF, type GLTFLoaderPlugin, type GLTFParser } from "three/addons/loaders/GLTFLoader.js";
-import { MeshoptDecoder } from "three/addons/libs/meshopt_decoder.module.js";
+import { type GLTF, type GLTFLoaderPlugin, type GLTFParser } from "three/addons/loaders/GLTFLoader.js";
 import { clone } from "three/addons/utils/SkeletonUtils.js";
-import { applyKhrSpecsToGltf, ensureHeadlessFileReader, isObj, isObject3D, type MutableGltfJson } from "./exporter.js";
+import { applyKhrSpecsToGltf, isObj, isObject3D, type MutableGltfJson } from "./exporter.js";
 import {
   compileKhrJointLimits,
   type KhrExportNodeSpec,
@@ -36,10 +35,6 @@ import {
 
 const HEADLESS_TEXTURE_EXT_NAMES = ["EXT_texture_webp", "EXT_texture_avif", "KHR_texture_basisu"] as const;
 
-function isHeadlessEnv(): boolean {
-  return typeof document === "undefined" && (typeof createImageBitmap === "undefined" || typeof self === "undefined");
-}
-
 function stubTextureInParser(parser: GLTFParser, textureIndex: number): Promise<Texture> {
   const tex = new Texture();
   tex.flipY = false;
@@ -47,7 +42,7 @@ function stubTextureInParser(parser: GLTFParser, textureIndex: number): Promise<
   return Promise.resolve(tex);
 }
 
-export function createHeadlessTexturePlugin(): (parser: GLTFParser) => GLTFLoaderPlugin {
+function createHeadlessTexturePlugin(): (parser: GLTFParser) => GLTFLoaderPlugin {
   return (parser: GLTFParser): GLTFLoaderPlugin => ({
     name: "khr3_headless_texture",
     beforeRoot(): Promise<void> | null {
@@ -70,7 +65,7 @@ export function createHeadlessTexturePlugin(): (parser: GLTFParser) => GLTFLoade
 export function createKhrLoaderPlugin<TBody = unknown, TJoint = unknown>(
   options: { src?: string; headlessTextures?: boolean } = {},
 ): (parser: GLTFParser) => GLTFLoaderPlugin {
-  const headless = options.headlessTextures ?? isHeadlessEnv();
+  const headless = options.headlessTextures === true;
   return (parser: GLTFParser): GLTFLoaderPlugin => {
     const base = headless ? createHeadlessTexturePlugin()(parser) : null;
     return {
@@ -85,53 +80,14 @@ export function createKhrLoaderPlugin<TBody = unknown, TJoint = unknown>(
   };
 }
 
-export async function loadKhrGlb<TBody = unknown, TJoint = unknown>(
-  source: ArrayBuffer | ArrayBufferView,
-  options: { loader?: GLTFLoader; src?: string } = {},
-): Promise<KhrParsedAsset<TBody, TJoint>> {
-  ensureHeadlessFileReader();
-  const buf =
-    source instanceof ArrayBuffer
-      ? source
-      : source.byteOffset === 0 && source.byteLength === source.buffer.byteLength && source.buffer instanceof ArrayBuffer
-        ? source.buffer
-        : (source.buffer.slice(source.byteOffset, source.byteOffset + source.byteLength) as ArrayBuffer);
-
-  const loader = options.loader ?? new GLTFLoader();
-  if (!options.loader) {
-    try {
-      loader.setMeshoptDecoder(MeshoptDecoder);
-    } catch {
-      // Optional in runtimes without WebAssembly support
-    }
-  }
-  const plugin = createKhrLoaderPlugin<TBody, TJoint>({ src: options.src });
-  loader.register(plugin);
-  let pending: Promise<GLTF>;
-  try {
-    pending = loader.parseAsync(buf, "");
-  } finally {
-    loader.unregister(plugin);
-  }
-  const gltf = await pending;
-  return (
-    (gltf.userData.khr as KhrParsedAsset<TBody, TJoint> | undefined) ??
-    readScene<TBody, TJoint>(gltf, options.src ?? "embedded glTF")
-  );
-}
-
 const KNOWN_NODE_EXTENSIONS = new Set(["KHR_physics_rigid_bodies", "KHR_implicit_shapes", "KHR_lights_punctual"]);
 
-function cloneJsonExtras(raw: Record<string, unknown> | undefined): Record<string, unknown> {
+function cloneJsonExtras(raw: Record<string, unknown> | undefined, stripGltfExtensions = false): Record<string, unknown> {
   if (!raw || Object.keys(raw).length === 0) return {};
-  try {
-    const parsed = JSON.parse(JSON.stringify(raw)) as unknown;
-    if (!isObj(parsed)) return {};
-    delete parsed.gltfExtensions;
-    return parsed;
-  } catch {
-    return {};
-  }
+  const parsed = JSON.parse(JSON.stringify(raw)) as unknown;
+  if (!isObj(parsed)) return {};
+  if (stripGltfExtensions) delete parsed.gltfExtensions;
+  return parsed;
 }
 
 export function compileKhrScene<TBody = unknown, TJoint = unknown>(
@@ -163,7 +119,7 @@ export function compileKhrScene<TBody = unknown, TJoint = unknown>(
     if (orig.name) visibleByName.set(orig.name, [...(visibleByName.get(orig.name) ?? []), orig]);
 
     const rawUserExt = isObj(orig.userData?.gltfExtensions) ? cloneJsonExtras(orig.userData.gltfExtensions) : undefined;
-    const extras = cloneJsonExtras(orig.userData);
+    const extras = cloneJsonExtras(orig.userData, true);
     cloned.userData = { ...extras };
     const hasMesh = Boolean((orig as Mesh).geometry && ((orig as Mesh).isMesh || (orig as Line).isLine || (orig as Points).isPoints));
     const meshIdx = hasMesh ? meshCount++ : undefined;
@@ -199,7 +155,7 @@ export function compileKhrScene<TBody = unknown, TJoint = unknown>(
 
   if ((root as Scene).isScene) {
     if (root.name) sourceScene.name = root.name;
-    const rootExtras = cloneJsonExtras(root.userData);
+    const rootExtras = cloneJsonExtras(root.userData, true);
     if (Object.keys(rootExtras).length > 0) sceneDef.extras = rootExtras;
     const clonedChildren = [...clonedRoot.children];
     for (let i = 0; i < root.children.length; i++) {
@@ -272,7 +228,7 @@ export function compileKhrScene<TBody = unknown, TJoint = unknown>(
 
   if (sceneDef.extras) sourceScene.userData = cloneJsonExtras(sceneDef.extras);
   const animations = (root.animations ?? []).map((clip) => clip.clone());
-  return readSceneInternal<TBody, TJoint>({ parser: { json: gltf as RawSceneJson, associations }, scene: sourceScene, animations }, "embedded glTF", true);
+  return readSceneInternal<TBody, TJoint>({ parser: { json: gltf as RawSceneJson, associations }, scene: sourceScene, animations }, "embedded glTF");
 }
 
 interface RawSceneJson {
@@ -299,7 +255,7 @@ export function readScene<TBody = unknown, TJoint = unknown>(
   },
   src = "embedded glTF",
 ): KhrParsedAsset<TBody, TJoint> {
-  return readSceneInternal(gltf as { parser: { json: RawSceneJson; associations: Map<unknown, { nodes?: number; meshes?: number } | undefined> }; scene: Object3D; animations?: readonly AnimationClip[] }, src, false);
+  return readSceneInternal(gltf as { parser: { json: RawSceneJson; associations: Map<unknown, { nodes?: number; meshes?: number } | undefined> }; scene: Object3D; animations?: readonly AnimationClip[] }, src);
 }
 
 function readSceneInternal<TBody = unknown, TJoint = unknown>(
@@ -313,7 +269,6 @@ function readSceneInternal<TBody = unknown, TJoint = unknown>(
     animations?: readonly AnimationClip[];
   },
   src: string,
-  precloned: boolean,
 ): KhrParsedAsset<TBody, TJoint> {
   const warned = new Set<string>();
   const label = src.startsWith("data:") ? "embedded glTF" : src.split(/[?#]/, 1)[0];
@@ -326,7 +281,7 @@ function readSceneInternal<TBody = unknown, TJoint = unknown>(
   }
 
   sourceScene.updateMatrixWorld(true);
-  const scene = precloned ? sourceScene : clone(sourceScene);
+  const scene = clone(sourceScene);
   const animations = sourceAnimations?.length ? [...sourceAnimations] : [...sourceScene.animations];
   if (animations.length && !scene.animations.length) scene.animations = [...animations];
   scene.updateMatrixWorld(true);
@@ -372,18 +327,18 @@ function readSceneInternal<TBody = unknown, TJoint = unknown>(
   function walk(source: Object3D, node: Object3D, owner: KhrParsedBody<TBody>) {
     const assoc = parser.associations.get(source);
     if (assoc?.meshes !== undefined && !meshes.has(assoc.meshes)) {
-      meshes.set(assoc.meshes, precloned ? clone(source) : source);
+      meshes.set(assoc.meshes, source);
     }
     const index = assoc?.nodes;
     if (index !== undefined) {
       const meshIdx = rawNodes[index]?.mesh;
       if (meshIdx !== undefined && !meshes.has(meshIdx)) {
-        meshes.set(meshIdx, precloned ? clone(source) : source);
+        meshes.set(meshIdx, source);
       }
       const ext: KhrNodePhysicsExt = rawNodes[index]?.extensions?.KHR_physics_rigid_bodies ?? {};
       const { collider, trigger, joint } = ext;
       if (ext.motion || (trigger && "nodes" in trigger && owner === fixed)) owner = makeBody(node, ext.motion);
-      nodes.set(index, { source: precloned ? clone(source) : source, node, owner });
+      nodes.set(index, { source, node, owner });
       if (trigger && "nodes" in trigger) {
         compoundTriggers.push({
           index,

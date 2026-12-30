@@ -11,12 +11,36 @@ globalThis.ProgressEvent ??= class ProgressEvent extends Event {
     Object.assign(this, init);
   }
 };
+globalThis.FileReader ??= class TestFileReader extends EventTarget {
+  result = null;
+  onloadend = null;
+  readAsArrayBuffer(blob) {
+    blob.arrayBuffer().then((b) => {
+      this.result = b;
+      this.onloadend?.({ target: this });
+      this.dispatchEvent(new Event("loadend"));
+    });
+  }
+};
 
 import { act, createElement } from "react";
 import { create } from "@react-three/test-renderer";
 import { getScheduler, useFrame } from "@react-three/fiber";
 import { Physics, useRapier } from "@pinkaphant/react-three-rapier";
 import RAPIER from "@pinkaphant/rapier3d-simd-compat";
+import { GLTFLoader } from "three/addons/loaders/GLTFLoader.js";
+import { createKhrLoaderPlugin } from "../../../core/dist/index.js";
+
+export async function parseKhrGlb(source) {
+  const buf =
+    source instanceof ArrayBuffer
+      ? source
+      : source.buffer.slice(source.byteOffset, source.byteOffset + source.byteLength);
+  const loader = new GLTFLoader();
+  loader.register(createKhrLoaderPlugin({ headlessTextures: true }));
+  const gltf = await loader.parseAsync(buf, "");
+  return gltf.userData.khr;
+}
 
 await RAPIER.init();
 

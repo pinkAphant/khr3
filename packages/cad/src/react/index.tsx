@@ -1,7 +1,7 @@
 import { KhrScene, type KhrParsedAsset } from "@khr3/r3f";
 import { useAfterPhysicsStep, useRapier } from "@pinkaphant/react-three-rapier";
-import { type ThreeElements, type ThreeEvent, useThree } from "@react-three/fiber";
-import { useCallback, useEffect, useMemo, useRef } from "react";
+import { type ThreeElements, type ThreeEvent, useFrame, useThree } from "@react-three/fiber";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   type BufferAttribute,
   type Material,
@@ -11,11 +11,33 @@ import {
   Quaternion,
   Vector3,
 } from "three";
-import { getColliderOnlyMaterial } from "../assembly.js";
+import { isSharedCadMaterial } from "../assembly.js";
 import { dragCadParam } from "../authoring.js";
-import { compileCadDocument, type CompiledCadDocument, type ResolvedCadBreakaway, type ResolvedCadLandmark } from "../compiler.js";
+import {
+  compileCadDocument,
+  type CompiledCadDocument,
+  type CompiledCadJointInfo,
+  type ResolvedCadBreakaway,
+  type ResolvedCadLandmark,
+} from "../compiler.js";
 import type { KhrCadDocument } from "../schema.js";
-import type { Vec3 } from "../types.js";
+
+const _up = new Vector3(0, 1, 0);
+const _p1 = new Vector3();
+const _p2 = new Vector3();
+const _q1 = new Quaternion();
+const _q2 = new Quaternion();
+const _qF1 = new Quaternion();
+const _qF2 = new Quaternion();
+const _qRel = new Quaternion();
+const _qRestInv = new Quaternion();
+const _qLive = new Quaternion();
+const _pivot = new Vector3();
+const _axis = new Vector3();
+const _delta = new Vector3();
+const _lever = new Vector3();
+const _tangent = new Vector3();
+const _hitPt = new Vector3();
 
 export type KhrCadProps = Omit<ThreeElements["group"], "children" | "onChange"> & {
   document: KhrCadDocument;
@@ -50,7 +72,6 @@ function findCadJointLink(
 }
 
 function disposeCompiledScene(root: Object3D): void {
-  const sharedColMat = getColliderOnlyMaterial();
   const mats = new Set<Material>();
   root.traverse((obj) => {
     const mesh = obj as Mesh;
@@ -58,7 +79,7 @@ function disposeCompiledScene(root: Object3D): void {
     const raw = mesh.material;
     if (!raw) return;
     for (const m of Array.isArray(raw) ? raw : [raw]) {
-      if (m && m !== sharedColMat) mats.add(m);
+      if (m && !isSharedCadMaterial(m)) mats.add(m);
     }
   });
   mats.forEach((m) => m.dispose());
@@ -102,23 +123,66 @@ function BreakawayMonitor({
   return null;
 }
 
-function JointGizmo({ pivot, axis }: { pivot: Vec3; axis: Vec3 }) {
+function JointGizmo({
+  joint,
+  assetRef,
+  simulate,
+}: {
+  joint: CompiledCadJointInfo;
+  assetRef: { current: KhrParsedAsset | null };
+  simulate: boolean;
+}) {
   const attrRef = useRef<BufferAttribute | null>(null);
   const pts = useMemo(() => {
-    const u = new Vector3(...axis).normalize().multiplyScalar(0.12);
+    const u = new Vector3(...joint.worldAxis).normalize().multiplyScalar(0.12);
     return new Float32Array([
-      pivot[0] - u.x,
-      pivot[1] - u.y,
-      pivot[2] - u.z,
-      pivot[0] + u.x,
-      pivot[1] + u.y,
-      pivot[2] + u.z,
+      joint.worldPivot[0] - u.x,
+      joint.worldPivot[1] - u.y,
+      joint.worldPivot[2] - u.z,
+      joint.worldPivot[0] + u.x,
+      joint.worldPivot[1] + u.y,
+      joint.worldPivot[2] + u.z,
     ]);
-  }, [pivot[0], pivot[1], pivot[2], axis[0], axis[1], axis[2]]);
+  }, [
+    joint.worldPivot[0],
+    joint.worldPivot[1],
+    joint.worldPivot[2],
+    joint.worldAxis[0],
+    joint.worldAxis[1],
+    joint.worldAxis[2],
+  ]);
 
   useEffect(() => {
     if (attrRef.current) attrRef.current.needsUpdate = true;
   }, [pts]);
+
+  useFrame(() => {
+    if (!simulate || !attrRef.current) return;
+    const asset = assetRef.current;
+    if (!asset) return;
+    const link = findCadJointLink(asset, joint.parentBodyId, joint.childBodyId);
+    const rb1 = link?.first.ref.current;
+    if (!link || !rb1) return;
+    const t = rb1.translation();
+    const r = rb1.rotation();
+    _p1.set(t.x, t.y, t.z);
+    _q1.set(r.x, r.y, r.z, r.w);
+    _pivot.copy(link.a.position).applyQuaternion(_q1).add(_p1);
+    _qLive.copy(_q1).multiply(link.a.quaternion);
+    const primary: 0 | 1 | 2 =
+      link.axis !== undefined && link.axis >= 3 && link.axis <= 5
+        ? ((link.axis - 3) as 0 | 1 | 2)
+        : 0;
+    _axis.set(0, 0, 0).setComponent(primary, 1).applyQuaternion(_qLive).normalize().multiplyScalar(0.12);
+    const arr = attrRef.current.array as Float32Array;
+    arr[0] = _pivot.x - _axis.x;
+    arr[1] = _pivot.y - _axis.y;
+    arr[2] = _pivot.z - _axis.z;
+    arr[3] = _pivot.x + _axis.x;
+    arr[4] = _pivot.y + _axis.y;
+    arr[5] = _pivot.z + _axis.z;
+    attrRef.current.needsUpdate = true;
+  });
 
   return (
     <lineSegments renderOrder={10}>
@@ -132,19 +196,64 @@ function JointGizmo({ pivot, axis }: { pivot: Vec3; axis: Vec3 }) {
 
 function LandmarkPin({
   landmark,
+  assetRef,
+  simulate,
   values,
   onChange,
+  onDragStart,
+  onDragEnd,
 }: {
   landmark: ResolvedCadLandmark;
+  assetRef: { current: KhrParsedAsset | null };
+  simulate: boolean;
   values: Readonly<Record<string, number>>;
   onChange?: (nextValues: Record<string, number>, patch: Record<string, number>) => void;
+  onDragStart?: () => void;
+  onDragEnd?: () => void;
 }) {
   const { camera } = useThree();
+  const meshRef = useRef<Mesh | null>(null);
+  const landmarkRef = useRef(landmark);
+  landmarkRef.current = landmark;
+  const valuesRef = useRef(values);
+  valuesRef.current = values;
+  const onDragStartRef = useRef(onDragStart);
+  onDragStartRef.current = onDragStart;
+  const onDragEndRef = useRef(onDragEnd);
+  onDragEndRef.current = onDragEnd;
+  const liveTangentRef = useRef(new Vector3(...landmark.worldTangent));
   const dragStateRef = useRef<{
     plane: Plane;
     startHit: Vector3;
     startVal: number;
   } | null>(null);
+
+  useEffect(() => {
+    if (typeof window === "undefined") return;
+    const clearDrag = () => {
+      if (!dragStateRef.current) return;
+      dragStateRef.current = null;
+      onDragEndRef.current?.();
+    };
+    window.addEventListener("pointerup", clearDrag);
+    window.addEventListener("pointercancel", clearDrag);
+    return () => {
+      window.removeEventListener("pointerup", clearDrag);
+      window.removeEventListener("pointercancel", clearDrag);
+    };
+  }, []);
+
+  const restPos = useMemo(
+    () => new Vector3(...landmark.worldPosition),
+    [landmark.worldPosition[0], landmark.worldPosition[1], landmark.worldPosition[2]],
+  );
+  const restTan = useMemo(
+    () => new Vector3(...landmark.worldTangent),
+    [landmark.worldTangent[0], landmark.worldTangent[1], landmark.worldTangent[2]],
+  );
+  useEffect(() => {
+    liveTangentRef.current.copy(restTan);
+  }, [restTan]);
 
   const quat = useMemo(() => {
     const dir = new Vector3(...landmark.worldTangent).normalize();
@@ -156,12 +265,32 @@ function LandmarkPin({
     ];
   }, [landmark.worldTangent[0], landmark.worldTangent[1], landmark.worldTangent[2]]);
 
+  useFrame(() => {
+    if (!simulate || landmark.frame === "asset" || !meshRef.current) return;
+    const asset = assetRef.current;
+    if (!asset) return;
+    const body = asset.bodies.find((b) => bodyMatchesCadId(b, landmark.frame));
+    const rb = body?.ref.current;
+    if (!body || !rb) return;
+    const t = rb.translation();
+    const r = rb.rotation();
+    _qRestInv.copy(body.rotation).invert();
+    _q1.set(r.x, r.y, r.z, r.w);
+    _qLive.copy(_q1).multiply(_qRestInv);
+    _delta.copy(restPos).sub(body.position).applyQuaternion(_qLive);
+    meshRef.current.position.set(t.x + _delta.x, t.y + _delta.y, t.z + _delta.z);
+    liveTangentRef.current.copy(restTan).applyQuaternion(_qLive);
+    _axis.copy(liveTangentRef.current).normalize();
+    meshRef.current.quaternion.setFromUnitVectors(_up, _axis);
+  });
+
   const onPointerDown = useCallback(
     (e: ThreeEvent<PointerEvent>) => {
       if (!onChange) return;
       e.stopPropagation();
-      const origin = new Vector3(...landmark.worldPosition);
-      const tangent = new Vector3(...landmark.worldTangent).normalize();
+      const lm = landmarkRef.current;
+      const origin = meshRef.current ? meshRef.current.position.clone() : new Vector3(...lm.worldPosition);
+      const tangent = liveTangentRef.current.clone().normalize();
       const camDir = camera.getWorldDirection(new Vector3());
       // Construct drag plane containing `tangent` and facing the camera as squarely as possible
       const side = new Vector3().crossVectors(camDir, tangent);
@@ -171,10 +300,11 @@ function LandmarkPin({
           : camDir.clone().negate();
       const plane = new Plane().setFromNormalAndCoplanarPoint(normal, origin);
       const startHit = e.ray.intersectPlane(plane, new Vector3()) ?? origin.clone();
-      dragStateRef.current = { plane, startHit, startVal: landmark.value };
+      dragStateRef.current = { plane, startHit, startVal: lm.value };
+      onDragStartRef.current?.();
       (e.target as { setPointerCapture?: (id: number) => void })?.setPointerCapture?.(e.pointerId);
     },
-    [camera, landmark, onChange],
+    [camera, onChange],
   );
 
   const onPointerMove = useCallback(
@@ -185,33 +315,39 @@ function LandmarkPin({
       const hit = e.ray.intersectPlane(st.plane, new Vector3());
       if (!hit) return;
       const delta = hit.sub(st.startHit);
+      const tan = liveTangentRef.current;
+      const lm = landmarkRef.current;
+      const curValues = valuesRef.current;
       const nextVal = dragCadParam(
-        { ...landmark.descriptor, value: st.startVal },
+        { ...lm.descriptor, value: st.startVal, tangent: [tan.x, tan.y, tan.z] },
         [delta.x, delta.y, delta.z],
       );
-      if (nextVal !== values[landmark.id]) {
-        const patch = { [landmark.id]: nextVal };
-        onChange({ ...values, ...patch }, patch);
+      if (nextVal !== curValues[lm.id]) {
+        const patch = { [lm.id]: nextVal };
+        onChange({ ...curValues, ...patch }, patch);
       }
     },
-    [landmark, onChange, values],
+    [onChange],
   );
 
   const onPointerUp = useCallback((e: ThreeEvent<PointerEvent>) => {
     if (!dragStateRef.current) return;
     e.stopPropagation();
     dragStateRef.current = null;
+    onDragEndRef.current?.();
     (e.target as { releasePointerCapture?: (id: number) => void })?.releasePointerCapture?.(e.pointerId);
   }, []);
 
   return (
     <mesh
+      ref={meshRef}
       name={`KhrCadHandle_${landmark.id}`}
       position={landmark.worldPosition}
       quaternion={quat}
       onPointerDown={onPointerDown}
       onPointerMove={onPointerMove}
       onPointerUp={onPointerUp}
+      onPointerCancel={onPointerUp}
     >
       <coneGeometry args={[0.028, 0.075, 16]} />
       <meshStandardMaterial color={0x38bdf8} roughness={0.25} metalness={0.1} />
@@ -241,34 +377,60 @@ export function KhrCad({
   onBreakaway,
   ...groupProps
 }: KhrCadProps) {
+  const [dragging, setDragging] = useState(false);
+  const handleDragStart = useCallback(() => setDragging(true), []);
+  const handleDragEnd = useCallback(() => setDragging(false), []);
+
   const compiled = useMemo(
     () => compileCadDocument(document, valueOverrides),
     [document, valueOverrides],
   );
+  const [committedCompiled, setCommittedCompiled] = useState(compiled);
+  useEffect(() => {
+    if (!dragging) setCommittedCompiled(compiled);
+  }, [dragging, compiled]);
+
+  const activeCompiled = dragging ? committedCompiled : compiled;
   const parsedAsset = useMemo(
-    () => (simulate ? compiled.compile<CadRapierBody, CadRapierJoint>() : null),
-    [compiled, simulate],
+    () => (simulate ? activeCompiled.compile<CadRapierBody, CadRapierJoint>() : null),
+    [activeCompiled, simulate],
   );
+  const committedScene = activeCompiled.scene;
+  const previewScene = dragging && compiled.scene !== committedScene ? compiled.scene : null;
   const liveAssetRef = useRef<KhrParsedAsset | null>(null);
+  const pendingDisposalsRef = useRef(new Map<Object3D, { cancelled: boolean }>());
+
+  const retainScene = useCallback((scene: Object3D | null) => {
+    if (!scene) return undefined;
+    const pending = pendingDisposalsRef.current;
+    const existing = pending.get(scene);
+    if (existing) {
+      existing.cancelled = true;
+      pending.delete(scene);
+    }
+    return () => {
+      const token = { cancelled: false };
+      pending.set(scene, token);
+      queueMicrotask(() => {
+        if (pending.get(scene) === token) pending.delete(scene);
+        if (!token.cancelled) disposeCompiledScene(scene);
+      });
+    };
+  }, []);
 
   useEffect(() => {
     onCompiled?.(compiled);
   }, [compiled, onCompiled]);
 
-  useEffect(
-    () => () => {
-      disposeCompiledScene(compiled.scene);
-    },
-    [compiled],
-  );
+  useEffect(() => retainScene(committedScene), [committedScene, retainScene]);
+  useEffect(() => retainScene(previewScene), [previewScene, retainScene]);
 
-  const handleAsset = useCallback(
-    (instance: KhrParsedAsset) => {
-      liveAssetRef.current = instance;
-      onAsset?.(instance);
-    },
-    [onAsset],
-  );
+  const onAssetRef = useRef(onAsset);
+  onAssetRef.current = onAsset;
+  const handleAsset = useCallback((instance: KhrParsedAsset) => {
+    liveAssetRef.current = instance;
+    onAssetRef.current?.(instance);
+  }, []);
 
   const handlePoke = useCallback(
     (e: ThreeEvent<MouseEvent>) => {
@@ -285,66 +447,72 @@ export function KhrCad({
           if (jointInfo && jointInfo.kind === "revolute") {
             const link = findCadJointLink(asset, jointInfo.parentBodyId, jointInfo.childBodyId);
             const pos = rb.translation();
-            let pivotWorld = new Vector3(...jointInfo.worldPivot);
-            let axisWorld = new Vector3(...jointInfo.worldAxis).normalize();
+            _pivot.set(jointInfo.worldPivot[0], jointInfo.worldPivot[1], jointInfo.worldPivot[2]);
+            _axis.set(jointInfo.worldAxis[0], jointInfo.worldAxis[1], jointInfo.worldAxis[2]).normalize();
             let currentAngle = 0;
 
             if (link) {
               const rb1 = link.first.ref.current;
               const rb2 = link.second.ref.current;
-              const p1 = rb1
-                ? new Vector3(rb1.translation().x, rb1.translation().y, rb1.translation().z)
-                : link.first.position.clone();
-              const q1 = rb1
-                ? new Quaternion(rb1.rotation().x, rb1.rotation().y, rb1.rotation().z, rb1.rotation().w)
-                : link.first.rotation.clone();
-              const q2 = rb2
-                ? new Quaternion(rb2.rotation().x, rb2.rotation().y, rb2.rotation().z, rb2.rotation().w)
-                : link.second.rotation.clone();
-              pivotWorld = link.a.position.clone().applyQuaternion(q1).add(p1);
-              const qF1 = q1.multiply(link.a.quaternion);
-              const qF2 = q2.multiply(link.b.quaternion);
+              if (rb1) {
+                const t1 = rb1.translation();
+                const r1 = rb1.rotation();
+                _p1.set(t1.x, t1.y, t1.z);
+                _q1.set(r1.x, r1.y, r1.z, r1.w);
+              } else {
+                _p1.copy(link.first.position);
+                _q1.copy(link.first.rotation);
+              }
+              if (rb2) {
+                const r2 = rb2.rotation();
+                _q2.set(r2.x, r2.y, r2.z, r2.w);
+              } else {
+                _q2.copy(link.second.rotation);
+              }
+              _pivot.copy(link.a.position).applyQuaternion(_q1).add(_p1);
+              _qF1.copy(_q1).multiply(link.a.quaternion);
+              _qF2.copy(_q2).multiply(link.b.quaternion);
               const primary: 0 | 1 | 2 =
                 link.axis !== undefined && link.axis >= 3 && link.axis <= 5
                   ? ((link.axis - 3) as 0 | 1 | 2)
                   : 0;
-              axisWorld = new Vector3().setComponent(primary, 1).applyQuaternion(qF1).normalize();
-              const qRel = qF1.clone().invert().multiply(qF2).normalize();
-              if (qRel.w < 0) qRel.set(-qRel.x, -qRel.y, -qRel.z, -qRel.w);
-              const twistComp = primary === 0 ? qRel.x : primary === 1 ? qRel.y : qRel.z;
-              currentAngle = 2 * Math.atan2(twistComp, qRel.w);
+              _axis.set(0, 0, 0).setComponent(primary, 1).applyQuaternion(_qF1).normalize();
+              _qRel.copy(_qF1).invert().multiply(_qF2).normalize();
+              if (_qRel.w < 0) _qRel.set(-_qRel.x, -_qRel.y, -_qRel.z, -_qRel.w);
+              const twistComp = primary === 0 ? _qRel.x : primary === 1 ? _qRel.y : _qRel.z;
+              currentAngle = 2 * Math.atan2(twistComp, _qRel.w);
             } else {
               const rot = rb.rotation();
-              const bodyQuat = new Quaternion(rot.x, rot.y, rot.z, rot.w);
-              if (bodyQuat.w < 0) bodyQuat.set(-bodyQuat.x, -bodyQuat.y, -bodyQuat.z, -bodyQuat.w);
-              const twistDot = axisWorld.x * bodyQuat.x + axisWorld.y * bodyQuat.y + axisWorld.z * bodyQuat.z;
-              currentAngle = 2 * Math.atan2(twistDot, bodyQuat.w);
+              _q1.set(rot.x, rot.y, rot.z, rot.w);
+              if (_q1.w < 0) _q1.set(-_q1.x, -_q1.y, -_q1.z, -_q1.w);
+              const twistDot = _axis.x * _q1.x + _axis.y * _q1.y + _axis.z * _q1.z;
+              currentAngle = 2 * Math.atan2(twistDot, _q1.w);
             }
 
             const hi = jointInfo.limitsRadOrM ? jointInfo.limitsRadOrM[1] : Math.PI * 0.5;
             const lo = jointInfo.limitsRadOrM ? jointInfo.limitsRadOrM[0] : 0;
             const sign = Math.abs(hi - currentAngle) >= Math.abs(currentAngle - lo) ? 1 : -1;
-            const hitPt = new Vector3(e.point.x, e.point.y, e.point.z);
-            let lever = hitPt.clone().sub(pivotWorld);
-            lever.addScaledVector(axisWorld, -lever.dot(axisWorld));
-            if (lever.lengthSq() < 1e-4) {
-              lever = new Vector3(pos.x, pos.y, pos.z).sub(pivotWorld);
-              lever.addScaledVector(axisWorld, -lever.dot(axisWorld));
+            _hitPt.set(e.point.x, e.point.y, e.point.z);
+            _lever.copy(_hitPt).sub(_pivot);
+            _lever.addScaledVector(_axis, -_lever.dot(_axis));
+            if (_lever.lengthSq() < 1e-4) {
+              _lever.set(pos.x, pos.y, pos.z).sub(_pivot);
+              _lever.addScaledVector(_axis, -_lever.dot(_axis));
             }
-            const tangent = new Vector3().crossVectors(axisWorld, lever);
-            if (tangent.lengthSq() > 1e-8) {
-              tangent.normalize().multiplyScalar(sign * pokeImpulseNs);
+            _tangent.crossVectors(_axis, _lever);
+            if (_tangent.lengthSq() > 1e-8) {
+              _tangent.normalize().multiplyScalar(sign * pokeImpulseNs);
               rb.applyImpulseAtPoint(
-                { x: tangent.x, y: tangent.y, z: tangent.z },
-                { x: hitPt.x, y: hitPt.y, z: hitPt.z },
+                { x: _tangent.x, y: _tangent.y, z: _tangent.z },
+                { x: _hitPt.x, y: _hitPt.y, z: _hitPt.z },
                 true,
               );
               return;
             }
           }
-          const dir = e.ray.direction.clone().normalize().multiplyScalar(pokeImpulseNs);
+          _p2.copy(e.ray.direction).normalize().multiplyScalar(pokeImpulseNs);
           rb.applyImpulseAtPoint(
-            { x: dir.x, y: dir.y, z: dir.z },
+            { x: _p2.x, y: _p2.y, z: _p2.z },
             { x: e.point.x, y: e.point.y, z: e.point.z },
             true,
           );
@@ -360,7 +528,10 @@ export function KhrCad({
     <group {...groupProps} onClick={pokeImpulseNs ? handlePoke : groupProps.onClick}>
       {simulate && parsedAsset ? (
         <>
-          <KhrScene asset={parsedAsset} onAsset={handleAsset} />
+          <group visible={!dragging}>
+            <KhrScene asset={parsedAsset} onAsset={handleAsset} />
+          </group>
+          {dragging && <primitive object={compiled.scene} />}
           {compiled.breakaways.length > 0 && (
             <BreakawayMonitor
               assetRef={liveAssetRef}
@@ -377,16 +548,21 @@ export function KhrCad({
           <LandmarkPin
             key={lm.id}
             landmark={lm}
+            assetRef={liveAssetRef}
+            simulate={simulate}
             values={compiled.values}
             onChange={onChange}
+            onDragStart={handleDragStart}
+            onDragEnd={handleDragEnd}
           />
         ))}
       {handles &&
         compiled.joints.map((j) => (
           <JointGizmo
             key={`${j.parentBodyId}->${j.childBodyId}`}
-            pivot={j.worldPivot}
-            axis={j.worldAxis}
+            joint={j}
+            assetRef={liveAssetRef}
+            simulate={simulate}
           />
         ))}
     </group>

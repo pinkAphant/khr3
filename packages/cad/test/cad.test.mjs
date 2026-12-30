@@ -3,10 +3,9 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { createElement } from "react";
+import { act, createElement, StrictMode } from "react";
 import * as THREE from "three";
-import { loadKhrGlb } from "../../core/dist/index.js";
-import { mount, physics, Stepper } from "../../r3f/test/helpers/r3f.mjs";
+import { mount, parseKhrGlb, physics, Stepper } from "../../r3f/test/helpers/r3f.mjs";
 import * as cadPkg from "../dist/index.js";
 import {
   analyzeGeometry,
@@ -222,7 +221,7 @@ test("cad 2: hollowBox, profileSolid (Hertel-Mehlhorn + c12 annulus), and mitere
   assert.equal(flapDiag.inconsistentOrientationEdgeCount, 0);
 });
 
-test('cad 3: "HingedChest" ("box that opens") compiles pure JSON, round-trips GLB, holds shut under 4 N·m latch, and swings open cleanly to 110° in Rapier WASM', async () => {
+test('cad 3: HingedChest compiles pure JSON, round-trips GLB, holds shut under 4 N·m latch, and swings open cleanly to 110° in Rapier WASM', async () => {
   const compiled = compileCadDocument(HINGED_CHEST_DOC);
   assert.equal(compiled.joints.length, 1);
   const jInfo = compiled.joints[0];
@@ -231,9 +230,9 @@ test('cad 3: "HingedChest" ("box that opens") compiles pure JSON, round-trips GL
   assert.ok(Math.abs(jInfo.limitsRadOrM[0] - 0) < 1e-12);
   assert.ok(Math.abs(jInfo.limitsRadOrM[1] - (110 * Math.PI) / 180) < 1e-12);
 
-  // Round-trip through binary .glb and loadKhrGlb
+  // Round-trip through binary .glb and GLTFLoader + createKhrLoaderPlugin
   const glbBytes = await compiled.toGlb();
-  const parsedGlb = await loadKhrGlb(glbBytes);
+  const parsedGlb = await parseKhrGlb(glbBytes);
   assert.equal(parsedGlb.bodies.length, 2);
   assert.equal(parsedGlb.joints.length, 1);
   assert.equal(parsedGlb.scene.userData.khrCad.document.name, "HingedChest");
@@ -306,8 +305,95 @@ test('cad 3: "HingedChest" ("box that opens") compiles pure JSON, round-trips GL
   );
   const updatedLidRb = liveAsset.bodies.find((b) => b.object.name === "Lid").ref.current;
   assert.ok(Math.abs(updatedLidRb.collider(0).halfExtents().x - 0.425) < 1e-5, "parametric width update resized Rapier collider to 0.85m");
-
   await sim.unmount();
+
+  // 4. Runtime <LandmarkPin> drag gesture & <JointGizmo> live tracking:
+  //    verify pointermove fires onChange WITHOUT rebuilding Rapier mid-drag, and pointerup commits once.
+  let assetMountCount = 0;
+  let dragValues = { width: nextWidth };
+  const makeDragEl = () =>
+    physics([
+      createElement(Stepper),
+      createElement(KhrCad, {
+        document: HINGED_CHEST_DOC,
+        values: dragValues,
+        onChange: (next) => {
+          dragValues = next;
+        },
+        onAsset: (a) => {
+          assetMountCount++;
+          liveAsset = a;
+        },
+      }),
+    ]);
+
+  const dragSim = await mountPhysics([
+    createElement(KhrCad, {
+      document: HINGED_CHEST_DOC,
+      values: dragValues,
+      onChange: (next) => {
+        dragValues = next;
+      },
+      onAsset: (a) => {
+        assetMountCount++;
+        liveAsset = a;
+      },
+    }),
+  ]);
+  const initialMounts = assetMountCount;
+  const initialAsset = liveAsset;
+  const initialLidRb = liveAsset.bodies.find((b) => b.object.name === "Lid").ref.current;
+  assert.equal(initialMounts, 1, "initial mount invokes onAsset once");
+
+  const widthPin = dragSim.renderer.scene.findByProps({ name: "KhrCadHandle_width" });
+  const pinInstance = widthPin.instance;
+  const startPos = pinInstance.position.clone();
+  const makeRayEvent = (dx, dy, dz) => ({
+    pointerId: 7,
+    stopPropagation() {},
+    target: { setPointerCapture() {}, releasePointerCapture() {} },
+    ray: new THREE.Ray(
+      new THREE.Vector3(startPos.x + dx, startPos.y + dy, startPos.z + dz + 2),
+      new THREE.Vector3(0, 0, -1),
+    ),
+  });
+
+  // Trigger pointerDown -> pointerMove (+0.05 m along X => +0.10 m width => 0.95 m)
+  await act(async () => {
+    widthPin.props.onPointerDown(makeRayEvent(0, 0, 0));
+  });
+  await dragSim.update(makeDragEl());
+  await act(async () => {
+    widthPin.props.onPointerMove(makeRayEvent(0.05, 0, 0));
+  });
+  await dragSim.update(makeDragEl());
+  assert.ok(Math.abs(dragValues.width - 0.95) < 1e-4, `drag updated width to ~0.95m (got ${dragValues.width})`);
+  assert.equal(assetMountCount, initialMounts, "Rapier world must NOT rebuild on pointermove during drag");
+  assert.equal(liveAsset, initialAsset, "same KhrParsedAsset instance stays mounted during drag");
+  assert.equal(
+    liveAsset.bodies.find((b) => b.object.name === "Lid").ref.current,
+    initialLidRb,
+    "same RapierRigidBody instance stays alive during drag",
+  );
+
+  // Releasing commits the resized Rapier collider once
+  await act(async () => {
+    widthPin.props.onPointerUp(makeRayEvent(0.05, 0, 0));
+  });
+  await dragSim.update(makeDragEl());
+  assert.equal(assetMountCount, initialMounts + 1, "Rapier world rebuilds once on pointerup");
+  const draggedLidRb = liveAsset.bodies.find((b) => b.object.name === "Lid").ref.current;
+  assert.notEqual(draggedLidRb, initialLidRb, "RapierRigidBody rebuilt once on pointerup");
+  assert.ok(Math.abs(draggedLidRb.collider(0).halfExtents().x - 0.475) < 1e-4, "committed collider matches dragged width 0.95m");
+
+  // Verify JointGizmo line stays valid over live simulation frames
+  const gizmoLine = dragSim.renderer.scene.find((n) => n.instance?.isLineSegments === true);
+  assert.ok(gizmoLine, "JointGizmo rendered");
+  await dragSim.advance(5);
+  const posAttr = gizmoLine.instance.geometry.getAttribute("position");
+  assert.ok(Number.isFinite(posAttr.getX(0)) && posAttr.count === 2, "JointGizmo attribute stays valid over live frames");
+
+  await dragSim.unmount();
 });
 
 test("cad 4: <KhrCad /> mounts single-collider native TaperedCapsule & TaperedCylinder and triggers forceImpulse() breakaway joints", async () => {
@@ -704,4 +790,74 @@ test("cad 6: rank-2 curved-crease miters, Steiner mixed-density inertia tensor, 
   assert.equal(handJoint.isEnabled(), false);
 
   await sim.unmount();
+});
+
+test("cad 7: KhrCad survives React StrictMode without disposing active geometries and disposes on unmount", async () => {
+  const defaultAnchorDoc = {
+    name: "DefaultAnchorBox",
+    bodies: [
+      { id: "Frame", motion: "fixed", solids: [{ kind: "box", size: [0.4, 0.4, 0.4] }] },
+      {
+        id: "Flap",
+        at: [0, 0.5, 0],
+        motion: { mass: 1 },
+        solids: [{ kind: "box", size: [0.4, 0.1, 0.2] }],
+        joint: { parent: "Frame", kind: "revolute" },
+      },
+    ],
+  };
+  const compiledDefault = compileCadDocument(defaultAnchorDoc);
+  assert.deepEqual(compiledDefault.joints[0].worldPivot, [0, 0.5, 0]);
+  assert.deepEqual(compiledDefault.joints[0].worldAxis, [1, 0, 0]);
+
+  const disposed = new Map();
+  const origDispose = THREE.BufferGeometry.prototype.dispose;
+  THREE.BufferGeometry.prototype.dispose = function () {
+    disposed.set(this, (disposed.get(this) ?? 0) + 1);
+    return origDispose.call(this);
+  };
+
+  let lastCompiled = null;
+  let liveAsset = null;
+  try {
+    const sim = await mount(
+      createElement(
+        StrictMode,
+        null,
+        physics([
+          createElement(Stepper),
+          createElement(KhrCad, {
+            document: defaultAnchorDoc,
+            onCompiled: (c) => {
+              lastCompiled = c;
+            },
+            onAsset: (a) => {
+              liveAsset = a;
+            },
+          }),
+        ]),
+      ),
+    );
+    await sim.advance(3);
+    assert.ok(lastCompiled && liveAsset);
+
+    const activeGeos = [];
+    lastCompiled.scene.traverse((obj) => {
+      if (obj.geometry) activeGeos.push(obj.geometry);
+    });
+    assert.ok(activeGeos.length >= 2);
+    for (const g of activeGeos) {
+      assert.equal(disposed.get(g) ?? 0, 0, "active geometry must not be disposed during StrictMode remount");
+    }
+
+    await sim.unmount();
+    await act(async () => {
+      await Promise.resolve();
+    });
+    for (const g of activeGeos) {
+      assert.equal(disposed.get(g) ?? 0, 1, "active geometry must be disposed exactly once after unmount");
+    }
+  } finally {
+    THREE.BufferGeometry.prototype.dispose = origDispose;
+  }
 });
