@@ -812,34 +812,28 @@ test("partitioned houses with w >= 2 and d >= 3 have zero sealed ground-floor ro
   for (const [w, d] of [[2, 3], [3, 3], [4, 4]]) {
     const bp = buildHouseBlueprint(`part_${w}x${d}`, latticePose(0, 0, 0), w, d, {
       stories: 1,
-      partitions: true,
+      partitionRooms: true,
     });
     const groundCells = bp.pieces.filter((p) => p.kind === "FoundationSquare");
     assert.equal(groundCells.length, w * d);
+    // Float centimeter keys: Exact coefficients are bigints whose denominators differ between cells and edges.
+    const keyOf = (x, z) => `${Math.round(x * 100)},${Math.round(z * 100)}`;
+    const posKey = (p) => keyOf(toFloat(p.x), toFloat(p.z));
     const walls = new Set(
-      bp.pieces
-        .filter((p) => p.kind === "Wall" || p.kind === "WindowWall")
-        .map((p) => `${p.pose.pos.x.a},${p.pose.pos.x.b}|${p.pose.pos.z.a},${p.pose.pos.z.b}`),
+      bp.pieces.filter((p) => p.kind === "Wall" || p.kind === "WindowWall").map((p) => posKey(p.pose.pos)),
     );
-    const keyOf = (p) => `${p.pos.x.a},${p.pos.x.b}|${p.pos.z.a},${p.pos.z.b}`;
-    const cellMap = new Map(groundCells.map((c) => [keyOf(c.pose), c]));
-    const visited = new Set([keyOf(groundCells[0].pose)]);
+    const cellMap = new Map(groundCells.map((c) => [posKey(c.pose.pos), c]));
+    const visited = new Set([posKey(groundCells[0].pose.pos)]);
     const queue = [groundCells[0]];
     while (queue.length > 0) {
-      const cur = queue.shift();
-      const edges = worldSockets("FoundationSquare", cur.pose).filter((s) => s.kind === "edge");
-      for (const e of edges) {
-        const eKey = `${e.mid.x.a},${e.mid.x.b}|${e.mid.z.a},${e.mid.z.b}`;
-        if (walls.has(eKey)) continue;
-        // Neighbor cell sits across the edge at 2 * mid - cur.pos
-        const nxA = 2 * e.mid.x.a - cur.pose.pos.x.a;
-        const nxB = 2 * e.mid.x.b - cur.pose.pos.x.b;
-        const nzA = 2 * e.mid.z.a - cur.pose.pos.z.a;
-        const nzB = 2 * e.mid.z.b - cur.pose.pos.z.b;
-        const nKey = `${nxA},${nxB}|${nzA},${nzB}`;
-        if (cellMap.has(nKey) && !visited.has(nKey)) {
-          visited.add(nKey);
-          queue.push(cellMap.get(nKey));
+      const { pose } = queue.shift();
+      for (const { kind, mid } of worldSockets("FoundationSquare", pose)) {
+        if (kind !== "edge" || walls.has(posKey(mid))) continue;
+        // Neighbor cell sits across the edge at 2 * mid - pos
+        const next = keyOf(2 * toFloat(mid.x) - toFloat(pose.pos.x), 2 * toFloat(mid.z) - toFloat(pose.pos.z));
+        if (cellMap.has(next) && !visited.has(next)) {
+          visited.add(next);
+          queue.push(cellMap.get(next));
         }
       }
     }
@@ -849,4 +843,20 @@ test("partitioned houses with w >= 2 and d >= 3 have zero sealed ground-floor ro
       `Expected all ${groundCells.length} ground-floor cells reachable in ${w}x${d} house, reached ${visited.size}`,
     );
   }
+});
+
+test("furnishBuilding keeps placing items after an earlier furnishing is removed", () => {
+  const house = buildHouseBlueprint("h", latticePose(0, 0), 2, 2);
+  const interior = createBuildingInterior(createPlacementIndex(house.pieces));
+  const schema = (seed) => ({
+    seed,
+    roomZones: [{ zone: "any", weight: 1 }],
+    catalog: { crate: { id: "crate", solid: [{ center: [0, 0.25, 0], size: [0.5, 0.5, 0.5] }] } },
+    loadouts: { any: [{ item: "crate", count: [2, 2] }] },
+  });
+  const first = furnishBuilding(interior, schema(3)).placed;
+  assert.equal(first.length, 4);
+  interior.furnishings.delete(first[0].id);
+  assert.equal(furnishBuilding(interior, schema(4)).placed.length, 4);
+  assert.equal(interior.furnishings.size, 7);
 });

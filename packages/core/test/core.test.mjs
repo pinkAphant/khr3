@@ -1115,3 +1115,39 @@ test("core 19: compileKhrScene throws on non-JSON-serializable extras and preser
   const buffers = extractColliderBuffers(col, compiledNested);
   assert.ok(buffers && typeof buffers !== "string" && buffers.points.length > 0 && buffers.indices.length > 0);
 });
+
+test("core 20: specs append to raw root KHR tables instead of re-pointing authored nodes", async () => {
+  const build = () => {
+    const scene = new THREE.Scene();
+    scene.userData.gltfExtensions = {
+      KHR_implicit_shapes: { shapes: [{ type: "sphere", sphere: { radius: 9 } }] },
+      KHR_physics_rigid_bodies: { physicsMaterials: [{ dynamicFriction: 0.9 }], collisionFilters: [{ collisionSystems: ["raw"] }] },
+    };
+    const raw = new THREE.Object3D();
+    raw.name = "Raw";
+    raw.userData.gltfExtensions = {
+      KHR_physics_rigid_bodies: { collider: { geometry: { shape: 0 }, physicsMaterial: 0, collisionFilter: 0 } },
+    };
+    const added = new THREE.Object3D();
+    added.name = "Added";
+    scene.add(raw, added);
+    const specs = [
+      { node: added, collider: { shape: { type: "box", size: [1, 2, 3] }, dynamicFriction: 0.1, collisionSystems: ["added"] } },
+    ];
+    return { scene, specs };
+  };
+  const a = build();
+  const b = build();
+  for (const asset of [compileKhrScene(a.scene, a.specs), await loadKhrGlb(await exportKhrGlb(b.scene, b.specs))]) {
+    const resolve = (name) => {
+      const { data } = asset.bodies.flatMap((body) => body.colliders).find((c) => c.name === name);
+      return [
+        asset.shapes[data.geometry.shape].type,
+        asset.physics.physicsMaterials[data.physicsMaterial].dynamicFriction,
+        asset.physics.collisionFilters[data.collisionFilter].collisionSystems[0],
+      ];
+    };
+    assert.deepEqual(resolve("Raw"), ["sphere", 0.9, "raw"]);
+    assert.deepEqual(resolve("Added"), ["box", 0.1, "added"]);
+  }
+});

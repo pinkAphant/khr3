@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, type RefObject } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type RefObject } from "react";
 import { useLoader, useThree } from "@react-three/fiber";
 import { GLTFLoader } from "three/addons/loaders/GLTFLoader.js";
 import { DRACOLoader } from "three/addons/loaders/DRACOLoader.js";
@@ -467,18 +467,27 @@ export function KhrCollider({
   const geo = data.geometry;
   const shape = geo?.shape === undefined ? undefined : asset.shapes?.[geo.shape];
   const filter = data.collisionFilter === undefined ? undefined : asset.physics.collisionFilters?.[data.collisionFilter];
+  const [slotEpoch, setSlotEpoch] = useState(0);
   const resolvedFilter = useMemo(
     () => (filter ? allocateCollisionGroups(world, filter, false) : undefined),
-    [world, filter],
+    [world, filter, slotEpoch],
   );
-  useEffect(() => {
+  // Slots chosen during render are only claimed here, so a collider rendered later may have evicted them.
+  // Claim all or none; on a lost slot, allocate again now that the winners hold references.
+  useLayoutEffect(() => {
     if (!resolvedFilter || resolvedFilter.entries.length === 0) return;
     const state = getWorldSlots(world);
+    const lostSlot = resolvedFilter.entries.some(([name, bit]) => {
+      const holder = state.bitToName[bit];
+      return (state.nameToBit.get(name) ?? bit) !== bit || (holder !== null && holder !== name);
+    });
+    if (lostSlot) {
+      setSlotEpoch((n) => n + 1);
+      return;
+    }
     for (const [name, bit] of resolvedFilter.entries) {
-      if (!state.nameToBit.has(name) && state.bitToName[bit] === null) {
-        state.nameToBit.set(name, bit);
-        state.bitToName[bit] = name;
-      }
+      state.nameToBit.set(name, bit);
+      state.bitToName[bit] = name;
       state.refCount.set(name, (state.refCount.get(name) ?? 0) + 1);
     }
     return () => {
@@ -817,12 +826,28 @@ function resolveLoaderOptions(
   };
 }
 
+/**
+ * R3F keeps one loader per class and reruns `extensions` on it for every asset. Each load therefore runs on
+ * its own `GLTFLoader` snapshot, so plugins and decoders never leak into other (even concurrent) assets.
+ */
+class KhrGltfLoader extends GLTFLoader {
+  reset(): void {
+    Object.assign(this, new GLTFLoader(this.manager));
+  }
+
+  override load(...args: Parameters<GLTFLoader["load"]>): void {
+    const { pluginCallbacks } = this as unknown as { pluginCallbacks: unknown[] };
+    Object.assign(new GLTFLoader(this.manager), this, { pluginCallbacks: [...pluginCallbacks] }).load(...args);
+  }
+}
+
 function buildGltfExtensions(
   src: string,
   options: ReturnType<typeof resolveLoaderOptions>,
   renderer?: unknown,
 ) {
-  return (loader: GLTFLoader) => {
+  return (loader: KhrGltfLoader) => {
+    loader.reset();
     loader.register(createKhrLoaderPlugin<RapierRigidBody, RAPIER.ImpulseJoint>({ src }));
     if (options.draco) {
       sharedDracoLoader ??= new DRACOLoader();
@@ -869,7 +894,7 @@ export function KhrGlb({
   });
   const renderer = useThree((state) => (resolved.ktx2 ? selectActiveRenderer(state) : undefined));
   const gltf = useLoader(
-    GLTFLoader,
+    KhrGltfLoader,
     src,
     buildGltfExtensions(src, resolved, renderer),
   );
@@ -891,10 +916,10 @@ KhrGlb.preload = (
 ) => {
   const srcLabel = Array.isArray(path) ? (path[0] ?? "embedded glTF") : path;
   const resolved = resolveLoaderOptions(optionsOrDraco, useMeshopt, useKtx2OrExtend, extendLoader);
-  return useLoader.preload(GLTFLoader, path, buildGltfExtensions(srcLabel, resolved, resolved.renderer));
+  return useLoader.preload(KhrGltfLoader, path, buildGltfExtensions(srcLabel, resolved, resolved.renderer));
 };
 
-KhrGlb.clear = (input: string | string[]) => useLoader.clear(GLTFLoader, input);
+KhrGlb.clear = (input: string | string[]) => useLoader.clear(KhrGltfLoader, input);
 
 KhrGlb.setDecoderPath = (path: string) => {
   defaultDracoDecoderPath = path;

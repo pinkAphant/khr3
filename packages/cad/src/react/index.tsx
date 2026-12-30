@@ -4,7 +4,9 @@ import { type ThreeElements, type ThreeEvent, useFrame, useThree } from "@react-
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   type BufferAttribute,
+  type LineSegments,
   type Material,
+  Matrix3,
   type Mesh,
   type Object3D,
   Plane,
@@ -38,6 +40,19 @@ const _delta = new Vector3();
 const _lever = new Vector3();
 const _tangent = new Vector3();
 const _hitPt = new Vector3();
+
+/** Rapier poses are in world space; gizmos live inside the `<KhrCad />` group. Writes the body pose in group space. */
+function bodyPoseInGroup(
+  group: Object3D,
+  rb: { translation(): { x: number; y: number; z: number }; rotation(): { x: number; y: number; z: number; w: number } },
+  outPos: Vector3,
+  outQuat: Quaternion,
+): void {
+  const t = rb.translation();
+  const r = rb.rotation();
+  group.getWorldQuaternion(outQuat).invert().multiply(_qLive.set(r.x, r.y, r.z, r.w));
+  group.worldToLocal(outPos.set(t.x, t.y, t.z));
+}
 
 export type KhrCadProps = Omit<ThreeElements["group"], "children" | "onChange"> & {
   document: KhrCadDocument;
@@ -133,6 +148,7 @@ function JointGizmo({
   simulate: boolean;
 }) {
   const attrRef = useRef<BufferAttribute | null>(null);
+  const linesRef = useRef<LineSegments | null>(null);
   const pts = useMemo(() => {
     const u = new Vector3(...joint.worldAxis).normalize().multiplyScalar(0.12);
     return new Float32Array([
@@ -157,16 +173,14 @@ function JointGizmo({
   }, [pts]);
 
   useFrame(() => {
-    if (!simulate || !attrRef.current) return;
+    const group = linesRef.current?.parent;
+    if (!simulate || !attrRef.current || !group) return;
     const asset = assetRef.current;
     if (!asset) return;
     const link = findCadJointLink(asset, joint.parentBodyId, joint.childBodyId);
     const rb1 = link?.first.ref.current;
     if (!link || !rb1) return;
-    const t = rb1.translation();
-    const r = rb1.rotation();
-    _p1.set(t.x, t.y, t.z);
-    _q1.set(r.x, r.y, r.z, r.w);
+    bodyPoseInGroup(group, rb1, _p1, _q1);
     _pivot.copy(link.a.position).applyQuaternion(_q1).add(_p1);
     _qLive.copy(_q1).multiply(link.a.quaternion);
     const primary: 0 | 1 | 2 =
@@ -185,7 +199,7 @@ function JointGizmo({
   });
 
   return (
-    <lineSegments renderOrder={10}>
+    <lineSegments ref={linesRef} renderOrder={10}>
       <bufferGeometry>
         <bufferAttribute ref={attrRef} attach="attributes-position" args={[pts, 3]} />
       </bufferGeometry>
@@ -266,31 +280,37 @@ function LandmarkPin({
   }, [landmark.worldTangent[0], landmark.worldTangent[1], landmark.worldTangent[2]]);
 
   useFrame(() => {
-    if (!simulate || landmark.frame === "asset" || !meshRef.current) return;
+    const group = meshRef.current?.parent;
+    if (!simulate || landmark.frame === "asset" || !meshRef.current || !group) return;
     const asset = assetRef.current;
     if (!asset) return;
     const body = asset.bodies.find((b) => bodyMatchesCadId(b, landmark.frame));
     const rb = body?.ref.current;
     if (!body || !rb) return;
-    const t = rb.translation();
-    const r = rb.rotation();
+    bodyPoseInGroup(group, rb, _p1, _q1);
     _qRestInv.copy(body.rotation).invert();
-    _q1.set(r.x, r.y, r.z, r.w);
     _qLive.copy(_q1).multiply(_qRestInv);
     _delta.copy(restPos).sub(body.position).applyQuaternion(_qLive);
-    meshRef.current.position.set(t.x + _delta.x, t.y + _delta.y, t.z + _delta.z);
+    meshRef.current.position.copy(_p1).add(_delta);
     liveTangentRef.current.copy(restTan).applyQuaternion(_qLive);
     _axis.copy(liveTangentRef.current).normalize();
     meshRef.current.quaternion.setFromUnitVectors(_up, _axis);
   });
+
+  /** Live tangent in world meters per unit, matching pointer rays under any group transform. */
+  const worldTangent = useCallback(() => {
+    const out = liveTangentRef.current.clone();
+    const group = meshRef.current?.parent;
+    return group ? out.applyMatrix3(new Matrix3().setFromMatrix4(group.matrixWorld)) : out;
+  }, []);
 
   const onPointerDown = useCallback(
     (e: ThreeEvent<PointerEvent>) => {
       if (!onChange) return;
       e.stopPropagation();
       const lm = landmarkRef.current;
-      const origin = meshRef.current ? meshRef.current.position.clone() : new Vector3(...lm.worldPosition);
-      const tangent = liveTangentRef.current.clone().normalize();
+      const origin = meshRef.current ? meshRef.current.getWorldPosition(new Vector3()) : new Vector3(...lm.worldPosition);
+      const tangent = worldTangent().normalize();
       const camDir = camera.getWorldDirection(new Vector3());
       // Construct drag plane containing `tangent` and facing the camera as squarely as possible
       const side = new Vector3().crossVectors(camDir, tangent);
@@ -304,7 +324,7 @@ function LandmarkPin({
       onDragStartRef.current?.();
       (e.target as { setPointerCapture?: (id: number) => void })?.setPointerCapture?.(e.pointerId);
     },
-    [camera, onChange],
+    [camera, onChange, worldTangent],
   );
 
   const onPointerMove = useCallback(
@@ -315,7 +335,7 @@ function LandmarkPin({
       const hit = e.ray.intersectPlane(st.plane, new Vector3());
       if (!hit) return;
       const delta = hit.sub(st.startHit);
-      const tan = liveTangentRef.current;
+      const tan = worldTangent();
       const lm = landmarkRef.current;
       const curValues = valuesRef.current;
       const nextVal = dragCadParam(
@@ -327,7 +347,7 @@ function LandmarkPin({
         onChange({ ...curValues, ...patch }, patch);
       }
     },
-    [onChange],
+    [onChange, worldTangent],
   );
 
   const onPointerUp = useCallback((e: ThreeEvent<PointerEvent>) => {

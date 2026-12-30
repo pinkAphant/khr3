@@ -1264,8 +1264,9 @@ export function furnishBuilding<
 
                 shuffleInPlace(candidates, rng);
 
+                while (interior.furnishings.has(`furn:${rule.item}:${seq}`) || interior.apertures.has(`furn:${rule.item}:${seq}`)) seq++;
+                const id = `furn:${rule.item}:${seq}`;
                 for (const cand of candidates) {
-                    const id = `furn:${rule.item}:${seq}`;
                     const res = placeFurnishing(interior, id, rule.item, spec, cand.pose, {
                         hostItemId: cand.hostItemId,
                         hostSurfaceName: cand.hostSurfaceName,
