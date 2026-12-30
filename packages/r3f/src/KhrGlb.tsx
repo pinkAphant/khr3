@@ -329,9 +329,19 @@ function cloneParsedAsset(asset: KhrParsedAsset): KhrParsedAsset {
   };
 }
 
+/** Uniform world scale of the group a scene is mounted in. Parsed frames only include scale from inside the asset. */
+function mountScale(scene: Object3D | undefined, warn?: (message: string) => unknown): number {
+  if (!scene?.parent) return 1;
+  const { x, y, z } = scene.parent.getWorldScale(new Vector3());
+  if (Math.max(Math.abs(x - y), Math.abs(x - z)) > 1e-4 * Math.abs(x)) {
+    warn?.(`Parent group scale (${x}, ${y}, ${z}) is not uniform; joints and mass properties use its average`);
+  }
+  return (Math.abs(x) + Math.abs(y) + Math.abs(z)) / 3;
+}
+
 const X_AXIS = { x: 1, y: 0, z: 0 } as const;
 
-export function KhrJoint({ link, firstRef, secondRef }: KhrJointProps): null {
+export function KhrJoint({ link, firstRef, secondRef, mountedScene, warn }: KhrJointProps): null {
   const { world, rapier } = useRapier();
   const b1Ref = firstRef ?? link.first.ref;
   const b2Ref = secondRef ?? link.second.ref;
@@ -358,6 +368,10 @@ export function KhrJoint({ link, firstRef, secondRef }: KhrJointProps): null {
       return;
     }
     const { a, b, contacts, lockedAxes, axisBounds, drives } = link;
+    // Distances grow with the parent group, matching the bodies and colliders. Angles do not.
+    const size = mountScale(mountedScene, warn);
+    const anchorA = a.position.clone().multiplyScalar(size);
+    const anchorB = b.position.clone().multiplyScalar(size);
     let boundedMask = 0;
     for (let ax = 0; ax < 6; ax++) if (axisBounds[ax]) boundedMask |= 1 << ax;
     let drivenMask = 0;
@@ -368,7 +382,7 @@ export function KhrJoint({ link, firstRef, secondRef }: KhrJointProps): null {
     if (!cur || cur.b1 !== b1 || cur.b2 !== b2 || cur.sig !== sig || !world.getImpulseJoint(cur.joint.handle)) {
       release();
       const joint = world.createImpulseJoint(
-        rapier.JointData.generic(a.position, b.position, X_AXIS, lockedAxes),
+        rapier.JointData.generic(anchorA, anchorB, X_AXIS, lockedAxes),
         b1,
         b2,
         true,
@@ -382,17 +396,19 @@ export function KhrJoint({ link, firstRef, secondRef }: KhrJointProps): null {
 
     const { joint } = cur;
     link.ref.current = joint;
-    joint.setLocalFrame1(a.position, a.quaternion);
-    joint.setLocalFrame2(b.position, b.quaternion);
+    joint.setLocalFrame1(anchorA, a.quaternion);
+    joint.setLocalFrame2(anchorB, b.quaternion);
     joint.setContactsEnabled(contacts);
 
     const raw = world.impulseJoints.raw;
     for (let ax = 0; ax < 6; ax++) {
       const lim = axisBounds[ax];
-      if (lim) raw.jointSetLimits(joint.handle, ax, lim[0], lim[1]);
+      const unit = ax < 3 ? size : 1;
+      if (lim) raw.jointSetLimits(joint.handle, ax, lim[0] * unit, lim[1] * unit);
     }
     for (const d of drives) {
       const ax = d.axis + (d.type === "angular" ? 3 : 0);
+      const unit = ax < 3 ? size : 1;
       raw.jointConfigureMotorModel(
         joint.handle,
         ax,
@@ -401,8 +417,8 @@ export function KhrJoint({ link, firstRef, secondRef }: KhrJointProps): null {
       raw.jointConfigureMotor(
         joint.handle,
         ax,
-        d.positionTarget ?? 0,
-        d.velocityTarget ?? 0,
+        (d.positionTarget ?? 0) * unit,
+        (d.velocityTarget ?? 0) * unit,
         d.stiffness ?? 0,
         d.damping ?? 0,
       );
@@ -679,12 +695,13 @@ export function KhrScene({
     if (!fixed) {
       const hasDensityOverride = density !== undefined;
       const initialized = initializedVelocitiesRef.current;
+      const size = mountScale(instance.scene);
       for (const { ref: bodyRef, motion, scale } of instance.bodies) {
         if (!motion || !bodyRef.current) continue;
         const fullOverride = hasFullMotionOverride(motion, fixed, density);
         const applyInitialVelocity = !initialized.has(bodyRef.current);
         if (applyInitialVelocity) initialized.add(bodyRef.current);
-        applyBodyMotion(bodyRef.current, motion, scale, hasDensityOverride, fullOverride, applyInitialVelocity);
+        applyBodyMotion(bodyRef.current, motion, scale.clone().multiplyScalar(size), hasDensityOverride, fullOverride, applyInitialVelocity);
       }
     }
     if (mountedInstances.get(asset)?.size === 1) {
@@ -757,7 +774,7 @@ export function KhrScene({
         );
       })}
       {instance.joints.map((link) => (
-        <KhrJoint key={instance.scene.uuid + link.index} link={link} warn={instance.warn} />
+        <KhrJoint key={instance.scene.uuid + link.index} link={link} mountedScene={instance.scene} warn={instance.warn} />
       ))}
     </group>
   );
