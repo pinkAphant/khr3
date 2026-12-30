@@ -498,6 +498,7 @@ export function createKhrAsset(name = "Asset"): KhrAssetBuilder {
               }
             }
             if (totalM > 0) {
+              const massScale = base.mass !== undefined ? base.mass / totalM : 1;
               base.mass ??= totalM;
               const resolvedCom: Vec3 = base.centerOfMass ?? [wx / totalM, wy / totalM, wz / totalM];
               base.centerOfMass = resolvedCom;
@@ -508,9 +509,9 @@ export function createKhrAsset(name = "Asset"): KhrAssetBuilder {
                 }
                 const eig = eigenSymmetric3(acc[0], acc[1], acc[2], acc[3], acc[4], acc[5]);
                 base.inertiaDiagonal = [
-                  Math.max(0, eig.values[0]),
-                  Math.max(0, eig.values[1]),
-                  Math.max(0, eig.values[2]),
+                  Math.max(0, eig.values[0] * massScale),
+                  Math.max(0, eig.values[1] * massScale),
+                  Math.max(0, eig.values[2] * massScale),
                 ];
                 base.inertiaOrientation ??= eig.quat;
               }

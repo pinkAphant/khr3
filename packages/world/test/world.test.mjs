@@ -666,3 +666,27 @@ test("12. Open-terminal road & river grading tapers cleanly without flat pavemen
   assert.deepEqual(pop1.lots, pop2.lots);
   assert.deepEqual(pop1.slots, pop2.slots);
 });
+
+test("13. Wilderness spawn density scales by each biome's area share, not total map area", () => {
+  // 100 m x 100 m = 1 ha map; biome "oasis" covers 10% (x in [-50, -40)).
+  const tile = { originX: -50, originZ: -50, columns: 101, rows: 101, spacing: 1, heights: new Float32Array(101 * 101) };
+  const pop = populateWorld(tile, {
+    seed: 7,
+    sampleBiome: (x) => (x < -40 ? "oasis" : "desert"),
+    archetypes: [
+      {
+        archetype: "palm",
+        grounding: { baseRadius: 0.3, skirtDepth: 0.1 },
+        clearanceRadius: 0.5,
+        placement: { mode: "wilderness", minSpacing: 1 },
+        biomes: { oasis: { density: 10, reserveMultiplier: 1 } },
+      },
+    ],
+  });
+  // 10/ha * 0.1 ha = ~1 palm (definitely not 10 palms from multiplying by the full 1 ha map!)
+  assert.ok(
+    pop.slots.length <= 3,
+    `Expected ~1 palm in 10% biome slice at 10/ha, got ${pop.slots.length}`,
+  );
+  assert.ok(pop.slots.every((s) => s.biome === "oasis"));
+});

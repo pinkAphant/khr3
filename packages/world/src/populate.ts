@@ -1183,12 +1183,25 @@ export function populateWorld<
             }
         }
 
+        const biomeCandCounts = new Map<BiomeId, number>();
+        let inBoundsCandCount = 0;
+        for (const cand of candidates) {
+            if (cand.x < bounds.minX || cand.x > bounds.maxX || cand.z < bounds.minZ || cand.z > bounds.maxZ) {
+                continue;
+            }
+            const b = schema.sampleBiome(cand.x, cand.z);
+            biomeCandCounts.set(b, (biomeCandCounts.get(b) ?? 0) + 1);
+            inBoundsCandCount++;
+        }
+
         const biomeBudgets = new Map<BiomeId, { activeTarget: number; totalTarget: number; activeCount: number; totalCount: number; rule: BiomeSpawnRule }>();
         const sortedBiomes = (Object.entries(arch.biomes) as [BiomeId, BiomeSpawnRule | undefined][])
             .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0));
         for (const [bId, rule] of sortedBiomes) {
             if (!rule || !(rule.density > 0)) continue;
-            const unitMeasure = arch.placement.mode === "wilderness" ? areaHectares : corridorHectoMeters;
+            const totalMeasure = arch.placement.mode === "wilderness" ? areaHectares : corridorHectoMeters;
+            const share = inBoundsCandCount > 0 ? (biomeCandCounts.get(bId) ?? 0) / inBoundsCandCount : 0;
+            const unitMeasure = totalMeasure * share;
             const expected = rule.density * unitMeasure;
             const baseCount = Math.floor(expected) + (rng() < expected - Math.floor(expected) ? 1 : 0);
             const activeTarget = rule.maxActive !== undefined ? Math.min(rule.maxActive, baseCount) : baseCount;

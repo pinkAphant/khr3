@@ -807,3 +807,46 @@ test("RoofSlope slanted rake edges support matching co-sloped roofs without allo
   const beforeSide = previewConditionalDelta(idx, "Roof", neighborUpper);
   assert.ok(Array.isArray(beforeSide.removedIds));
 });
+
+test("partitioned houses with w >= 2 and d >= 3 have zero sealed ground-floor rooms", () => {
+  for (const [w, d] of [[2, 3], [3, 3], [4, 4]]) {
+    const bp = buildHouseBlueprint(`part_${w}x${d}`, latticePose(0, 0, 0), w, d, {
+      stories: 1,
+      partitions: true,
+    });
+    const groundCells = bp.pieces.filter((p) => p.kind === "FoundationSquare");
+    assert.equal(groundCells.length, w * d);
+    const walls = new Set(
+      bp.pieces
+        .filter((p) => p.kind === "Wall" || p.kind === "WindowWall")
+        .map((p) => `${p.pose.pos.x.a},${p.pose.pos.x.b}|${p.pose.pos.z.a},${p.pose.pos.z.b}`),
+    );
+    const keyOf = (p) => `${p.pos.x.a},${p.pos.x.b}|${p.pos.z.a},${p.pos.z.b}`;
+    const cellMap = new Map(groundCells.map((c) => [keyOf(c.pose), c]));
+    const visited = new Set([keyOf(groundCells[0].pose)]);
+    const queue = [groundCells[0]];
+    while (queue.length > 0) {
+      const cur = queue.shift();
+      const edges = worldSockets("FoundationSquare", cur.pose).filter((s) => s.kind === "edge");
+      for (const e of edges) {
+        const eKey = `${e.mid.x.a},${e.mid.x.b}|${e.mid.z.a},${e.mid.z.b}`;
+        if (walls.has(eKey)) continue;
+        // Neighbor cell sits across the edge at 2 * mid - cur.pos
+        const nxA = 2 * e.mid.x.a - cur.pose.pos.x.a;
+        const nxB = 2 * e.mid.x.b - cur.pose.pos.x.b;
+        const nzA = 2 * e.mid.z.a - cur.pose.pos.z.a;
+        const nzB = 2 * e.mid.z.b - cur.pose.pos.z.b;
+        const nKey = `${nxA},${nxB}|${nzA},${nzB}`;
+        if (cellMap.has(nKey) && !visited.has(nKey)) {
+          visited.add(nKey);
+          queue.push(cellMap.get(nKey));
+        }
+      }
+    }
+    assert.equal(
+      visited.size,
+      groundCells.length,
+      `Expected all ${groundCells.length} ground-floor cells reachable in ${w}x${d} house, reached ${visited.size}`,
+    );
+  }
+});

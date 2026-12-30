@@ -513,14 +513,29 @@ function evalSweepPath(
   }
 }
 
-function mirrorPose(pos: Vec3, quat: Quat, axis: "x" | "y" | "z"): { pos: Vec3; quat: Quat } {
+type MirrorSign = readonly [1 | -1, 1 | -1, 1 | -1];
+
+function mirrorVec3(pos: Vec3, sign: MirrorSign): Vec3 {
+  return [pos[0] * sign[0], pos[1] * sign[1], pos[2] * sign[2]];
+}
+
+function mirrorQuat(quat: Quat, sign: MirrorSign): Quat {
+  return [
+    quat[0] * sign[1] * sign[2],
+    quat[1] * sign[0] * sign[2],
+    quat[2] * sign[0] * sign[1],
+    quat[3],
+  ];
+}
+
+function flipMirrorSign(sign: MirrorSign, axis: "x" | "y" | "z"): MirrorSign {
   switch (axis) {
     case "x":
-      return { pos: [-pos[0], pos[1], pos[2]], quat: [quat[0], -quat[1], -quat[2], quat[3]] };
+      return [sign[0] === 1 ? -1 : 1, sign[1], sign[2]];
     case "y":
-      return { pos: [pos[0], -pos[1], pos[2]], quat: [-quat[0], quat[1], -quat[2], quat[3]] };
+      return [sign[0], sign[1] === 1 ? -1 : 1, sign[2]];
     case "z":
-      return { pos: [pos[0], pos[1], -pos[2]], quat: [-quat[0], -quat[1], quat[2], quat[3]] };
+      return [sign[0], sign[1], sign[2] === 1 ? -1 : 1];
   }
 }
 
@@ -539,9 +554,12 @@ function transformSolidPose(
   quat: Quat,
   xfPos: Vector3,
   xfQuat: Quaternion,
+  mirrorSign: MirrorSign = [1, 1, 1],
 ): { at: Vec3; quat: Quat } {
-  const p = new Vector3(...pos).applyQuaternion(xfQuat).add(xfPos);
-  const q = xfQuat.clone().multiply(new Quaternion(...quat).normalize()).normalize();
+  const mPos = mirrorVec3(pos, mirrorSign);
+  const mQuat = mirrorQuat(quat, mirrorSign);
+  const p = new Vector3(...mPos).applyQuaternion(xfQuat).add(xfPos);
+  const q = xfQuat.clone().multiply(new Quaternion(...mQuat).normalize()).normalize();
   return { at: [p.x, p.y, p.z], quat: [q.x, q.y, q.z, q.w] };
 }
 
@@ -708,6 +726,7 @@ export function compileCadDocument(
       xfPos: Vector3,
       xfQuat: Quaternion,
       nameSuffix = "",
+      mirrorSign: MirrorSign = [1, 1, 1],
     ): void => {
       if (s.kind === "repeat") {
         const count = Math.round(evalCadExpr(s.count, values));
@@ -721,17 +740,20 @@ export function compileCadDocument(
           const step = evalVec3(s.step, values, [0, 0, 0]);
           const rotStep = evalVec3(s.rotateStepDeg, values, [0, 0, 0]);
           for (let i = 0; i < count; i++) {
-            const localPos = new Vector3(
-              start[0] + step[0] * i,
-              start[1] + step[1] * i,
-              start[2] + step[2] * i,
-            ).add(baseAt);
-            const localQuat = new Quaternion().setFromAxisAngle(new Vector3(1, 0, 0), rotStep[0] * i * DEG_TO_RAD)
+            const rawLocalPos: Vec3 = [
+              start[0] + step[0] * i + baseAt.x,
+              start[1] + step[1] * i + baseAt.y,
+              start[2] + step[2] * i + baseAt.z,
+            ];
+            const rawLocalQuatObj = new Quaternion().setFromAxisAngle(new Vector3(1, 0, 0), rotStep[0] * i * DEG_TO_RAD)
               .multiply(new Quaternion().setFromAxisAngle(new Vector3(0, 1, 0), rotStep[1] * i * DEG_TO_RAD))
               .multiply(new Quaternion().setFromAxisAngle(new Vector3(0, 0, 1), rotStep[2] * i * DEG_TO_RAD));
+            const rawLocalQuat: Quat = [rawLocalQuatObj.x, rawLocalQuatObj.y, rawLocalQuatObj.z, rawLocalQuatObj.w];
+            const localPos = new Vector3(...mirrorVec3(rawLocalPos, mirrorSign));
+            const localQuat = new Quaternion(...mirrorQuat(rawLocalQuat, mirrorSign)).normalize();
             const nextPos = localPos.applyQuaternion(xfQuat).add(xfPos);
             const nextQuat = xfQuat.clone().multiply(localQuat).normalize();
-            compileSolid(s.solid, idx, nextPos, nextQuat, `${nameSuffix}_${i}`);
+            compileSolid(s.solid, idx, nextPos, nextQuat, `${nameSuffix}_${i}`, mirrorSign);
           }
         } else if (s.mode === "radial") {
           const r = evalCadExpr(s.radius ?? 0, values);
@@ -743,11 +765,13 @@ export function compileCadDocument(
           const axisVec = axisUnitVec(axis);
           for (let i = 0; i < count; i++) {
             const theta = startRad + (sweepDeg * DEG_TO_RAD * i) / denom;
-            const localPos = radialOffset(axis, r, theta).add(baseAt);
-            const localQuat = align ? new Quaternion().setFromAxisAngle(axisVec, theta) : new Quaternion(0, 0, 0, 1);
+            const rawLocalPosVec = radialOffset(axis, r, theta).add(baseAt);
+            const rawLocalQuatObj = align ? new Quaternion().setFromAxisAngle(axisVec, theta) : new Quaternion(0, 0, 0, 1);
+            const localPos = new Vector3(...mirrorVec3([rawLocalPosVec.x, rawLocalPosVec.y, rawLocalPosVec.z], mirrorSign));
+            const localQuat = new Quaternion(...mirrorQuat([rawLocalQuatObj.x, rawLocalQuatObj.y, rawLocalQuatObj.z, rawLocalQuatObj.w], mirrorSign)).normalize();
             const nextPos = localPos.applyQuaternion(xfQuat).add(xfPos);
             const nextQuat = xfQuat.clone().multiply(localQuat).normalize();
-            compileSolid(s.solid, idx, nextPos, nextQuat, `${nameSuffix}_${i}`);
+            compileSolid(s.solid, idx, nextPos, nextQuat, `${nameSuffix}_${i}`, mirrorSign);
           }
         } else {
           // phyllotaxis (golden-angle spiral packing)
@@ -756,9 +780,10 @@ export function compileCadDocument(
           for (let i = 0; i < count; i++) {
             const r = outerR * Math.sqrt((i + 0.5) / count);
             const theta = i * angleRad;
-            const localPos = radialOffset(axis, r, theta).add(baseAt);
+            const rawLocalPosVec = radialOffset(axis, r, theta).add(baseAt);
+            const localPos = new Vector3(...mirrorVec3([rawLocalPosVec.x, rawLocalPosVec.y, rawLocalPosVec.z], mirrorSign));
             const nextPos = localPos.applyQuaternion(xfQuat).add(xfPos);
-            compileSolid(s.solid, idx, nextPos, xfQuat.clone(), `${nameSuffix}_${i}`);
+            compileSolid(s.solid, idx, nextPos, xfQuat.clone(), `${nameSuffix}_${i}`, mirrorSign);
           }
         }
         return;
@@ -766,15 +791,15 @@ export function compileCadDocument(
 
       if (s.kind === "mirror") {
         if (s.keepOriginal ?? true) {
-          compileSolid(s.solid, idx, xfPos, xfQuat, nameSuffix);
+          compileSolid(s.solid, idx, xfPos, xfQuat, nameSuffix, mirrorSign);
         }
-        const mirroredPos = mirrorPose([xfPos.x, xfPos.y, xfPos.z], [xfQuat.x, xfQuat.y, xfQuat.z, xfQuat.w], s.axis);
         compileSolid(
           s.solid,
           idx,
-          new Vector3(...mirroredPos.pos),
-          new Quaternion(...mirroredPos.quat).normalize(),
+          xfPos.clone(),
+          xfQuat.clone(),
           `${nameSuffix}_M${s.axis}`,
+          flipMirrorSign(mirrorSign, s.axis),
         );
         return;
       }
@@ -784,7 +809,7 @@ export function compileCadDocument(
       if (s.kind === "box" || s.kind === "sphere" || s.kind === "cylinder" || s.kind === "capsule") {
         const rawAt = evalVec3(s.at, values, [0, 0, 0]);
         const rawQuat: Quat = s.quat ? ([...s.quat] as Quat) : [0, 0, 0, 1];
-        const { at, quat } = transformSolidPose(rawAt, rawQuat, xfPos, xfQuat);
+        const { at, quat } = transformSolidPose(rawAt, rawQuat, xfPos, xfQuat, mirrorSign);
         let shape: KhrImplicitShape;
         let halfExt: Vector3;
         if (s.kind === "box") {
@@ -825,7 +850,7 @@ export function compileCadDocument(
         const thickness = evalCadExpr(s.thickness, values);
         const rawAt = evalVec3(s.at, values, [0, 0, 0]);
         const rawQuat: Quat = s.quat ? ([...s.quat] as Quat) : [0, 0, 0, 1];
-        const { at, quat } = transformSolidPose(rawAt, rawQuat, xfPos, xfQuat);
+        const { at, quat } = transformSolidPose(rawAt, rawQuat, xfPos, xfQuat, mirrorSign);
         const density = s.density !== undefined ? evalCadExpr(s.density, values) : bodyDensity;
         const payload = hollowBoxSolid({
           name: partName ?? `${b.id}_Hollow_${idx}${nameSuffix}`,
@@ -849,7 +874,7 @@ export function compileCadDocument(
         const depthM = evalCadExpr(s.depth, values);
         const rawAt = evalVec3(s.at, values, [0, 0, 0]);
         const rawQuat: Quat = s.quat ? ([...s.quat] as Quat) : [0, 0, 0, 1];
-        const { at, quat } = transformSolidPose(rawAt, rawQuat, xfPos, xfQuat);
+        const { at, quat } = transformSolidPose(rawAt, rawQuat, xfPos, xfQuat, mirrorSign);
         const density = s.density !== undefined ? evalCadExpr(s.density, values) : (bodyDensity ?? 1000);
         const rawPayload = profileSolid({
           name: partName ?? `${b.id}_Profile_${idx}${nameSuffix}`,
@@ -879,7 +904,7 @@ export function compileCadDocument(
       } else if (s.kind === "revolve") {
         const rawAt = evalVec3(s.at, values, [0, 0, 0]);
         const rawQuat: Quat = s.quat ? ([...s.quat] as Quat) : [0, 0, 0, 1];
-        const { at, quat } = transformSolidPose(rawAt, rawQuat, xfPos, xfQuat);
+        const { at, quat } = transformSolidPose(rawAt, rawQuat, xfPos, xfQuat, mirrorSign);
         const density = s.density !== undefined ? evalCadExpr(s.density, values) : (bodyDensity ?? 1000);
         const rawPayload = revolveSolid({
           name: partName ?? `${b.id}_Revolve_${idx}${nameSuffix}`,
@@ -900,7 +925,7 @@ export function compileCadDocument(
       } else if (s.kind === "sweep") {
         const rawAt = evalVec3(s.at, values, [0, 0, 0]);
         const rawQuat: Quat = s.quat ? ([...s.quat] as Quat) : [0, 0, 0, 1];
-        const { at, quat } = transformSolidPose(rawAt, rawQuat, xfPos, xfQuat);
+        const { at, quat } = transformSolidPose(rawAt, rawQuat, xfPos, xfQuat, mirrorSign);
         const density = s.density !== undefined ? evalCadExpr(s.density, values) : (bodyDensity ?? 1000);
         const pathData = evalSweepPath(s.path, values);
         const rawPayload = sweepSolid({

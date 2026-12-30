@@ -181,7 +181,7 @@ export function buildHouseBlueprint(
             for (let j = 0; j < d; j++) {
                 const cellPos = gridCells[splitCol]![j]!;
                 const rightEdge = worldSockets("FoundationSquare", cellPos).find((s) => s.kind === "edge" && s.yaw === wrapYaw(yaw + 3))!;
-                partitionEdges.push({ mid: rightEdge.mid, yaw: rightEdge.yaw, isDoor: j === doorRow });
+                partitionEdges.push({ mid: rightEdge.mid, yaw: rightEdge.yaw, isDoor: j === doorRow || (d >= 3 && j === 0) });
             }
         }
         if (d >= 3) {

@@ -1048,6 +1048,8 @@ test("cad 8: watertight revolveSolid, Frenet trefoil/Mobius sweepSolid, and pure
   assert.equal(wheelNode.children.filter((c) => c.name.startsWith("Spoke_")).length, 6);
   assert.equal(wheelNode.children.filter((c) => c.name.startsWith("Seed_")).length, 21);
   assert.ok(wheelNode.getObjectByName("Bracket") && wheelNode.getObjectByName("Bracket_Mx"));
+  assert.ok(Math.abs(wheelNode.getObjectByName("Bracket").position.x - 0.62) < 1e-6);
+  assert.ok(Math.abs(wheelNode.getObjectByName("Bracket_Mx").position.x + 0.62) < 1e-6);
   assert.equal(wheelNode.children.filter((c) => c.name.startsWith("Pin_")).length, 3);
 
   const glb = await compiled.toGlb();
@@ -1122,4 +1124,70 @@ test("cad 9: gearProfile, helical twist, and crack-free fBm displace preserve wa
   const parsed = await parseKhrGlb(glb);
   assert.ok(parsed.scene.getObjectByName("HelicalGear"));
   assert.ok(parsed.scene.getObjectByName("CursedDonut"));
+});
+
+test("cad 10: explicit mass scales mixed-density inertia tensor and nested mirror+repeat reflects positions", () => {
+  const mirrorDoc = {
+    name: "NestedMirror",
+    bodies: [
+      {
+        id: "Root",
+        motion: "fixed",
+        solids: [
+          {
+            kind: "mirror",
+            axis: "x",
+            solid: {
+              kind: "mirror",
+              axis: "z",
+              solid: { kind: "box", name: "Post", size: [0.1, 0.2, 0.1], at: [1, 0, 2] },
+            },
+          },
+          {
+            kind: "mirror",
+            axis: "x",
+            keepOriginal: false,
+            solid: {
+              kind: "repeat",
+              mode: "linear",
+              count: 2,
+              start: [1, 0, 0],
+              step: [1, 0, 0],
+              solid: { kind: "box", name: "Lug", size: [0.1, 0.1, 0.1], at: [0.2, 0, 0] },
+            },
+          },
+        ],
+      },
+    ],
+  };
+  const compiled = compileCadDocument(mirrorDoc);
+  const root = compiled.scene.getObjectByName("Root");
+  assert.deepEqual(root.getObjectByName("Post").position.toArray(), [1, 0, 2]);
+  assert.deepEqual(root.getObjectByName("Post_Mx").position.toArray(), [-1, 0, 2]);
+  assert.deepEqual(root.getObjectByName("Post_Mz").position.toArray(), [1, 0, -2]);
+  assert.deepEqual(root.getObjectByName("Post_Mx_Mz").position.toArray(), [-1, 0, -2]);
+  assert.ok(Math.abs(root.getObjectByName("Lug_Mx_0").position.x + 1.2) < 1e-6);
+  assert.ok(Math.abs(root.getObjectByName("Lug_Mx_1").position.x + 2.2) < 1e-6);
+
+  // Mixed-density body with explicit mass = 10 kg must have inertia scaled by (10 / rawTotalMass)
+  const makeMixed = (explicitMass) => {
+    const b = cadPkg.createKhrAsset("MixedMassTest");
+    b.addBody("Core", {
+      motion: explicitMass !== undefined ? { mass: explicitMass } : "dynamic",
+      density: 1000,
+      parts: [{ shape: { type: "box", size: [1, 1, 1] }, position: [-0.5, 0, 0] }],
+      colliders: [{ shape: { type: "box", size: [1, 1, 1] }, localPosition: [0.5, 0, 0], density: 100 }],
+    });
+    return b.compile().bodies.find((body) => body.object.name === "Core").motion;
+  };
+  const raw = makeMixed(undefined);
+  const scaled = makeMixed(11); // raw mass is 1000 + 100 = 1100 kg -> scale factor = 0.01
+  assert.ok(Math.abs(raw.mass - 1100) < 1e-6);
+  assert.equal(scaled.mass, 11);
+  for (let i = 0; i < 3; i++) {
+    assert.ok(
+      Math.abs(scaled.inertiaDiagonal[i] - raw.inertiaDiagonal[i] * 0.01) < 1e-6,
+      `axis ${i}: expected ${raw.inertiaDiagonal[i] * 0.01}, got ${scaled.inertiaDiagonal[i]}`,
+    );
+  }
 });
