@@ -428,10 +428,7 @@ function resolveJointAnchor(
       (ref.body === childBodyId ? targetBounds : bodyBoundsRegistry.get(childBodyId)) ?? targetBounds;
     const lever = childBounds.worldCenter.clone().sub(worldPivot);
     const towardsDir = anchor.towards ?? oppositeFaceDir(f2);
-    const towardsWorld =
-      ref.body === childBodyId
-        ? new Vector3(...faceDirVector(towardsDir)).applyQuaternion(targetBounds.worldQuat)
-        : new Vector3(...faceDirVector(towardsDir));
+    const towardsWorld = new Vector3(...faceDirVector(towardsDir)).applyQuaternion(targetBounds.worldQuat);
     const initialVel = new Vector3().crossVectors(worldAxis, lever);
     const triple = initialVel.dot(towardsWorld);
     if (Math.abs(triple) <= 1e-9 && anchor.towards !== undefined) {
@@ -443,7 +440,7 @@ function resolveJointAnchor(
       worldAxis.negate();
     }
   } else if (joint.kind === "prismatic" && anchor.towards) {
-    const towardsWorld = new Vector3(...faceDirVector(anchor.towards));
+    const towardsWorld = new Vector3(...faceDirVector(anchor.towards)).applyQuaternion(targetBounds.worldQuat);
     if (worldAxis.dot(towardsWorld) < 0) worldAxis.negate();
   }
 
@@ -616,10 +613,19 @@ export function compileCadDocument(
           ...(s.colliderMaterial ? { colliderMaterial: s.colliderMaterial } : {}),
         });
         solids.push(payload);
-        const bb = payload.geometry.boundingBox!;
-        const c = bb.getCenter(new Vector3());
-        const hs = bb.getSize(new Vector3()).multiplyScalar(0.5);
-        recordPart(s.name, c, new Quaternion(0, 0, 0, 1), hs);
+        const posAttr = payload.geometry.getAttribute("position");
+        const localQuat = new Quaternion(...quat).normalize();
+        const invLocalQuat = localQuat.clone().invert();
+        const atVec = new Vector3(...at);
+        const localBox = new Box3();
+        const tmp = new Vector3();
+        for (let vi = 0; vi < posAttr.count; vi++) {
+          tmp.fromBufferAttribute(posAttr, vi).sub(atVec).applyQuaternion(invLocalQuat);
+          localBox.expandByPoint(tmp);
+        }
+        const localCenter = localBox.getCenter(new Vector3()).applyQuaternion(localQuat).add(atVec);
+        const hs = localBox.getSize(new Vector3()).multiplyScalar(0.5);
+        recordPart(s.name, localCenter, localQuat, hs);
       } else if (s.kind === "panel") {
         const surf = surfaces.get(s.surface);
         if (!surf) throw new RangeError(`Body "${b.id}" panel references unknown surface "${s.surface}"`);

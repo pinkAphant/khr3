@@ -1,7 +1,8 @@
 import { useCallback, useEffect, useMemo, useRef, type RefObject } from "react";
-import { useLoader } from "@react-three/fiber";
-import { GLTFLoader } from "three/examples/jsm/loaders/GLTFLoader.js";
-import { DRACOLoader } from "three/examples/jsm/loaders/DRACOLoader.js";
+import { useLoader, useThree } from "@react-three/fiber";
+import { GLTFLoader } from "three/addons/loaders/GLTFLoader.js";
+import { DRACOLoader } from "three/addons/loaders/DRACOLoader.js";
+import { KTX2Loader } from "three/addons/loaders/KTX2Loader.js";
 import { MeshoptDecoder } from "three/addons/libs/meshopt_decoder.module.js";
 import {
   BallCollider,
@@ -21,8 +22,9 @@ import {
 } from "@pinkaphant/react-three-rapier";
 import type RAPIER from "@pinkaphant/rapier3d-simd-compat";
 import { Object3D, Quaternion, Skeleton, SkinnedMesh, Vector3 } from "three";
-import { clone } from "three/examples/jsm/utils/SkeletonUtils.js";
+import { clone } from "three/addons/utils/SkeletonUtils.js";
 import {
+  createKhrLoaderPlugin,
   extractColliderBuffers,
   readScene,
   type KhrImplicitShape,
@@ -30,6 +32,8 @@ import {
 import type {
   KhrColliderProps,
   KhrCollisionFilter,
+  KhrGlbLoaderOptions,
+  KhrGlbPreloadOptions,
   KhrGlbProps,
   KhrJointProps,
   KhrMotion,
@@ -750,41 +754,129 @@ export function KhrScene({
   );
 }
 
-const DEFAULT_DRACO_DECODER_PATH = "https://www.gstatic.com/draco/versioned/decoders/1.5.5/";
+let defaultDracoDecoderPath = "https://www.gstatic.com/draco/versioned/decoders/1.5.7/";
+let defaultKtx2TranscoderPath = "https://www.gstatic.com/basis-universal/versioned/2021-04-15-ba1c3e4/";
 let sharedDracoLoader: DRACOLoader | null = null;
+let sharedKtx2Loader: KTX2Loader | null = null;
+let detectedKtx2Renderers = new WeakSet<object>();
 
-function buildGltfExtensions(
-  useDraco: boolean | string = true,
-  useMeshopt = true,
-  extendLoader?: (loader: GLTFLoader) => void,
-) {
-  return (loader: GLTFLoader) => {
-    extendLoader?.(loader);
-    if (useDraco) {
-      if (!sharedDracoLoader) sharedDracoLoader = new DRACOLoader();
-      sharedDracoLoader.setDecoderPath(
-        typeof useDraco === "string" ? useDraco : DEFAULT_DRACO_DECODER_PATH,
-      );
-      loader.setDRACOLoader(sharedDracoLoader);
-    }
-    if (useMeshopt) {
-      const decoder =
-        typeof MeshoptDecoder === "function"
-          ? (MeshoptDecoder as unknown as () => typeof MeshoptDecoder)()
-          : MeshoptDecoder;
-      loader.setMeshoptDecoder(decoder);
-    }
+type Ktx2CapableRenderer = Parameters<KTX2Loader["detectSupport"]>[0];
+
+/**
+ * R3F v10 exposes `state.renderer` (`WebGPURenderer | WebGLRenderer`) and deprecates `state.gl`
+ * with a runtime warning getter, while R3F v9 exposes `state.gl`. Checking `"renderer" in state`
+ * reads `state.renderer` on v10 without triggering the `state.gl` getter and falls back on v9.
+ */
+function selectActiveRenderer(state: object): unknown {
+  return "renderer" in state
+    ? (state as { renderer?: unknown }).renderer
+    : (state as { gl?: unknown }).gl;
+}
+
+/**
+ * Three r188 `KTX2Loader.detectSupport(renderer)` branches on `renderer.isWebGPURenderer === true`
+ * (calling `renderer.hasFeature(...)`) versus `WebGLRenderer` (calling `renderer.extensions.has(...)`).
+ * Guarding both shapes supports WebGPU and WebGL renderers while skipping headless test stubs.
+ */
+function canDetectKtx2Support(renderer: unknown): renderer is Ktx2CapableRenderer {
+  if (typeof renderer !== "object" || renderer === null) return false;
+  const candidate = renderer as {
+    isWebGPURenderer?: boolean;
+    hasFeature?: unknown;
+    extensions?: { has?: unknown } | null;
+  };
+  if (candidate.isWebGPURenderer === true) {
+    return typeof candidate.hasFeature === "function";
+  }
+  return typeof candidate.extensions?.has === "function";
+}
+
+function resolveLoaderOptions(
+  optionsOrDraco?: KhrGlbPreloadOptions | boolean | string,
+  useMeshoptArg?: boolean,
+  useKtx2OrExtend?: boolean | string | ((loader: GLTFLoader) => void),
+  extendLoaderArg?: (loader: GLTFLoader) => void,
+): Required<Omit<KhrGlbLoaderOptions, "extendLoader">> &
+  Pick<KhrGlbPreloadOptions, "extendLoader" | "renderer"> {
+  if (typeof optionsOrDraco === "object" && optionsOrDraco !== null) {
+    return {
+      draco: optionsOrDraco.draco ?? true,
+      meshopt: optionsOrDraco.meshopt ?? true,
+      ktx2: optionsOrDraco.ktx2 ?? false,
+      extendLoader: optionsOrDraco.extendLoader,
+      renderer: optionsOrDraco.renderer,
+    };
+  }
+  const legacyExtend = typeof useKtx2OrExtend === "function" ? useKtx2OrExtend : extendLoaderArg;
+  const ktx2 = typeof useKtx2OrExtend === "function" ? false : (useKtx2OrExtend ?? false);
+  return {
+    draco: optionsOrDraco ?? true,
+    meshopt: useMeshoptArg ?? true,
+    ktx2,
+    extendLoader: legacyExtend,
   };
 }
 
-export function KhrGlb({ src, useDraco, useMeshopt, extendLoader, ...props }: KhrGlbProps) {
+function buildGltfExtensions(
+  src: string,
+  options: ReturnType<typeof resolveLoaderOptions>,
+  renderer?: unknown,
+) {
+  return (loader: GLTFLoader) => {
+    loader.register(createKhrLoaderPlugin<RapierRigidBody, RAPIER.ImpulseJoint>({ src }));
+    if (options.draco) {
+      sharedDracoLoader ??= new DRACOLoader();
+      sharedDracoLoader.setDecoderPath(
+        typeof options.draco === "string" ? options.draco : defaultDracoDecoderPath,
+      );
+      loader.setDRACOLoader(sharedDracoLoader);
+    }
+    if (options.meshopt) {
+      loader.setMeshoptDecoder(MeshoptDecoder);
+    }
+    if (options.ktx2) {
+      sharedKtx2Loader ??= new KTX2Loader();
+      sharedKtx2Loader.setTranscoderPath(
+        typeof options.ktx2 === "string" ? options.ktx2 : defaultKtx2TranscoderPath,
+      );
+      const targetRenderer = renderer ?? options.renderer;
+      if (canDetectKtx2Support(targetRenderer) && !detectedKtx2Renderers.has(targetRenderer)) {
+        sharedKtx2Loader.detectSupport(targetRenderer);
+        detectedKtx2Renderers.add(targetRenderer);
+      }
+      loader.setKTX2Loader(sharedKtx2Loader);
+    }
+    options.extendLoader?.(loader);
+  };
+}
+
+export function KhrGlb({
+  src,
+  draco,
+  meshopt,
+  ktx2,
+  useDraco,
+  useMeshopt,
+  useKtx2,
+  extendLoader,
+  ...props
+}: KhrGlbProps) {
+  const resolved = resolveLoaderOptions({
+    draco: draco ?? useDraco,
+    meshopt: meshopt ?? useMeshopt,
+    ktx2: ktx2 ?? useKtx2,
+    extendLoader,
+  });
+  const renderer = useThree((state) => (resolved.ktx2 ? selectActiveRenderer(state) : undefined));
   const gltf = useLoader(
     GLTFLoader,
     src,
-    buildGltfExtensions(useDraco, useMeshopt, extendLoader),
+    buildGltfExtensions(src, resolved, renderer),
   );
   const asset = useMemo(
-    () => readScene<RapierRigidBody, RAPIER.ImpulseJoint>(gltf as unknown as Parameters<typeof readScene>[0], src),
+    () =>
+      (gltf.userData?.khr as KhrParsedAsset | undefined) ??
+      readScene<RapierRigidBody, RAPIER.ImpulseJoint>(gltf, src),
     [gltf, src],
   );
   return <KhrScene {...props} asset={asset} />;
@@ -792,9 +884,32 @@ export function KhrGlb({ src, useDraco, useMeshopt, extendLoader, ...props }: Kh
 
 KhrGlb.preload = (
   path: string | string[],
-  useDraco: boolean | string = true,
-  useMeshopt = true,
+  optionsOrDraco?: KhrGlbPreloadOptions | boolean | string,
+  useMeshopt?: boolean,
+  useKtx2OrExtend?: boolean | string | ((loader: GLTFLoader) => void),
   extendLoader?: (loader: GLTFLoader) => void,
-) => useLoader.preload(GLTFLoader, path, buildGltfExtensions(useDraco, useMeshopt, extendLoader));
+) => {
+  const srcLabel = Array.isArray(path) ? (path[0] ?? "embedded glTF") : path;
+  const resolved = resolveLoaderOptions(optionsOrDraco, useMeshopt, useKtx2OrExtend, extendLoader);
+  return useLoader.preload(GLTFLoader, path, buildGltfExtensions(srcLabel, resolved, resolved.renderer));
+};
 
 KhrGlb.clear = (input: string | string[]) => useLoader.clear(GLTFLoader, input);
+
+KhrGlb.setDecoderPath = (path: string) => {
+  defaultDracoDecoderPath = path;
+  sharedDracoLoader?.setDecoderPath(path);
+};
+
+KhrGlb.setKTX2TranscoderPath = (path: string) => {
+  defaultKtx2TranscoderPath = path;
+  sharedKtx2Loader?.setTranscoderPath(path);
+};
+
+KhrGlb.disposeDecoders = () => {
+  sharedDracoLoader?.dispose();
+  sharedDracoLoader = null;
+  sharedKtx2Loader?.dispose();
+  sharedKtx2Loader = null;
+  detectedKtx2Renderers = new WeakSet<object>();
+};

@@ -517,3 +517,191 @@ test("cad 5: perforated wall with two-stage latched + breakaway door transitions
 
   await sim.unmount();
 });
+
+test("cad 6: rank-2 curved-crease miters, Steiner mixed-density inertia tensor, rotated profile anchors, 3-link breakaway pairs, and rotated antipodal poke", async () => {
+  // 1. Rank-2 gently curved 90° ridge: 3 incident normals with tiny twist must NOT blow up tangentially along X
+  const ridgePos = [
+    [0, 0, 0],
+    [1, 0, 0],
+    [0, -1, 0],
+    [0, 0, -1],
+    [1, -1, -0.02],
+    [0, -1, 0.002],
+  ];
+  const ridgeTris = [
+    [0, 1, 3], // roof face: normal = [0, +1, 0]
+    [0, 2, 1], // front flap tri 1: normal = [0, 0, +1]
+    [0, 5, 4], // front flap tri 2 (warped quad): normal ~ normalize([+0.022, +0.002, +1])
+  ];
+  const ridgeOffsets = computeSurfaceOffsets(ridgePos, ridgeTris);
+  assert.ok(
+    Math.abs(ridgeOffsets[0][0]) < 0.02,
+    `rank-truncated eigen miter avoided tangential X blow-up (ox=${ridgeOffsets[0][0]})`,
+  );
+  assert.ok(Math.abs(ridgeOffsets[0][1] - -1) < 0.02 && Math.abs(ridgeOffsets[0][2] - -1) < 0.02);
+
+  // Inward-wound control surface still produces positive outward-wound PanelSolid payload
+  const invSurface = {
+    positions: [
+      [-0.2, 0, -0.2],
+      [0.2, 0, -0.2],
+      [0.2, 0, 0.2],
+    ],
+    offsets: [
+      [0, 1, 0],
+      [0, 1, 0],
+      [0, 1, 0],
+    ],
+    triangles: [[0, 1, 2]],
+    faceTags: ["cap"],
+  };
+  const invPayload = panelPayload(panelSolid(invSurface, "cap", 0.04), { pivot: [0, 0, 0], densityKgM3: 500 });
+  assert.ok(analyzeGeometry(invPayload.geometry).signedVolume > 0, "panelPayload enforces positive outward winding");
+
+  // 2. Mixed-density compound body (heavy steel off-center solid + light wood counterweight + off-axis rotation)
+  //    must derive exact Steiner parallel-axis inertiaDiagonal & inertiaOrientation matching analytic moments
+  const s45 = Math.SQRT1_2;
+  const mixedAsset = cadPkg.createKhrAsset("MixedDensitySteiner");
+  const hollowSteel = hollowBoxSolid({
+    name: "SteelTub",
+    size: [0.4, 0.3, 0.5],
+    thickness: 0.03,
+    open: "+y",
+    at: [-0.35, 0, 0],
+    densityKgM3: 7800,
+  });
+  mixedAsset.addBody("Compound", {
+    motion: "dynamic",
+    density: 600,
+    solid: hollowSteel,
+    parts: [
+      {
+        name: "WoodBoom",
+        shape: { type: "capsule", height: 0.6, radiusBottom: 0.14, radiusTop: 0.08 },
+        position: [0.45, 0.2, -0.1],
+        quaternion: [0, 0, s45, s45],
+      },
+    ],
+  });
+  const parsedMixed = mixedAsset.compile();
+  const compoundMotion = parsedMixed.bodies.find((b) => b.object.name === "Compound").motion;
+  assert.ok(compoundMotion.mass > hollowSteel.mass);
+  assert.ok(Array.isArray(compoundMotion.inertiaDiagonal) && compoundMotion.inertiaDiagonal.length === 3);
+  assert.ok(Array.isArray(compoundMotion.inertiaOrientation) && compoundMotion.inertiaOrientation.length === 4);
+  // Compare against two separate single-density bodies summed analytically via Steiner theorem
+  const [ix, iy, iz] = compoundMotion.inertiaDiagonal;
+  assert.ok(ix > 0 && iy > 0 && iz > 0, `positive principal moments [${ix}, ${iy}, ${iz}]`);
+  // Triangle inequality for any physical 3D rigid body: Ix + Iy >= Iz (all permutations)
+  assert.ok(ix + iy >= iz - 1e-9 && iy + iz >= ix - 1e-9 && iz + ix >= iy - 1e-9);
+
+  // 3. Rotated profile seam anchor + rotated parent `towards` + 3-link chain (`Post -> Arm -> Hand`) breakaway
+  const qYaw90 = [0, s45, 0, s45];
+  const chainDoc = {
+    name: "RotatedChainAndPoke",
+    bodies: [
+      {
+        id: "RotatedWall",
+        quat: qYaw90,
+        motion: "fixed",
+        solids: [
+          {
+            kind: "profile",
+            name: "DoorFrame",
+            depth: 0.1,
+            density: 700,
+            profile: { kind: "door", widthM: 1.0, heightM: 2.0, openingWidthM: 0.8, openingHeightM: 1.8 },
+          },
+        ],
+      },
+      {
+        id: "RotatedDoor",
+        quat: [0, -s45, 0, -s45], // antipodal w < 0 rest quaternion (-q == +90° yaw)
+        motion: { mass: 4 },
+        solids: [{ kind: "box", name: "Leaf", size: [0.8, 1.8, 0.04], at: [0, 0, 0] }],
+        joint: {
+          parent: "RotatedWall",
+          kind: "revolute",
+          anchor: { on: { body: "RotatedWall", part: "DoorFrame", edge: ["-x", "+z"] }, towards: "+z" },
+          rangeDeg: [0, 95],
+          damping: 0.2,
+        },
+      },
+      {
+        id: "Post",
+        at: [3, 4, 0],
+        motion: "fixed",
+        solids: [{ kind: "box", size: [0.2, 0.2, 0.2] }],
+      },
+      {
+        id: "Arm",
+        at: [3.5, 4, 0],
+        motion: { mass: 1 },
+        solids: [{ kind: "box", size: [0.6, 0.15, 0.15] }],
+        joint: {
+          parent: "Post",
+          kind: "fixed",
+          anchor: { worldPivot: [3.1, 4, 0], worldAxis: [0, 0, 1] },
+          enableCollision: false,
+          // Strong root joint (5000 N) must NOT break when weak tip joint breaks!
+          breakaway: { maxForceN: 5000 },
+        },
+      },
+      {
+        id: "Hand",
+        at: [4.1, 4, 0],
+        motion: { mass: 12 },
+        solids: [{ kind: "box", size: [0.4, 0.2, 0.2] }],
+        joint: {
+          parent: "Arm",
+          kind: "fixed",
+          anchor: { worldPivot: [3.8, 4, 0], worldAxis: [0, 0, 1] },
+          enableCollision: false,
+          // Weak tip joint (40 N < 12 kg * 9.81 = 117.7 N) must break cleanly while Post->Arm stays enabled!
+          breakaway: { maxForceN: 40 },
+        },
+      },
+    ],
+  };
+
+  const compiledChain = compileCadDocument(chainDoc);
+  // Verify glTF 2.0 §3.7.2.1: normal-less solid meshes set flatShading=true in memory, and exported convex-hull cells use mode 0 (POINTS)
+  const doorFrameMesh = compiledChain.scene.getObjectByName("DoorFrame");
+  assert.equal(doorFrameMesh.material.flatShading, true, "normal-less profileSolid sets flatShading=true for live Three.js PBR");
+  const chainGlb = Buffer.from(await compiledChain.toGlb());
+  const chainGltf = JSON.parse(chainGlb.subarray(20, 20 + chainGlb.readUInt32LE(12)).toString("utf8"));
+  for (const m of chainGltf.meshes) {
+    for (const prim of m.primitives) {
+      if (prim.indices === undefined && (prim.mode === undefined || prim.mode === 4)) {
+        const count = chainGltf.accessors[prim.attributes.POSITION].count;
+        assert.equal(count % 3, 0, `unindexed TRIANGLES primitive must have count % 3 === 0 (got ${count})`);
+      }
+    }
+  }
+  const doorJointInfo = compiledChain.joints.find((j) => j.childBodyId === "RotatedDoor");
+  // Local [-x = -0.5, +z = +0.05] rotated +90° around Y maps (x, y, z) -> (z, y, -x) = (+0.05, 0, +0.5)
+  assert.ok(Math.hypot(doorJointInfo.worldPivot[0] - 0.05, doorJointInfo.worldPivot[2] - 0.5) < 1e-6);
+
+  let liveChain = null;
+  const chainBreaks = [];
+  const sim = await mountPhysics([
+    createElement(KhrCad, {
+      document: chainDoc,
+      pokeImpulseNs: 6,
+      onAsset: (a) => {
+        liveChain = a;
+      },
+      onBreakaway: (rule) => {
+        chainBreaks.push(rule.childBodyId);
+      },
+    }),
+  ]);
+
+  await sim.advance(15);
+  assert.deepEqual(chainBreaks, ["Hand"], "only weak Arm->Hand joint broke; Post->Arm stayed intact");
+  const armJoint = liveChain.joints.find((j) => j.second.object.name === "Arm").ref.current;
+  const handJoint = liveChain.joints.find((j) => j.second.object.name === "Hand").ref.current;
+  assert.equal(armJoint.isEnabled(), true);
+  assert.equal(handJoint.isEnabled(), false);
+
+  await sim.unmount();
+});

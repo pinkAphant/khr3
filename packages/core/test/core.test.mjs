@@ -4,7 +4,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import * as THREE from "three";
-import { GLTFLoader } from "three/examples/jsm/loaders/GLTFLoader.js";
+import { GLTFLoader } from "three/addons/loaders/GLTFLoader.js";
 import * as corePkg from "../dist/index.js";
 import {
   compileKhrScene,
@@ -911,7 +911,7 @@ test("core 16: matrixAutoUpdate=false parity, empty trimesh guard, and disposeSc
 });
 
 test("core 17: native GLTFExporter.register(createKhrExporterPlugin) + GLTFLoader.register(createKhrLoaderPlugin) round-trip cleanly", async () => {
-  const { GLTFExporter } = await import("three/examples/jsm/exporters/GLTFExporter.js");
+  const { GLTFExporter } = await import("three/addons/exporters/GLTFExporter.js");
 
   const scene = new THREE.Scene();
   const shapes = [
@@ -1041,4 +1041,42 @@ test("core 18: official JointTypes.glb parses all 11 joints with zero warnings, 
   assert.equal(reExported.bodies[0].motion?.mass, 9);
   assert.equal(reExported.bodies[0].object.userData.tag, "kept-extra");
   assert.equal(reExported.shapes?.length, 1);
+});
+
+test("core 19: headless FileReader chunked btoa fallback encodes >128 KB payloads without call-stack overflow", async () => {
+  const { ensureHeadlessFileReader } = await import("../dist/exporter.js");
+  const origFileReader = globalThis.FileReader;
+  const origToBase64 = Uint8Array.prototype.toBase64;
+  const origBuffer = globalThis.Buffer;
+  try {
+    delete globalThis.FileReader;
+    ensureHeadlessFileReader();
+    const ReaderCtor = globalThis.FileReader;
+    const payload = new Uint8Array(200_000);
+    for (let i = 0; i < payload.length; i++) payload[i] = i & 0xff;
+    const blob = new Blob([payload], { type: "application/octet-stream" });
+
+    Uint8Array.prototype.toBase64 = undefined;
+    globalThis.Buffer = undefined;
+
+    const dataUrl = await new Promise((resolve, reject) => {
+      const reader = new ReaderCtor();
+      reader.onload = () => resolve(reader.result);
+      reader.onerror = reject;
+      reader.readAsDataURL(blob);
+    });
+    globalThis.Buffer = origBuffer;
+    assert.ok(typeof dataUrl === "string" && dataUrl.startsWith("data:application/octet-stream;base64,"));
+    const decoded = origBuffer.from(dataUrl.slice("data:application/octet-stream;base64,".length), "base64");
+    assert.equal(decoded.length, payload.length);
+    assert.equal(decoded[199_999], payload[199_999]);
+  } finally {
+    Uint8Array.prototype.toBase64 = origToBase64;
+    globalThis.Buffer = origBuffer;
+    if (origFileReader === undefined) {
+      delete globalThis.FileReader;
+    } else {
+      globalThis.FileReader = origFileReader;
+    }
+  }
 });

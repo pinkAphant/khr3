@@ -15,10 +15,19 @@ import {
   Mesh,
   MeshStandardMaterial,
   Object3D,
+  Points,
   Quaternion,
   Scene,
   Vector3,
 } from "three";
+import {
+  addSteinerInertia,
+  closedMeshComInertia,
+  eigenSymmetric3,
+  implicitUnitPrincipalInertia,
+  rotatePrincipalInertia,
+  type SymMat3,
+} from "./eigen3.js";
 import { implicitMesh, implicitShapeMetrics, implicitVolume, validateImplicitShape } from "./implicit.js";
 import type {
   KhrCadColliderMaterial,
@@ -105,7 +114,7 @@ let sharedColliderOnlyMaterial: MeshStandardMaterial | null = null;
 
 /**
  * Standard glTF 2.0 `alphaMode: "MASK"` (`alphaCutoff: 1, baseColorFactor: [1,1,1,0]`) material
- * so collider-only convex-hull/trimesh nodes remain `node.visible === true` for `GLTFExporter`
+ * so collider-only trimesh/convex-hull nodes remain `node.visible === true` for `GLTFExporter`
  * and `compileKhrScene` while discarding 100% of rendered fragments in every glTF 2.0 viewer.
  */
 export function getColliderOnlyMaterial(): MeshStandardMaterial {
@@ -122,24 +131,40 @@ export function getColliderOnlyMaterial(): MeshStandardMaterial {
   return sharedColliderOnlyMaterial;
 }
 
+function ensureMaterialForGeometry(mat: Material, geometry: BufferGeometry): Material {
+  if (geometry.getAttribute("normal")) return mat;
+  const std = mat as MeshStandardMaterial;
+  if (std.flatShading === true) return mat;
+  const flatClone = mat.clone() as MeshStandardMaterial;
+  flatClone.flatShading = true;
+  return flatClone;
+}
+
 function makeMeshColliderNode(
   nodeName: string,
   shape: Extract<KhrCadColliderShape, { type: "convexHull" | "trimesh" }>,
   pos?: Vec3,
   quat?: Quat,
-): Mesh {
+): Mesh | Points {
   const geometry = new BufferGeometry();
   geometry.setAttribute("position", new BufferAttribute(new Float32Array(shape.vertices), 3));
   if (shape.type === "trimesh") {
     geometry.setIndex(new BufferAttribute(new Uint32Array(shape.indices), 1));
+    const mesh = new Mesh(geometry, getColliderOnlyMaterial());
+    mesh.name = nodeName;
+    mesh.castShadow = false;
+    mesh.receiveShadow = false;
+    mesh.userData.khrColliderOnly = true;
+    applyLocalPose(mesh, pos, quat);
+    return mesh;
   }
-  const mesh = new Mesh(geometry, getColliderOnlyMaterial());
-  mesh.name = nodeName;
-  mesh.castShadow = false;
-  mesh.receiveShadow = false;
-  mesh.userData.khrColliderOnly = true;
-  applyLocalPose(mesh, pos, quat);
-  return mesh;
+  // glTF 2.0 §3.7.2.1: arbitrary vertex counts (e.g. 8-vertex quad prisms) are mode 0 (POINTS), not unindexed mode 4 (TRIANGLES).
+  const pts = new Points(geometry, getColliderOnlyMaterial() as unknown as Material);
+  pts.name = nodeName;
+  pts.frustumCulled = false;
+  pts.userData.khrColliderOnly = true;
+  applyLocalPose(pts, pos, quat);
+  return pts;
 }
 
 export interface AttachCollidersOptions {
@@ -389,20 +414,25 @@ export function createKhrAsset(name = "Asset"): KhrAssetBuilder {
             let wx = 0,
               wy = 0,
               wz = 0;
-            const addWeighted = (m: number, c: Vec3) => {
+            const inertiaContributions: Array<{ m: number; c: Vec3; inertiaCom: SymMat3 }> = [];
+            let canDeriveInertia = true;
+            const addWeighted = (m: number, c: Vec3, inertiaCom?: SymMat3) => {
               if (!(m > 0)) return;
               totalM += m;
               wx += m * c[0];
               wy += m * c[1];
               wz += m * c[2];
+              if (inertiaCom) inertiaContributions.push({ m, c, inertiaCom });
+              else canDeriveInertia = false;
             };
             for (const s of solids) {
               if (s.mass === undefined || !Number.isFinite(s.mass)) {
                 if (!base.centerOfMass) {
                   throw new RangeError(`Body "${trimmed}" mixes densities across solids lacking mass`);
                 }
+                canDeriveInertia = false;
               } else {
-                addWeighted(s.mass, s.centerOfMass);
+                addWeighted(s.mass, s.centerOfMass, closedMeshComInertia(s.geometry, s.mass, s.centerOfMass));
               }
             }
             for (const p of parts) {
@@ -411,10 +441,19 @@ export function createKhrAsset(name = "Asset"): KhrAssetBuilder {
                 if (!base.centerOfMass) {
                   throw new RangeError(`Body "${trimmed}" mixes solid and implicit parts without body density`);
                 }
+                canDeriveInertia = false;
               } else {
+                const m = implicitVolume(p.shape) * options.density;
+                const unitDiag = implicitUnitPrincipalInertia(p.shape);
+                const scaledDiag: Vec3 = [
+                  unitDiag[0] * options.density,
+                  unitDiag[1] * options.density,
+                  unitDiag[2] * options.density,
+                ];
                 addWeighted(
-                  implicitVolume(p.shape) * options.density,
+                  m,
                   implicitPartCentroid(p.shape, p.position, p.quaternion),
+                  rotatePrincipalInertia(scaledDiag, p.quaternion),
                 );
               }
             }
@@ -423,6 +462,7 @@ export function createKhrAsset(name = "Asset"): KhrAssetBuilder {
                 if (!base.centerOfMass) {
                   throw new RangeError(`Body "${trimmed}" mixes raw mesh colliders across densities without centerOfMass`);
                 }
+                canDeriveInertia = false;
                 continue;
               }
               const d = col.density ?? options.density;
@@ -430,16 +470,35 @@ export function createKhrAsset(name = "Asset"): KhrAssetBuilder {
                 if (!base.centerOfMass) {
                   throw new RangeError(`Body "${trimmed}" mixes extra implicit colliders without density`);
                 }
+                canDeriveInertia = false;
               } else {
+                const m = implicitVolume(col.shape) * d;
+                const unitDiag = implicitUnitPrincipalInertia(col.shape);
+                const scaledDiag: Vec3 = [unitDiag[0] * d, unitDiag[1] * d, unitDiag[2] * d];
                 addWeighted(
-                  implicitVolume(col.shape) * d,
+                  m,
                   implicitPartCentroid(col.shape, col.localPosition, col.localQuaternion),
+                  rotatePrincipalInertia(scaledDiag, col.localQuaternion),
                 );
               }
             }
             if (totalM > 0) {
               base.mass ??= totalM;
-              base.centerOfMass ??= [wx / totalM, wy / totalM, wz / totalM];
+              const resolvedCom: Vec3 = base.centerOfMass ?? [wx / totalM, wy / totalM, wz / totalM];
+              base.centerOfMass = resolvedCom;
+              if (canDeriveInertia && base.inertiaDiagonal === undefined) {
+                const acc: SymMat3 = [0, 0, 0, 0, 0, 0];
+                for (const item of inertiaContributions) {
+                  addSteinerInertia(acc, item.inertiaCom, item.m, item.c, resolvedCom);
+                }
+                const eig = eigenSymmetric3(acc[0], acc[1], acc[2], acc[3], acc[4], acc[5]);
+                base.inertiaDiagonal = [
+                  Math.max(0, eig.values[0]),
+                  Math.max(0, eig.values[1]),
+                  Math.max(0, eig.values[2]),
+                ];
+                base.inertiaOrientation ??= eig.quat;
+              }
             }
           } else if (base.mass === undefined) {
             const totalImplicitVolume = partsVolume + extraImplicitVolume;
@@ -486,7 +545,8 @@ export function createKhrAsset(name = "Asset"): KhrAssetBuilder {
         bodyNode.name = trimmed;
         for (let i = 0; i < solids.length; i++) {
           const s = solids[i]!;
-          const solidMesh = new Mesh(s.geometry, s.material ?? getDefaultMat());
+          const solidMat = ensureMaterialForGeometry(s.material ?? getDefaultMat(), s.geometry);
+          const solidMesh = new Mesh(s.geometry, solidMat);
           solidMesh.name = claimUniqueName(
             s.name ?? (solids.length === 1 ? `${trimmed}_Mesh` : `${trimmed}_Mesh_${i}`),
             stagedNames,

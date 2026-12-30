@@ -1,4 +1,6 @@
 import { BufferAttribute, BufferGeometry, type Material } from "three";
+import { ensureOutwardWinding } from "./diagnostics.js";
+import { eigenSymmetric3 } from "./eigen3.js";
 import { faceNormal, type KhrCadColliderMaterial, type KhrCadColliderSpec, type KhrCadSolidPayload, type ShellFace, type Vec3 } from "./types.js";
 
 export interface ControlSurface {
@@ -67,20 +69,25 @@ function solvePlaneOffset(planes: readonly Vec3[], minCos: number): Vec3 {
     by -= ny;
     bz -= nz;
   }
-  const c00 = g11 * g22 - g12 * g12;
-  const c01 = g02 * g12 - g01 * g22;
-  const c02 = g01 * g12 - g02 * g11;
-  const det = g00 * c00 + g01 * c01 + g02 * c02;
-  if (Math.abs(det) > 1e-9) {
-    const c11 = g00 * g22 - g02 * g02;
-    const c12 = g01 * g02 - g00 * g12;
-    const c22 = g00 * g11 - g01 * g01;
-    const inv = 1 / det;
-    return clampMiter(
-      (c00 * bx + c01 * by + c02 * bz) * inv,
-      (c01 * bx + c11 * by + c12 * bz) * inv,
-      (c02 * bx + c12 * by + c22 * bz) * inv,
-    );
+  const { values: ev, vectors: vecs } = eigenSymmetric3(g00, g01, g02, g11, g12, g22);
+  const trace = g00 + g11 + g22;
+  const rankTol = 1e-2 * Math.max(1e-12, trace);
+  let ox = 0,
+    oy = 0,
+    oz = 0;
+  let usedModes = 0;
+  for (let k = 0; k < 3; k++) {
+    const lam = ev[k]!;
+    if (!(lam > rankTol)) continue;
+    const v = vecs[k]!;
+    const coeff = (v[0] * bx + v[1] * by + v[2] * bz) / lam;
+    ox += coeff * v[0];
+    oy += coeff * v[1];
+    oz += coeff * v[2];
+    usedModes++;
+  }
+  if (usedModes > 0) {
+    return clampMiter(ox, oy, oz);
   }
   let sx = 0,
     sy = 0,
@@ -389,6 +396,7 @@ export function panelPayload(solid: PanelSolid, options: PanelPayloadOptions): K
   const geometry = new BufferGeometry();
   geometry.setAttribute("position", new BufferAttribute(positions, 3));
   geometry.setIndex(new BufferAttribute(indices, 1));
+  ensureOutwardWinding(geometry);
   geometry.userData.sourceIds = [...solid.sourceIds];
   geometry.computeBoundingBox();
   geometry.computeBoundingSphere();

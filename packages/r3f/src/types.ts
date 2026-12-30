@@ -1,6 +1,6 @@
 import type { Ref, RefObject } from "react";
 import type { Group } from "three";
-import type { GLTFLoader } from "three/examples/jsm/loaders/GLTFLoader.js";
+import type { GLTFLoader } from "three/addons/loaders/GLTFLoader.js";
 import type { ThreeElements } from "@react-three/fiber";
 import type {
   CollisionEnterHandler,
@@ -75,9 +75,29 @@ export type KhrSceneProps = Omit<ThreeElements["group"], "children" | "ref"> &
     onAsset?: (asset: KhrParsedAsset) => void;
   };
 
-export type KhrGlbProps = Omit<KhrSceneProps, "asset"> & {
-  src: string;
-  useDraco?: boolean | string;
-  useMeshopt?: boolean;
+export interface KhrGlbLoaderOptions {
+  /** Enable Draco geometry decompression (`true` by default) or pass a custom decoder URL/path. */
+  draco?: boolean | string;
+  /** Enable `EXT_meshopt_compression` decoding (`true` by default). */
+  meshopt?: boolean;
+  /** Enable `KHR_texture_basisu` KTX2 GPU texture transcoding (`false` by default) or pass a custom Basis transcoder path. */
+  ktx2?: boolean | string;
+  /** Hook called with the underlying `GLTFLoader` instance to register custom `GLTFLoaderPlugin`s. */
   extendLoader?: (loader: GLTFLoader) => void;
-};
+}
+
+export interface KhrGlbPreloadOptions extends KhrGlbLoaderOptions {
+  /** Optional initialized Three.js `WebGPURenderer` or `WebGLRenderer` for `KTX2Loader.detectSupport` outside React. */
+  renderer?: unknown;
+}
+
+export type KhrGlbProps = Omit<KhrSceneProps, "asset"> &
+  KhrGlbLoaderOptions & {
+    src: string;
+    /** @deprecated Prefer `draco`. */
+    useDraco?: boolean | string;
+    /** @deprecated Prefer `meshopt`. */
+    useMeshopt?: boolean;
+    /** @deprecated Prefer `ktx2`. */
+    useKtx2?: boolean | string;
+  };

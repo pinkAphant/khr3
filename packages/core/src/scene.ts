@@ -13,9 +13,9 @@ import {
   Texture,
   Vector3,
 } from "three";
-import { GLTFLoader, type GLTF, type GLTFLoaderPlugin, type GLTFParser } from "three/examples/jsm/loaders/GLTFLoader.js";
-import { MeshoptDecoder } from "three/examples/jsm/libs/meshopt_decoder.module.js";
-import { clone } from "three/examples/jsm/utils/SkeletonUtils.js";
+import { GLTFLoader, type GLTF, type GLTFLoaderPlugin, type GLTFParser } from "three/addons/loaders/GLTFLoader.js";
+import { MeshoptDecoder } from "three/addons/libs/meshopt_decoder.module.js";
+import { clone } from "three/addons/utils/SkeletonUtils.js";
 import { applyKhrSpecsToGltf, ensureHeadlessFileReader, isObj, isObject3D, type MutableGltfJson } from "./exporter.js";
 import {
   compileKhrJointLimits,

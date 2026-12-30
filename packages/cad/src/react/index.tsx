@@ -3,14 +3,15 @@ import { useAfterPhysicsStep, useRapier } from "@pinkaphant/react-three-rapier";
 import { type ThreeElements, type ThreeEvent, useThree } from "@react-three/fiber";
 import { useCallback, useEffect, useMemo, useRef } from "react";
 import {
-  BufferAttribute,
-  BufferGeometry,
-  Line as ThreeLine,
-  LineBasicMaterial,
+  type BufferAttribute,
+  type Material,
+  type Mesh,
+  type Object3D,
   Plane,
   Quaternion,
   Vector3,
 } from "three";
+import { getColliderOnlyMaterial } from "../assembly.js";
 import { dragCadParam } from "../authoring.js";
 import { compileCadDocument, type CompiledCadDocument, type ResolvedCadBreakaway, type ResolvedCadLandmark } from "../compiler.js";
 import type { KhrCadDocument } from "../schema.js";
@@ -32,6 +33,37 @@ export type KhrCadProps = Omit<ThreeElements["group"], "children" | "onChange"> 
   onBreakaway?: (broken: ResolvedCadBreakaway, measuredForceN: number, measuredTorqueNm: number) => void;
 };
 
+function bodyMatchesCadId(body: KhrParsedAsset["bodies"][number], bodyId: string): boolean {
+  return body.object.name === bodyId || (!body.motion && Boolean(body.object.getObjectByName(bodyId)));
+}
+
+function findCadJointLink(
+  asset: KhrParsedAsset,
+  parentBodyId: string,
+  childBodyId: string,
+): KhrParsedAsset["joints"][number] | undefined {
+  return asset.joints.find(
+    (j) =>
+      (j.second.object.name === childBodyId && bodyMatchesCadId(j.first, parentBodyId)) ||
+      (j.first.object.name === childBodyId && bodyMatchesCadId(j.second, parentBodyId)),
+  );
+}
+
+function disposeCompiledScene(root: Object3D): void {
+  const sharedColMat = getColliderOnlyMaterial();
+  const mats = new Set<Material>();
+  root.traverse((obj) => {
+    const mesh = obj as Mesh;
+    if (mesh.geometry) mesh.geometry.dispose();
+    const raw = mesh.material;
+    if (!raw) return;
+    for (const m of Array.isArray(raw) ? raw : [raw]) {
+      if (m && m !== sharedColMat) mats.add(m);
+    }
+  });
+  mats.forEach((m) => m.dispose());
+}
+
 function BreakawayMonitor({
   assetRef,
   breakaways,
@@ -50,11 +82,7 @@ function BreakawayMonitor({
     if (!asset || breakaways.length === 0) return;
     const dt = world.timestep > 0 ? world.timestep : 1 / 60;
     for (const rule of breakaways) {
-      const link = asset.joints.find((j) => {
-        const aName = j.first.object.name;
-        const bName = j.second.object.name;
-        return aName === rule.childBodyId || bName === rule.childBodyId;
-      });
+      const link = findCadJointLink(asset, rule.parentBodyId, rule.childBodyId);
       const joint = link?.ref.current;
       if (!joint || !joint.isEnabled()) continue;
       const fi = joint.forceImpulse();
@@ -75,34 +103,31 @@ function BreakawayMonitor({
 }
 
 function JointGizmo({ pivot, axis }: { pivot: Vec3; axis: Vec3 }) {
-  const line = useMemo(() => {
+  const attrRef = useRef<BufferAttribute | null>(null);
+  const pts = useMemo(() => {
     const u = new Vector3(...axis).normalize().multiplyScalar(0.12);
-    const p = new Vector3(...pivot);
-    const pts = new Float32Array([
-      p.x - u.x,
-      p.y - u.y,
-      p.z - u.z,
-      p.x + u.x,
-      p.y + u.y,
-      p.z + u.z,
+    return new Float32Array([
+      pivot[0] - u.x,
+      pivot[1] - u.y,
+      pivot[2] - u.z,
+      pivot[0] + u.x,
+      pivot[1] + u.y,
+      pivot[2] + u.z,
     ]);
-    const geo = new BufferGeometry();
-    geo.setAttribute("position", new BufferAttribute(pts, 3));
-    const mat = new LineBasicMaterial({ color: 0xf59e0b, depthTest: false });
-    const obj = new ThreeLine(geo, mat);
-    obj.renderOrder = 10;
-    return obj;
   }, [pivot[0], pivot[1], pivot[2], axis[0], axis[1], axis[2]]);
 
-  useEffect(
-    () => () => {
-      line.geometry.dispose();
-      (line.material as LineBasicMaterial).dispose();
-    },
-    [line],
-  );
+  useEffect(() => {
+    if (attrRef.current) attrRef.current.needsUpdate = true;
+  }, [pts]);
 
-  return <primitive object={line} />;
+  return (
+    <lineSegments renderOrder={10}>
+      <bufferGeometry>
+        <bufferAttribute ref={attrRef} attach="attributes-position" args={[pts, 3]} />
+      </bufferGeometry>
+      <lineBasicMaterial color={0xf59e0b} depthTest={false} />
+    </lineSegments>
+  );
 }
 
 function LandmarkPin({
@@ -194,6 +219,9 @@ function LandmarkPin({
   );
 }
 
+type CadRapierBody = NonNullable<KhrParsedAsset["bodies"][number]["ref"]["current"]>;
+type CadRapierJoint = NonNullable<KhrParsedAsset["joints"][number]["ref"]["current"]>;
+
 /**
  * Domain-agnostic interactive CAD & Rapier physics component (`@khr3/cad/react`).
  * Compiles any `KhrCadDocument` in memory, mounts `<KhrScene />` inside an active `<Physics>`
@@ -218,7 +246,7 @@ export function KhrCad({
     [document, valueOverrides],
   );
   const parsedAsset = useMemo(
-    () => (simulate ? compiled.compile< Parameters<NonNullable<typeof onAsset>>[0]["bodies"][number]["ref"]["current"] extends infer B ? NonNullable<B> : never, Parameters<NonNullable<typeof onAsset>>[0]["joints"][number]["ref"]["current"] extends infer J ? NonNullable<J> : never >() : null),
+    () => (simulate ? compiled.compile<CadRapierBody, CadRapierJoint>() : null),
     [compiled, simulate],
   );
   const liveAssetRef = useRef<KhrParsedAsset | null>(null);
@@ -226,6 +254,13 @@ export function KhrCad({
   useEffect(() => {
     onCompiled?.(compiled);
   }, [compiled, onCompiled]);
+
+  useEffect(
+    () => () => {
+      disposeCompiledScene(compiled.scene);
+    },
+    [compiled],
+  );
 
   const handleAsset = useCallback(
     (instance: KhrParsedAsset) => {
@@ -248,14 +283,44 @@ export function KhrCad({
           e.stopPropagation();
           const jointInfo = compiled.joints.find((j) => j.childBodyId === hitBody.object.name);
           if (jointInfo && jointInfo.kind === "revolute") {
-            const rot = rb.rotation();
-            const bodyQuat = new Quaternion(rot.x, rot.y, rot.z, rot.w);
+            const link = findCadJointLink(asset, jointInfo.parentBodyId, jointInfo.childBodyId);
             const pos = rb.translation();
-            const pivotWorld = new Vector3(...jointInfo.worldPivot);
-            const axisWorld = new Vector3(...jointInfo.worldAxis).normalize();
-            // Estimate current joint angle around axisWorld to toggle open vs close
-            const twistDot = axisWorld.x * bodyQuat.x + axisWorld.y * bodyQuat.y + axisWorld.z * bodyQuat.z;
-            const currentAngle = 2 * Math.atan2(twistDot, bodyQuat.w);
+            let pivotWorld = new Vector3(...jointInfo.worldPivot);
+            let axisWorld = new Vector3(...jointInfo.worldAxis).normalize();
+            let currentAngle = 0;
+
+            if (link) {
+              const rb1 = link.first.ref.current;
+              const rb2 = link.second.ref.current;
+              const p1 = rb1
+                ? new Vector3(rb1.translation().x, rb1.translation().y, rb1.translation().z)
+                : link.first.position.clone();
+              const q1 = rb1
+                ? new Quaternion(rb1.rotation().x, rb1.rotation().y, rb1.rotation().z, rb1.rotation().w)
+                : link.first.rotation.clone();
+              const q2 = rb2
+                ? new Quaternion(rb2.rotation().x, rb2.rotation().y, rb2.rotation().z, rb2.rotation().w)
+                : link.second.rotation.clone();
+              pivotWorld = link.a.position.clone().applyQuaternion(q1).add(p1);
+              const qF1 = q1.multiply(link.a.quaternion);
+              const qF2 = q2.multiply(link.b.quaternion);
+              const primary: 0 | 1 | 2 =
+                link.axis !== undefined && link.axis >= 3 && link.axis <= 5
+                  ? ((link.axis - 3) as 0 | 1 | 2)
+                  : 0;
+              axisWorld = new Vector3().setComponent(primary, 1).applyQuaternion(qF1).normalize();
+              const qRel = qF1.clone().invert().multiply(qF2).normalize();
+              if (qRel.w < 0) qRel.set(-qRel.x, -qRel.y, -qRel.z, -qRel.w);
+              const twistComp = primary === 0 ? qRel.x : primary === 1 ? qRel.y : qRel.z;
+              currentAngle = 2 * Math.atan2(twistComp, qRel.w);
+            } else {
+              const rot = rb.rotation();
+              const bodyQuat = new Quaternion(rot.x, rot.y, rot.z, rot.w);
+              if (bodyQuat.w < 0) bodyQuat.set(-bodyQuat.x, -bodyQuat.y, -bodyQuat.z, -bodyQuat.w);
+              const twistDot = axisWorld.x * bodyQuat.x + axisWorld.y * bodyQuat.y + axisWorld.z * bodyQuat.z;
+              currentAngle = 2 * Math.atan2(twistDot, bodyQuat.w);
+            }
+
             const hi = jointInfo.limitsRadOrM ? jointInfo.limitsRadOrM[1] : Math.PI * 0.5;
             const lo = jointInfo.limitsRadOrM ? jointInfo.limitsRadOrM[0] : 0;
             const sign = Math.abs(hi - currentAngle) >= Math.abs(currentAngle - lo) ? 1 : -1;

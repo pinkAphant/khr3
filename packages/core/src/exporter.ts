@@ -1,6 +1,6 @@
 import * as THREE from "three";
-import * as WebGLTextureUtils from "three/examples/jsm/utils/WebGLTextureUtils.js";
-import { GLTFExporter, type GLTFExporterOptions, type GLTFExporterPlugin, type GLTFWriter } from "three/examples/jsm/exporters/GLTFExporter.js";
+import * as WebGLTextureUtils from "three/addons/utils/WebGLTextureUtils.js";
+import { GLTFExporter, type GLTFExporterOptions, type GLTFExporterPlugin, type GLTFWriter } from "three/addons/exporters/GLTFExporter.js";
 import {
   type KhrAttachmentFrame,
   type KhrCombineMode,
@@ -61,7 +61,19 @@ export function ensureHeadlessFileReader(): void {
     readAsDataURL(blob: Blob): void {
       blob.arrayBuffer().then(
         (b) => {
-          const b64 = typeof Buffer !== "undefined" ? Buffer.from(b).toString("base64") : btoa(String.fromCharCode(...new Uint8Array(b)));
+          const bytes = new Uint8Array(b) as Uint8Array & { toBase64?: () => string };
+          let b64: string;
+          if (typeof bytes.toBase64 === "function") {
+            b64 = bytes.toBase64();
+          } else if (typeof Buffer !== "undefined") {
+            b64 = Buffer.from(bytes).toString("base64");
+          } else {
+            const chunks: string[] = [];
+            for (let i = 0; i < bytes.length; i += 0x8000) {
+              chunks.push(String.fromCharCode(...bytes.subarray(i, i + 0x8000)));
+            }
+            b64 = btoa(chunks.join(""));
+          }
           this.finish(`data:${blob.type || "application/octet-stream"};base64,${b64}`);
         },
         (e) => { this.onerror?.(e); this.dispatchEvent(new Event("error")); },

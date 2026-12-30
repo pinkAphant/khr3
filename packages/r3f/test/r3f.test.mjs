@@ -1200,3 +1200,109 @@ test("r3f 14: <KhrJoint /> link.ref.current exposes Rapier 0.21.2 forceImpulse, 
   assert.ok(doorBody.translation().y < yBefore - 0.1, "disabled <KhrJoint /> released cantilevered door");
   await rig.unmount();
 });
+
+test("r3f 15: <KhrGlb /> emits zero R3F 10 state.gl WebGPU warnings, configures Draco/Meshopt/KTX2 across WebGPU & WebGL renderers, and runs extendLoader last", async () => {
+  const bytes = fs.readFileSync(path.join(fixturesDir, "MotionProperties.glb"));
+  const uriA = toDataUri(bytes);
+
+  const warnings = [];
+  const origWarn = console.warn;
+  console.warn = (...args) => {
+    warnings.push(args.map(String).join(" "));
+  };
+
+  try {
+    r3fPkg.KhrGlb.clear(uriA);
+    r3fPkg.KhrGlb.setDecoderPath("/custom/draco/");
+    r3fPkg.KhrGlb.setKTX2TranscoderPath("/custom/basis/");
+
+    let capturedLoader = null;
+    let resolveAsset;
+    const ready = new Promise((resolve) => {
+      resolveAsset = resolve;
+    });
+
+    const rig = await mount(
+      physics([
+        createElement(Stepper),
+        createElement(r3fPkg.KhrGlb, {
+          src: uriA,
+          ktx2: true,
+          extendLoader: (loader) => {
+            capturedLoader = loader;
+          },
+          onAsset: (a) => resolveAsset(a),
+        }),
+      ]),
+    );
+    await ready;
+
+    assert.equal(
+      warnings.some((w) => w.includes("Accessing state.gl")),
+      false,
+      `unexpected R3F 10 state.gl deprecation warning: ${warnings.join(" | ")}`,
+    );
+    assert.ok(capturedLoader?.dracoLoader, "extendLoader sees attached DRACOLoader");
+    assert.equal(capturedLoader.dracoLoader.decoderPaths.wasm, "/custom/draco/draco_decoder.wasm");
+    assert.ok(capturedLoader?.ktx2Loader, "extendLoader sees attached KTX2Loader");
+    assert.equal(capturedLoader.ktx2Loader.transcoderPath, "/custom/basis/");
+    assert.ok(capturedLoader?.meshoptDecoder, "extendLoader sees attached MeshoptDecoder");
+
+    await rig.unmount();
+    r3fPkg.KhrGlb.clear(uriA);
+    r3fPkg.KhrGlb.disposeDecoders();
+
+    // WebGPU renderer support detection via KhrGlb.preload options object
+    const webgpuFeatures = [];
+    const webgpuRenderer = {
+      isWebGPURenderer: true,
+      hasFeature: (feature) => {
+        webgpuFeatures.push(feature);
+        return feature === "texture-compression-bc";
+      },
+    };
+    let preloadWebGpuKtx2 = null;
+    r3fPkg.KhrGlb.preload(uriA, {
+      draco: "/preload/draco/",
+      ktx2: "/preload/basis/",
+      renderer: webgpuRenderer,
+      extendLoader: (loader) => {
+        preloadWebGpuKtx2 = loader.ktx2Loader;
+      },
+    });
+    assert.ok(webgpuFeatures.includes("texture-compression-bc"), "queried WebGPURenderer.hasFeature");
+    assert.equal(preloadWebGpuKtx2?.transcoderPath, "/preload/basis/");
+    assert.equal(preloadWebGpuKtx2?.workerConfig?.bptcSupported, true);
+    assert.equal(preloadWebGpuKtx2?.workerConfig?.astcSupported, false);
+    r3fPkg.KhrGlb.clear(uriA);
+    r3fPkg.KhrGlb.disposeDecoders();
+
+    // WebGL renderer support detection via KhrGlb.preload options object
+    const webglExts = [];
+    const webglRenderer = {
+      extensions: {
+        has: (ext) => {
+          webglExts.push(ext);
+          return ext === "EXT_texture_compression_bptc";
+        },
+        get: () => ({ getSupportedProfiles: () => [] }),
+      },
+    };
+    let preloadWebGlKtx2 = null;
+    r3fPkg.KhrGlb.preload(uriA, {
+      ktx2: true,
+      renderer: webglRenderer,
+      extendLoader: (loader) => {
+        preloadWebGlKtx2 = loader.ktx2Loader;
+      },
+    });
+    assert.ok(webglExts.includes("EXT_texture_compression_bptc"), "queried WebGLRenderer.extensions.has");
+    assert.equal(preloadWebGlKtx2?.workerConfig?.bptcSupported, true);
+  } finally {
+    console.warn = origWarn;
+    r3fPkg.KhrGlb.clear(uriA);
+    r3fPkg.KhrGlb.disposeDecoders();
+    r3fPkg.KhrGlb.setDecoderPath("https://www.gstatic.com/draco/versioned/decoders/1.5.7/");
+    r3fPkg.KhrGlb.setKTX2TranscoderPath("https://www.gstatic.com/basis-universal/versioned/2021-04-15-ba1c3e4/");
+  }
+});
