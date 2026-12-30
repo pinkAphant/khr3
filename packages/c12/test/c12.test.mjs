@@ -860,3 +860,23 @@ test("furnishBuilding keeps placing items after an earlier furnishing is removed
   assert.equal(furnishBuilding(interior, schema(4)).placed.length, 4);
   assert.equal(interior.furnishings.size, 7);
 });
+
+test("previewConditionalDelta matches a full rebuild for every roof, wall, and slab pose on a gabled house", () => {
+  const { pieces } = buildHouseBlueprint("h", latticePose(0, 0, 1), 4, 5, { roof: "gable" });
+  const byId = (list) => list.map((c) => c.id).sort();
+  let changed = 0;
+  for (let skip = 0; skip < pieces.length; skip++) {
+    const { kind, pose } = pieces[skip];
+    const index = createPlacementIndex(pieces.filter((_, i) => i !== skip));
+    for (const previewKind of new Set([kind, "RoofSlope", "RoofTriangleSlope"])) {
+      const before = resolveConditionalPieces(index);
+      const after = resolveConditionalPieces(createPlacementIndex([...index.pieces, { id: "__preview__", kind: previewKind, pose }]));
+      const had = new Set(byId(before)), has = new Set(byId(after));
+      const delta = previewConditionalDelta(index, previewKind, pose);
+      assert.deepEqual(byId(delta.added), byId(after).filter((id) => !had.has(id)));
+      assert.deepEqual([...delta.removedIds].sort(), byId(before).filter((id) => !has.has(id)));
+      changed += delta.added.length + delta.removedIds.length;
+    }
+  }
+  assert.ok(changed > 100, `poses exercised real changes (${changed})`);
+});

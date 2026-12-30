@@ -673,6 +673,31 @@ function socketUniqueKey(buildingId: string, sock: Socket): string {
     return `${buildingId}:${sock.kind}:${sock.mid.x.a}/${sock.mid.x.b}/${sock.mid.x.k}|${sock.mid.y.a}/${sock.mid.y.b}/${sock.mid.y.k}|${sock.mid.z.a}/${sock.mid.z.b}/${sock.mid.z.k}`;
 }
 
+interface SnapSocket {
+    readonly sock: Socket;
+    readonly key: string;
+    /** Canonical (default-scale) float midpoint, and span endpoints for edge sockets. */
+    readonly mid: Vec3Float;
+    readonly span: readonly [Vec3Float, Vec3Float] | null;
+}
+
+// Placed pieces are immutable, so their exact sockets are converted to floats once instead of on every ray.
+const snapSocketCache = new WeakMap<PlacedPiece, readonly SnapSocket[]>();
+
+function snapSockets(piece: PlacedPiece): readonly SnapSocket[] {
+    let list = snapSocketCache.get(piece);
+    if (!list) {
+        list = worldSockets(piece.kind, piece.pose).map((sock) => ({
+            sock,
+            key: socketUniqueKey("", sock),
+            mid: c12ToMeters(sock.mid),
+            span: sock.kind === "edge" ? edgeSpan(sock) : null,
+        }));
+        snapSocketCache.set(piece, list);
+    }
+    return list;
+}
+
 /**
  * Projects a 3D player/cursor ray `(rayOrigin, rayDir)` against `site` to find the
  * best C12 snap pose for `kind`, with hysteresis anti-flicker, view-aware wall
@@ -712,21 +737,22 @@ export function snapRay(
         const localRayOrigin = worldToLocalPoint(root, rayOrigin);
         const localRayDir = worldToLocalDir(root, [dx, dy, dz]);
         const seenSockets = new Set<string>();
+        const toScale = (v: Vec3Float): Vec3Float => [v[0] * rootScale.scaleFactor, v[1] * rootScale.scaleFactor, v[2] * rootScale.scaleFactor];
 
         for (const placed of root.index.pieces) {
-            for (const sock of worldSockets(placed.kind, placed.pose)) {
+            for (const { sock, key, mid, span } of snapSockets(placed)) {
                 if (sock.kind !== targetSocketKind) continue;
-                const sKey = socketUniqueKey(buildingId, sock);
+                const sKey = buildingId + key;
                 const dedupeKey = isGroundPadKind(kind) ? `${sKey}@dir${sock.yaw}` : sKey;
                 if (seenSockets.has(dedupeKey)) continue;
                 seenSockets.add(dedupeKey);
 
-                const localMid = c12ToMeters(sock.mid, rootScale);
+                const localMid = toScale(mid);
                 let dist: number;
                 let tRay: number;
 
-                if (sock.kind === "edge") {
-                    const [a, b] = edgeSpan(sock, false, rootScale);
+                if (span) {
+                    const a = toScale(span[0]), b = toScale(span[1]);
                     const yLift = kind === "DoorLeaf" || kind === "WindowLeaf" || kind === "DoubleDoor" || kind === "GarageDoor"
                         ? rootScale.moduleMeters * 0.5
                         : 0;

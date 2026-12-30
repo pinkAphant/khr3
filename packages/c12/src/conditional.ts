@@ -26,6 +26,7 @@ import {
     exactVecKey,
     slabsOverlap2D,
 } from "./piecePlacement.js";
+import { nearbyCells } from "./spatial.js";
 
 const HALF_SIDE = half(SIDE);
 const TRI_IN = HALF_ROOT3;
@@ -202,10 +203,13 @@ export function previewConditionalDelta(
     kind: PieceKind,
     pose: PiecePose,
 ): ConditionalDelta {
-    const before = resolveConditionalPieces(index);
+    // Fillers and gables depend only on pieces within a few meters, so compare the pose's neighborhood
+    // (at least one 8 m grid cell on every side) instead of rebuilding the whole building.
+    const nearby = [...nearbyCells(index.cells, pose.pos)].flat();
+    const before = resolveConditionalPieces(createPlacementIndex(nearby));
     const beforeMap = new Map(before.map((c) => [c.id, c]));
     const draft = createPlacementIndex([
-        ...index.pieces,
+        ...nearby,
         { id: "__preview__", kind, pose: { pos: pose.pos, yaw: wrapYaw(pose.yaw) } },
     ]);
     const after = resolveConditionalPieces(draft);
