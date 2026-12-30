@@ -33,10 +33,29 @@ import { faceDirVector, type FaceDir, type KhrCadColliderMaterial, type KhrCadSo
 
 const DEG_TO_RAD = Math.PI / 180;
 
+type OpToken =
+  | "+"
+  | "-"
+  | "*"
+  | "**"
+  | "/"
+  | "%"
+  | "("
+  | ")"
+  | ","
+  | "?"
+  | ":"
+  | "<"
+  | "<="
+  | ">"
+  | ">="
+  | "=="
+  | "!=";
+
 type Token =
   | { kind: "num"; value: number }
   | { kind: "id"; name: string }
-  | { kind: "op"; op: "+" | "-" | "*" | "/" | "(" | ")" | "," };
+  | { kind: "op"; op: OpToken };
 
 function tokenizeFormula(src: string): Token[] {
   const tokens: Token[] = [];
@@ -47,7 +66,26 @@ function tokenizeFormula(src: string): Token[] {
       i++;
       continue;
     }
-    if (ch === "+" || ch === "-" || ch === "*" || ch === "/" || ch === "(" || ch === ")" || ch === ",") {
+    const two = src.slice(i, i + 2);
+    if (two === "**" || two === "<=" || two === ">=" || two === "==" || two === "!=") {
+      tokens.push({ kind: "op", op: two });
+      i += 2;
+      continue;
+    }
+    if (
+      ch === "+" ||
+      ch === "-" ||
+      ch === "*" ||
+      ch === "/" ||
+      ch === "%" ||
+      ch === "(" ||
+      ch === ")" ||
+      ch === "," ||
+      ch === "?" ||
+      ch === ":" ||
+      ch === "<" ||
+      ch === ">"
+    ) {
       tokens.push({ kind: "op", op: ch });
       i++;
       continue;
@@ -102,7 +140,7 @@ function evalFormulaString(formula: string, env: Readonly<Record<string, number>
   let pos = 0;
 
   const peek = (): Token | undefined => tokens[pos];
-  const consumeOp = (op: string): boolean => {
+  const consumeOp = (op: OpToken): boolean => {
     const t = tokens[pos];
     if (t?.kind === "op" && t.op === op) {
       pos++;
@@ -111,7 +149,34 @@ function evalFormulaString(formula: string, env: Readonly<Record<string, number>
     return false;
   };
 
-  const parseExpr = (): number => {
+  const parseExpr = (): number => parseTernary();
+
+  const parseTernary = (): number => {
+    const cond = parseComparison();
+    if (consumeOp("?")) {
+      const whenTrue = parseExpr();
+      if (!consumeOp(":")) throw new RangeError(`Missing ":" in ternary CAD expression "${formula}"`);
+      const whenFalse = parseExpr();
+      return cond !== 0 ? whenTrue : whenFalse;
+    }
+    return cond;
+  };
+
+  const parseComparison = (): number => {
+    let left = parseAdditive();
+    while (true) {
+      if (consumeOp("<=")) left = left <= parseAdditive() ? 1 : 0;
+      else if (consumeOp(">=")) left = left >= parseAdditive() ? 1 : 0;
+      else if (consumeOp("<")) left = left < parseAdditive() ? 1 : 0;
+      else if (consumeOp(">")) left = left > parseAdditive() ? 1 : 0;
+      else if (consumeOp("==")) left = left === parseAdditive() ? 1 : 0;
+      else if (consumeOp("!=")) left = left !== parseAdditive() ? 1 : 0;
+      else break;
+    }
+    return left;
+  };
+
+  const parseAdditive = (): number => {
     let left = parseTerm();
     while (true) {
       if (consumeOp("+")) left += parseTerm();
@@ -122,16 +187,29 @@ function evalFormulaString(formula: string, env: Readonly<Record<string, number>
   };
 
   const parseTerm = (): number => {
-    let left = parseUnary();
+    let left = parsePower();
     while (true) {
-      if (consumeOp("*")) left *= parseUnary();
+      if (consumeOp("*")) left *= parsePower();
       else if (consumeOp("/")) {
-        const denom = parseUnary();
+        const denom = parsePower();
         if (denom === 0) throw new RangeError(`Division by zero in CAD expression "${formula}"`);
         left /= denom;
+      } else if (consumeOp("%")) {
+        const denom = parsePower();
+        if (denom === 0) throw new RangeError(`Modulo by zero in CAD expression "${formula}"`);
+        left %= denom;
       } else break;
     }
     return left;
+  };
+
+  const parsePower = (): number => {
+    const base = parseUnary();
+    if (consumeOp("**")) {
+      const exp = parsePower();
+      return base ** exp;
+    }
+    return base;
   };
 
   const parseUnary = (): number => {
@@ -180,11 +258,51 @@ function evalFormulaString(formula: string, env: Readonly<Record<string, number>
           case "cos":
             if (args.length !== 1) throw new RangeError("cos() takes 1 argument");
             return Math.cos(args[0]!);
+          case "tan":
+            if (args.length !== 1) throw new RangeError("tan() takes 1 argument");
+            return Math.tan(args[0]!);
+          case "asin":
+            if (args.length !== 1) throw new RangeError("asin() takes 1 argument");
+            return Math.asin(args[0]!);
+          case "acos":
+            if (args.length !== 1) throw new RangeError("acos() takes 1 argument");
+            return Math.acos(args[0]!);
+          case "atan":
+            if (args.length !== 1) throw new RangeError("atan() takes 1 argument");
+            return Math.atan(args[0]!);
+          case "atan2":
+            if (args.length !== 2) throw new RangeError("atan2() takes 2 arguments");
+            return Math.atan2(args[0]!, args[1]!);
+          case "pow":
+            if (args.length !== 2) throw new RangeError("pow() takes 2 arguments");
+            return Math.pow(args[0]!, args[1]!);
+          case "hypot":
+            if (args.length < 1) throw new RangeError("hypot() requires arguments");
+            return Math.hypot(...args);
+          case "floor":
+            if (args.length !== 1) throw new RangeError("floor() takes 1 argument");
+            return Math.floor(args[0]!);
+          case "ceil":
+            if (args.length !== 1) throw new RangeError("ceil() takes 1 argument");
+            return Math.ceil(args[0]!);
+          case "round":
+            if (args.length !== 1) throw new RangeError("round() takes 1 argument");
+            return Math.round(args[0]!);
+          case "sign":
+            if (args.length !== 1) throw new RangeError("sign() takes 1 argument");
+            return Math.sign(args[0]!);
+          case "clamp":
+            if (args.length !== 3) throw new RangeError("clamp() takes 3 arguments");
+            return Math.max(args[1]!, Math.min(args[2]!, args[0]!));
+          case "lerp":
+            if (args.length !== 3) throw new RangeError("lerp() takes 3 arguments");
+            return args[0]! + (args[1]! - args[0]!) * args[2]!;
           default:
             throw new RangeError(`Unsupported function "${tok.name}" in CAD expression`);
         }
       }
       if (tok.name === "pi" || tok.name === "PI") return Math.PI;
+      if (tok.name === "tau" || tok.name === "TAU") return Math.PI * 2;
       const val = env[tok.name];
       if (val === undefined) throw new RangeError(`Unknown CAD parameter "${tok.name}" in "${formula}"`);
       return val;
@@ -774,9 +892,10 @@ export function compileCadDocument(
     ): void => {
       if (s.kind === "repeat") {
         const count = Math.round(evalCadExpr(s.count, values));
-        if (!Number.isInteger(count) || count < 1 || count > 512) {
-          throw new RangeError(`Body "${b.id}" repeat count must be an integer in [1, 512] (got ${count})`);
+        if (!Number.isInteger(count) || count < 0) {
+          throw new RangeError(`Body "${b.id}" repeat count must be a non-negative integer (got ${count})`);
         }
+        if (count === 0) return;
         const axis = s.axis ?? "y";
         const baseAt = new Vector3(...evalVec3(s.at, values, [0, 0, 0]));
         if (s.mode === "linear") {

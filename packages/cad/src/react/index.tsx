@@ -1,9 +1,10 @@
 import { KhrScene, type KhrParsedAsset } from "@khr3/r3f";
 import { useAfterPhysicsStep, useRapier } from "@pinkaphant/react-three-rapier";
 import { type ThreeElements, type ThreeEvent, useFrame, useThree } from "@react-three/fiber";
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { type ReactNode, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   type BufferAttribute,
+  type Group,
   type LineSegments,
   type Material,
   Matrix3,
@@ -54,7 +55,7 @@ function bodyPoseInGroup(
   group.worldToLocal(outPos.set(t.x, t.y, t.z));
 }
 
-export type KhrCadProps = Omit<ThreeElements["group"], "children" | "onChange"> & {
+export type KhrCadProps = Omit<ThreeElements["group"], "onChange"> & {
   document: KhrCadDocument;
   values?: Readonly<Record<string, number>>;
   onChange?: (nextValues: Record<string, number>, patch: Record<string, number>) => void;
@@ -68,6 +69,9 @@ export type KhrCadProps = Omit<ThreeElements["group"], "children" | "onChange"> 
   onCompiled?: (compiled: CompiledCadDocument) => void;
   onAsset?: (asset: KhrParsedAsset) => void;
   onBreakaway?: (broken: ResolvedCadBreakaway, measuredForceN: number, measuredTorqueNm: number) => void;
+  /** Optional callback invoked when compilation fails; retains the last valid compiled asset instead of throwing. */
+  onDiagnostic?: (error: Error) => void;
+  children?: ReactNode;
 };
 
 function bodyMatchesCadId(body: KhrParsedAsset["bodies"][number], bodyId: string): boolean {
@@ -147,6 +151,7 @@ function JointGizmo({
   assetRef: { current: KhrParsedAsset | null };
   simulate: boolean;
 }) {
+  const { camera } = useThree();
   const attrRef = useRef<BufferAttribute | null>(null);
   const linesRef = useRef<LineSegments | null>(null);
   const pts = useMemo(() => {
@@ -174,20 +179,31 @@ function JointGizmo({
 
   useFrame(() => {
     const group = linesRef.current?.parent;
-    if (!simulate || !attrRef.current || !group) return;
-    const asset = assetRef.current;
-    if (!asset) return;
-    const link = findCadJointLink(asset, joint.parentBodyId, joint.childBodyId);
-    const rb1 = link?.first.ref.current;
-    if (!link || !rb1) return;
-    bodyPoseInGroup(group, rb1, _p1, _q1);
-    _pivot.copy(link.a.position).applyQuaternion(_q1).add(_p1);
-    _qLive.copy(_q1).multiply(link.a.quaternion);
-    const primary: 0 | 1 | 2 =
-      link.axis !== undefined && link.axis >= 3 && link.axis <= 5
-        ? ((link.axis - 3) as 0 | 1 | 2)
-        : 0;
-    _axis.set(0, 0, 0).setComponent(primary, 1).applyQuaternion(_qLive).normalize().multiplyScalar(0.12);
+    if (!attrRef.current || !group) return;
+    let halfLen = 0.12;
+    if (simulate) {
+      const asset = assetRef.current;
+      const link = asset ? findCadJointLink(asset, joint.parentBodyId, joint.childBodyId) : undefined;
+      const rb1 = link?.first.ref.current;
+      if (!link || !rb1) return;
+      bodyPoseInGroup(group, rb1, _p1, _q1);
+      _pivot.copy(link.a.position).applyQuaternion(_q1).add(_p1);
+      _qLive.copy(_q1).multiply(link.a.quaternion);
+      const primary: 0 | 1 | 2 =
+        link.axis !== undefined && link.axis >= 3 && link.axis <= 5
+          ? ((link.axis - 3) as 0 | 1 | 2)
+          : 0;
+      _axis.set(0, 0, 0).setComponent(primary, 1).applyQuaternion(_qLive).normalize();
+    } else {
+      _pivot.set(joint.worldPivot[0], joint.worldPivot[1], joint.worldPivot[2]);
+      _axis.set(joint.worldAxis[0], joint.worldAxis[1], joint.worldAxis[2]).normalize();
+    }
+    _p2.copy(_pivot).applyMatrix4(group.matrixWorld);
+    const camDist = camera.position.distanceTo(_p2);
+    if (Number.isFinite(camDist) && camDist > 0) {
+      halfLen = Math.max(0.04, Math.min(2.0, camDist * 0.05));
+    }
+    _axis.multiplyScalar(halfLen);
     const arr = attrRef.current.array as Float32Array;
     arr[0] = _pivot.x - _axis.x;
     arr[1] = _pivot.y - _axis.y;
@@ -280,21 +296,30 @@ function LandmarkPin({
   }, [landmark.worldTangent[0], landmark.worldTangent[1], landmark.worldTangent[2]]);
 
   useFrame(() => {
-    const group = meshRef.current?.parent;
-    if (!simulate || landmark.frame === "asset" || !meshRef.current || !group) return;
-    const asset = assetRef.current;
-    if (!asset) return;
-    const body = asset.bodies.find((b) => bodyMatchesCadId(b, landmark.frame));
-    const rb = body?.ref.current;
-    if (!body || !rb) return;
-    bodyPoseInGroup(group, rb, _p1, _q1);
-    _qRestInv.copy(body.rotation).invert();
-    _qLive.copy(_q1).multiply(_qRestInv);
-    _delta.copy(restPos).sub(body.position).applyQuaternion(_qLive);
-    meshRef.current.position.copy(_p1).add(_delta);
-    liveTangentRef.current.copy(restTan).applyQuaternion(_qLive);
-    _axis.copy(liveTangentRef.current).normalize();
-    meshRef.current.quaternion.setFromUnitVectors(_up, _axis);
+    const mesh = meshRef.current;
+    const group = mesh?.parent;
+    if (!mesh || !group) return;
+    if (simulate && landmark.frame !== "asset") {
+      const asset = assetRef.current;
+      const body = asset?.bodies.find((b) => bodyMatchesCadId(b, landmark.frame));
+      const rb = body?.ref.current;
+      if (body && rb) {
+        bodyPoseInGroup(group, rb, _p1, _q1);
+        _qRestInv.copy(body.rotation).invert();
+        _qLive.copy(_q1).multiply(_qRestInv);
+        _delta.copy(restPos).sub(body.position).applyQuaternion(_qLive);
+        mesh.position.copy(_p1).add(_delta);
+        liveTangentRef.current.copy(restTan).applyQuaternion(_qLive);
+        _axis.copy(liveTangentRef.current).normalize();
+        mesh.quaternion.setFromUnitVectors(_up, _axis);
+      }
+    }
+    mesh.getWorldPosition(_p2);
+    const camDist = camera.position.distanceTo(_p2);
+    if (Number.isFinite(camDist) && camDist > 0) {
+      const s = Math.max(0.35, Math.min(12, camDist * 0.35));
+      mesh.scale.setScalar(s);
+    }
   });
 
   /** Live tangent in world meters per unit, matching pointer rays under any group transform. */
@@ -395,28 +420,55 @@ export function KhrCad({
   onCompiled,
   onAsset,
   onBreakaway,
+  onDiagnostic,
+  children,
   ...groupProps
 }: KhrCadProps) {
+  const rootGroupRef = useRef<Group | null>(null);
   const [dragging, setDragging] = useState(false);
   const handleDragStart = useCallback(() => setDragging(true), []);
   const handleDragEnd = useCallback(() => setDragging(false), []);
+  const lastValidCompiledRef = useRef<CompiledCadDocument | null>(null);
+  const onDiagnosticRef = useRef(onDiagnostic);
+  onDiagnosticRef.current = onDiagnostic;
 
-  const compiled = useMemo(
-    () => compileCadDocument(document, valueOverrides),
-    [document, valueOverrides],
-  );
-  const [committedCompiled, setCommittedCompiled] = useState(compiled);
+  const compileResult = useMemo(() => {
+    try {
+      const next = compileCadDocument(document, valueOverrides);
+      lastValidCompiledRef.current = next;
+      return { compiled: next, error: null as Error | null };
+    } catch (err) {
+      const error = err instanceof Error ? err : new Error(String(err));
+      if (lastValidCompiledRef.current) {
+        return { compiled: lastValidCompiledRef.current, error };
+      }
+      if (onDiagnosticRef.current) {
+        return { compiled: null, error };
+      }
+      throw error;
+    }
+  }, [document, valueOverrides]);
+
   useEffect(() => {
-    if (!dragging) setCommittedCompiled(compiled);
+    if (compileResult.error) {
+      onDiagnosticRef.current?.(compileResult.error);
+    }
+  }, [compileResult.error]);
+
+  const compiled = compileResult.compiled;
+  const [committedCompiled, setCommittedCompiled] = useState<CompiledCadDocument | null>(compiled);
+  useEffect(() => {
+    if (!dragging && compiled) setCommittedCompiled(compiled);
   }, [dragging, compiled]);
 
-  const activeCompiled = dragging ? committedCompiled : compiled;
+  const activeCompiled = dragging ? (committedCompiled ?? compiled) : (compiled ?? committedCompiled);
+  const displayCompiled = compiled ?? committedCompiled;
   const parsedAsset = useMemo(
-    () => (simulate ? activeCompiled.compile<CadRapierBody, CadRapierJoint>() : null),
+    () => (simulate && activeCompiled ? activeCompiled.compile<CadRapierBody, CadRapierJoint>() : null),
     [activeCompiled, simulate],
   );
-  const committedScene = activeCompiled.scene;
-  const previewScene = dragging && compiled.scene !== committedScene ? compiled.scene : null;
+  const committedScene = activeCompiled?.scene ?? null;
+  const previewScene = dragging && compiled && compiled.scene !== committedScene ? compiled.scene : null;
   const liveAssetRef = useRef<KhrParsedAsset | null>(null);
   const pendingDisposalsRef = useRef(new Map<Object3D, { cancelled: boolean }>());
 
@@ -439,7 +491,7 @@ export function KhrCad({
   }, []);
 
   useEffect(() => {
-    onCompiled?.(compiled);
+    if (compiled) onCompiled?.(compiled);
   }, [compiled, onCompiled]);
 
   useEffect(() => retainScene(committedScene), [committedScene, retainScene]);
@@ -454,21 +506,28 @@ export function KhrCad({
 
   const handlePoke = useCallback(
     (e: ThreeEvent<MouseEvent>) => {
-      if (!simulate || !pokeImpulseNs || !(pokeImpulseNs > 0)) return;
+      if (!simulate || !pokeImpulseNs || !(pokeImpulseNs > 0) || !displayCompiled) return;
       const asset = liveAssetRef.current;
       if (!asset) return;
+      const group = rootGroupRef.current;
+      if (group) group.updateWorldMatrix(true, false);
       let cur: unknown = e.object;
       while (cur && typeof cur === "object") {
         const hitBody = asset.bodies.find((b) => b.object === cur);
         const rb = hitBody?.ref.current;
         if (hitBody && rb && rb.isDynamic()) {
           e.stopPropagation();
-          const jointInfo = compiled.joints.find((j) => j.childBodyId === hitBody.object.name);
+          const jointInfo = displayCompiled.joints.find((j) => j.childBodyId === hitBody.object.name);
           if (jointInfo && jointInfo.kind === "revolute") {
             const link = findCadJointLink(asset, jointInfo.parentBodyId, jointInfo.childBodyId);
             const pos = rb.translation();
             _pivot.set(jointInfo.worldPivot[0], jointInfo.worldPivot[1], jointInfo.worldPivot[2]);
             _axis.set(jointInfo.worldAxis[0], jointInfo.worldAxis[1], jointInfo.worldAxis[2]).normalize();
+            if (group) {
+              _pivot.applyMatrix4(group.matrixWorld);
+              group.getWorldQuaternion(_qLive);
+              _axis.applyQuaternion(_qLive).normalize();
+            }
             let currentAngle = 0;
 
             if (link) {
@@ -479,6 +538,9 @@ export function KhrCad({
                 const r1 = rb1.rotation();
                 _p1.set(t1.x, t1.y, t1.z);
                 _q1.set(r1.x, r1.y, r1.z, r1.w);
+              } else if (group) {
+                _p1.copy(link.first.position).applyMatrix4(group.matrixWorld);
+                group.getWorldQuaternion(_q1).multiply(link.first.rotation);
               } else {
                 _p1.copy(link.first.position);
                 _q1.copy(link.first.rotation);
@@ -486,10 +548,17 @@ export function KhrCad({
               if (rb2) {
                 const r2 = rb2.rotation();
                 _q2.set(r2.x, r2.y, r2.z, r2.w);
+              } else if (group) {
+                group.getWorldQuaternion(_q2).multiply(link.second.rotation);
               } else {
                 _q2.copy(link.second.rotation);
               }
-              _pivot.copy(link.a.position).applyQuaternion(_q1).add(_p1);
+              if (group) {
+                group.getWorldScale(_p2);
+                _pivot.copy(link.a.position).multiply(_p2).applyQuaternion(_q1).add(_p1);
+              } else {
+                _pivot.copy(link.a.position).applyQuaternion(_q1).add(_p1);
+              }
               _qF1.copy(_q1).multiply(link.a.quaternion);
               _qF2.copy(_q2).multiply(link.b.quaternion);
               const primary: 0 | 1 | 2 =
@@ -541,43 +610,52 @@ export function KhrCad({
         cur = (cur as { parent?: unknown }).parent;
       }
     },
-    [compiled.joints, pokeImpulseNs, simulate],
+    [displayCompiled, pokeImpulseNs, simulate],
   );
 
+  if (!displayCompiled) {
+    return (
+      <group ref={rootGroupRef} {...groupProps}>
+        {children}
+      </group>
+    );
+  }
+
   return (
-    <group {...groupProps} onClick={pokeImpulseNs ? handlePoke : groupProps.onClick}>
+    <group ref={rootGroupRef} {...groupProps} onClick={pokeImpulseNs ? handlePoke : groupProps.onClick}>
       {simulate && parsedAsset ? (
         <>
           <group visible={!dragging}>
             <KhrScene asset={parsedAsset} onAsset={handleAsset} />
           </group>
-          {dragging && <primitive object={compiled.scene} />}
-          {compiled.breakaways.length > 0 && (
+          {dragging && <primitive object={displayCompiled.scene} />}
+          {displayCompiled.breakaways.length > 0 && (
             <BreakawayMonitor
               assetRef={liveAssetRef}
-              breakaways={compiled.breakaways}
+              breakaways={displayCompiled.breakaways}
               onBreakaway={onBreakaway}
             />
           )}
         </>
       ) : (
-        <primitive object={compiled.scene} />
+        <primitive object={displayCompiled.scene} />
       )}
+      {children}
       {handles &&
-        compiled.landmarks.map((lm) => (
+        displayCompiled.landmarks.map((lm) => (
           <LandmarkPin
             key={lm.id}
             landmark={lm}
             assetRef={liveAssetRef}
             simulate={simulate}
-            values={compiled.values}
+            values={displayCompiled.values}
             onChange={onChange}
             onDragStart={handleDragStart}
             onDragEnd={handleDragEnd}
           />
         ))}
       {handles &&
-        compiled.joints.map((j) => (
+        displayCompiled.joints.map((j) => (
           <JointGizmo
             key={`${j.parentBodyId}->${j.childBodyId}`}
             joint={j}

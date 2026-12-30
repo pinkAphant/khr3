@@ -60,39 +60,63 @@ function isConvexCell(points: readonly Vec2[], ids: readonly number[]): boolean 
 
 /** Hertel-Mehlhorn greedy diagonal removal merging adjacent triangles into minimal convex polygons. */
 function mergeConvexCells(points: readonly Vec2[], triangles: number[][]): number[][] {
-  const cells = triangles.map((t) => [...t]);
+  const cells: Array<number[] | null> = triangles.map((t) => [...t]);
+  // Map directed edge "u,v" -> cell index owning (u -> v)
+  const edgeOwner = new Map<string, number>();
+  const indexCell = (ci: number, poly: readonly number[]) => {
+    for (let k = 0; k < poly.length; k++) {
+      edgeOwner.set(`${poly[k]!},${poly[(k + 1) % poly.length]!}`, ci);
+    }
+  };
+  const unindexCell = (ci: number, poly: readonly number[]) => {
+    for (let k = 0; k < poly.length; k++) {
+      const key = `${poly[k]!},${poly[(k + 1) % poly.length]!}`;
+      if (edgeOwner.get(key) === ci) edgeOwner.delete(key);
+    }
+  };
+  for (let i = 0; i < cells.length; i++) indexCell(i, cells[i]!);
+
   let merged = true;
   while (merged) {
     merged = false;
     outer: for (let i = 0; i < cells.length; i++) {
-      const a = cells[i]!;
-      for (let j = i + 1; j < cells.length; j++) {
-        const b = cells[j]!;
-        for (let ei = 0; ei < a.length; ei++) {
-          const u = a[ei]!,
-            v = a[(ei + 1) % a.length]!;
-          for (let ej = 0; ej < b.length; ej++) {
-            if (b[ej] === v && b[(ej + 1) % b.length] === u) {
-              const candidate: number[] = [];
-              for (let k = 0; k < a.length; k++) {
-                candidate.push(a[(ei + 1 + k) % a.length]!);
-              }
-              for (let m = 2; m < b.length; m++) {
-                candidate.push(b[(ej + m) % b.length]!);
-              }
-              if (isConvexCell(points, candidate)) {
-                cells[i] = candidate;
-                cells.splice(j, 1);
-                merged = true;
-                break outer;
-              }
-            }
+      const a = cells[i];
+      if (!a) continue;
+      for (let ei = 0; ei < a.length; ei++) {
+        const u = a[ei]!,
+          v = a[(ei + 1) % a.length]!;
+        const j = edgeOwner.get(`${v},${u}`);
+        if (j === undefined || j <= i) continue;
+        const b = cells[j];
+        if (!b) continue;
+        let ej = -1;
+        for (let k = 0; k < b.length; k++) {
+          if (b[k] === v && b[(k + 1) % b.length] === u) {
+            ej = k;
+            break;
           }
+        }
+        if (ej < 0) continue;
+        const candidate: number[] = [];
+        for (let k = 0; k < a.length; k++) {
+          candidate.push(a[(ei + 1 + k) % a.length]!);
+        }
+        for (let m = 2; m < b.length; m++) {
+          candidate.push(b[(ej + m) % b.length]!);
+        }
+        if (isConvexCell(points, candidate)) {
+          unindexCell(i, a);
+          unindexCell(j, b);
+          cells[i] = candidate;
+          cells[j] = null;
+          indexCell(i, candidate);
+          merged = true;
+          break outer;
         }
       }
     }
   }
-  return cells;
+  return cells.filter((c): c is number[] => c !== null);
 }
 
 function radial(profile: Extract<SolidProfile, { kind: "annulus" | "arch" }>): { points: Vec2[]; cells: number[][] } {
@@ -102,10 +126,8 @@ function radial(profile: Extract<SolidProfile, { kind: "annulus" | "arch" }>): {
   if (
     !Number.isInteger(segments) ||
     segments < 3 ||
-    segments > 240 ||
     !(boreM >= 0 && boreM < diameterM) ||
-    (open && !boreM) ||
-    (boreM > 0 && boreM < 0.001)
+    (open && !boreM)
   ) {
     throw new RangeError("Invalid sweep, bore or segment count");
   }

@@ -1327,3 +1327,131 @@ test("cad 14: <KhrCad /> handles and joint gizmos follow a transformed group, an
     await sim.unmount();
   }
 });
+
+test("cad 15: <KhrCad /> composes JSX children, retains last valid scene on onDiagnostic, pokes under scaled/rotated groups, and compiles count=0 repeat, full math, and true involute gears", async () => {
+  const doc = {
+    name: "WorkshopUpgradeRig",
+    params: [
+      { id: "count", label: "Count", unit: "count", default: 0, min: 0, max: 1000, step: 1 },
+      { id: "angle", label: "Angle", unit: "rad", default: 0.5, min: 0, max: 1, step: 0.1 },
+    ],
+    bodies: [
+      {
+        id: "Frame",
+        motion: "fixed",
+        solids: [
+          { kind: "box", name: "Post", size: [0.2, 1.0, 0.2], at: [0, 0.5, 0] },
+          {
+            kind: "repeat",
+            mode: "linear",
+            count: "$count",
+            step: [0.2, 0, 0],
+            solid: { kind: "box", name: "OptionalPin", size: [0.05, 0.05, 0.05] },
+          },
+          {
+            kind: "profile",
+            name: "MicroCollar",
+            depth: { expr: "clamp(lerp(0.05, 0.15, angle > 0.2 ? 0.5 : 0), 0.02, 0.2)" },
+            at: [0, 1.2, 0],
+            profile: { kind: "annulus", diameterM: 0.1, boreM: 0.0004, segments: 300 },
+          },
+          {
+            kind: "profile",
+            name: "HighToothInvolute",
+            depth: 0.04,
+            at: [0, 1.5, 0],
+            profile: { kind: "gear", teeth: 140, moduleM: 0.005, boreM: 0.2 },
+          },
+          {
+            kind: "profile",
+            name: "Pinion3",
+            depth: 0.04,
+            at: [0, 1.7, 0],
+            profile: { kind: "gear", teeth: { expr: "round(hypot(3, 4) - 2)" }, moduleM: 0.02 },
+          },
+        ],
+      },
+      {
+        id: "Gate",
+        motion: { mass: 2 },
+        solids: [{ kind: "box", name: "Leaf", size: [0.6, 0.8, 0.04], at: [0.42, 0.5, 0] }],
+        joint: {
+          parent: "Frame",
+          kind: "revolute",
+          anchor: { on: { body: "Gate", part: "Leaf", edge: ["-x", "-z"] }, towards: "+z" },
+          rangeDeg: [0, 90],
+          damping: 0.1,
+          enableCollision: false,
+        },
+      },
+    ],
+  };
+
+  const compiled = compileCadDocument(doc);
+  assert.equal(compiled.scene.getObjectByName("OptionalPin_0"), undefined, "count=0 repeat emits zero solids");
+  for (const name of ["MicroCollar", "HighToothInvolute", "Pinion3"]) {
+    const diag = analyzeGeometry(compiled.scene.getObjectByName(name).geometry);
+    assert.equal(diag.boundaryEdgeKeys.length, 0, `${name} watertight`);
+    assert.ok(diag.signedVolume > 0, `${name} positive volume`);
+  }
+
+  // Strict headless cadValue rejects out-of-bounds overrides while dragCadParam clamps interactive handle drags
+  assert.throws(() => compileCadDocument(doc, { angle: 1.5 }), RangeError);
+  assert.equal(dragCadParam({ id: "angle", unit: "rad", value: 0.9, min: 0, max: 1, step: 0.1, tangent: [1, 0, 0] }, [5, 0, 0]), 1);
+
+  // Mount <KhrCad /> translated + rotated +90 deg around Y, with JSX child and pokeImpulseNs
+  const diagnostics = [];
+  let liveAsset = null;
+  const makeTree = (values) =>
+    physics([
+      createElement(Stepper),
+      createElement(
+        KhrCad,
+        {
+          document: doc,
+          values,
+          position: [10, 0, -4],
+          rotation: [0, Math.PI / 2, 0],
+          pokeImpulseNs: 8,
+          onAsset: (a) => {
+            liveAsset = a;
+          },
+          onDiagnostic: (err) => {
+            diagnostics.push(err.message);
+          },
+        },
+        createElement("mesh", { name: "CustomChildAttachment" }),
+      ),
+    ]);
+
+  const sim = await mount(makeTree({ angle: 0.5 }));
+  await sim.advance(3);
+  assert.ok(sim.renderer.scene.findByProps({ name: "CustomChildAttachment" }), "JSX children rendered inside <KhrCad />");
+  const gateEntry = liveAsset.bodies.find((b) => b.object.name === "Gate");
+  const gateRb = gateEntry.ref.current;
+  const restRot = gateRb.rotation();
+  const qRest = new THREE.Quaternion(restRot.x, restRot.y, restRot.z, restRot.w);
+
+  // Click-to-poke the transformed Gate mesh in world space: local (0.6, 0.5, 0) rotated +90° Y + (10, 0, -4) = (10, 0.5, -4.6)
+  const cadGroup = sim.renderer.scene.find((n) => typeof n.props?.onClick === "function");
+  await act(async () => {
+    cadGroup.props.onClick({
+      object: gateEntry.object,
+      point: new THREE.Vector3(10, 0.5, -4.6),
+      ray: new THREE.Ray(new THREE.Vector3(8, 0.5, -4.6), new THREE.Vector3(1, 0, 0)),
+      stopPropagation() {},
+    });
+  });
+  await sim.advance(15);
+  const movedRot = gateRb.rotation();
+  const qMoved = new THREE.Quaternion(movedRot.x, movedRot.y, movedRot.z, movedRot.w);
+  assert.ok(qRest.angleTo(qMoved) > 0.15, `transformed handlePoke swung Gate open by ${qRest.angleTo(qMoved).toFixed(3)} rad`);
+
+  // Passing an out-of-range value override fires onDiagnostic while retaining the live scene and Rapier body
+  await sim.update(makeTree({ angle: 99 }));
+  assert.equal(diagnostics.length, 1);
+  assert.ok(sim.renderer.scene.findByProps({ name: "CustomChildAttachment" }), "children remain mounted after diagnostic");
+  assert.equal(liveAsset.bodies.find((b) => b.object.name === "Gate").ref.current, gateRb, "last valid Rapier body retained");
+
+  await sim.unmount();
+});

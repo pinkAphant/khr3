@@ -7,40 +7,83 @@ export interface GearProfileOptions {
   moduleM: number;
   boreM?: number;
   pressureAngleDeg?: number;
+  flankSamples?: number;
 }
 
-/** Builds a clean 2D involute-approximated spur gear outline (optionally paired with a circular center bore). */
+/** Builds a 2D true-involute spur gear outline (optionally paired with a circular center bore). */
 export function gearProfile(options: GearProfileOptions): { outline: Vec2[]; holes: Vec2[][] } {
   const { teeth, moduleM } = options;
   const boreM = options.boreM ?? 0;
-  if (!Number.isInteger(teeth) || teeth < 4 || teeth > 120) {
-    throw new RangeError(`gearProfile teeth must be an integer in [4, 120] (got ${teeth})`);
+  const pressureAngleDeg = options.pressureAngleDeg ?? 20;
+  const flankSamples = options.flankSamples ?? 5;
+  if (!Number.isInteger(teeth) || teeth < 3) {
+    throw new RangeError(`gearProfile teeth must be an integer >= 3 (got ${teeth})`);
   }
   if (!Number.isFinite(moduleM) || moduleM <= 0) {
     throw new RangeError("gearProfile moduleM must be positive and finite");
   }
+  if (!Number.isFinite(pressureAngleDeg) || pressureAngleDeg <= 0 || pressureAngleDeg >= 45) {
+    throw new RangeError(`gearProfile pressureAngleDeg must be in (0, 45) (got ${pressureAngleDeg})`);
+  }
+  if (!Number.isInteger(flankSamples) || flankSamples < 2) {
+    throw new RangeError(`gearProfile flankSamples must be an integer >= 2 (got ${flankSamples})`);
+  }
+
+  const alpha = (pressureAngleDeg * Math.PI) / 180;
   const pitchR = 0.5 * teeth * moduleM;
+  const baseR = pitchR * Math.cos(alpha);
   const addendum = moduleM;
   const dedendum = 1.25 * moduleM;
   const outerR = pitchR + addendum;
   const rootR = Math.max(moduleM * 0.5, pitchR - dedendum);
-  if (!(boreM >= 0 && boreM < rootR * 1.8)) {
+  if (!(boreM >= 0 && boreM < rootR * 1.98)) {
     throw new RangeError(`gearProfile boreM (${boreM}) exceeds root diameter (${(rootR * 2).toFixed(4)})`);
   }
 
+  // Involute function inv(phi) = tan(phi) - phi; half tooth angular thickness at base circle
+  const invAlpha = Math.tan(alpha) - alpha;
+  const halfPitchAngle = Math.PI / (2 * teeth);
+  const halfBaseAngle = halfPitchAngle + invAlpha;
+  const startR = Math.max(rootR, baseR);
+  const tStart = startR > baseR ? Math.sqrt((startR / baseR) ** 2 - 1) : 0;
+  const tEnd = Math.sqrt(Math.max(0, (outerR / baseR) ** 2 - 1));
+  const invAt = (t: number) => t - Math.atan(t);
+  const rAt = (t: number) => baseR * Math.sqrt(1 + t * t);
+
   const outline: Vec2[] = [];
   const step = (2 * Math.PI) / teeth;
-  const tanScale = Math.tan(((options.pressureAngleDeg ?? 20) * Math.PI) / 180) * 0.14;
+  const rootHalfAngle = Math.min(step * 0.42, halfBaseAngle + (rootR < baseR ? 0.04 * step : 0));
+
   for (let i = 0; i < teeth; i++) {
-    const base = i * step;
-    const pts: Array<[number, number]> = [
-      [base - step * 0.34, rootR],
-      [base - step * (0.22 - tanScale), pitchR],
-      [base - step * 0.14, outerR],
-      [base + step * 0.14, outerR],
-      [base + step * (0.22 - tanScale), pitchR],
-      [base + step * 0.34, rootR],
-    ];
+    const center = i * step;
+    const pts: Array<[number, number]> = [];
+    // Leading root fillet point
+    pts.push([center - rootHalfAngle, rootR]);
+    // Leading involute flank (root/base -> outer tip)
+    for (let s = 0; s < flankSamples; s++) {
+      const u = s / (flankSamples - 1);
+      const t = tStart + (tEnd - tStart) * u;
+      const r = rAt(t);
+      const a = center - (halfBaseAngle - invAt(t));
+      if (s === 0 && Math.abs(r - rootR) <= 1e-9 && Math.abs(a - (center - rootHalfAngle)) <= 1e-9) continue;
+      pts.push([a, r]);
+    }
+    // Trailing involute flank (outer tip -> root/base)
+    for (let s = flankSamples - 1; s >= 0; s--) {
+      const u = s / (flankSamples - 1);
+      const t = tStart + (tEnd - tStart) * u;
+      const r = rAt(t);
+      const a = center + (halfBaseAngle - invAt(t));
+      // Avoid duplicate point at sharp pointed tip
+      const prev = pts[pts.length - 1];
+      if (prev && Math.abs(prev[0] - a) <= 1e-9 && Math.abs(prev[1] - r) <= 1e-9) continue;
+      pts.push([a, r]);
+    }
+    // Trailing root fillet point
+    const last = pts[pts.length - 1];
+    if (!last || Math.abs(last[0] - (center + rootHalfAngle)) > 1e-9 || Math.abs(last[1] - rootR) > 1e-9) {
+      pts.push([center + rootHalfAngle, rootR]);
+    }
     for (const [a, r] of pts) {
       outline.push([r * Math.cos(a), r * Math.sin(a)]);
     }
@@ -48,7 +91,7 @@ export function gearProfile(options: GearProfileOptions): { outline: Vec2[]; hol
 
   const holes: Vec2[][] = [];
   if (boreM > 0) {
-    const segs = Math.max(12, Math.min(48, teeth * 2));
+    const segs = Math.max(12, Math.min(96, teeth * 2));
     const hole: Vec2[] = [];
     const r = boreM * 0.5;
     for (let i = 0; i < segs; i++) {
