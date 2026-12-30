@@ -12,7 +12,8 @@ import {
   CuboidCollider,
   CylinderCollider,
   RigidBody,
-  RoundConeCollider,
+  TaperedCapsuleCollider,
+  TaperedCylinderCollider,
   TrimeshCollider,
   interactionGroups,
   useRapier,
@@ -51,46 +52,6 @@ const _vec = new Vector3();
 
 function nearEqualScale(a: number, b: number): boolean {
   return Math.abs(a - b) <= SCALE_UNIFORM_TOL * Math.max(a, b);
-}
-
-type TaperedCapsuleParts =
-  | { kind: "ball"; radius: number; y: number }
-  | { kind: "capsule"; halfHeight: number; radius: number }
-  | {
-      kind: "tapered";
-      ball: { radius: number; y: number };
-      cone: { halfHeight: number; baseRadius: number; borderRadius: number; y: number; flipX: boolean };
-    };
-
-function decomposeTaperedCapsule(height: number, radiusBottom: number, radiusTop: number): TaperedCapsuleParts {
-  const halfH = height * 0.5;
-  const dr = radiusBottom - radiusTop;
-  if (Math.abs(dr) <= 1e-6 * Math.max(radiusBottom, radiusTop)) {
-    return { kind: "capsule", halfHeight: halfH, radius: (radiusBottom + radiusTop) * 0.5 };
-  }
-  if (height <= Math.abs(dr)) {
-    return radiusBottom >= radiusTop
-      ? { kind: "ball", radius: radiusBottom, y: -halfH }
-      : { kind: "ball", radius: radiusTop, y: halfH };
-  }
-  const bottomBigger = radiusBottom > radiusTop;
-  const rBig = bottomBigger ? radiusBottom : radiusTop;
-  const rSmall = bottomBigger ? radiusTop : radiusBottom;
-  const dR = rBig - rSmall;
-  const cosT = Math.sqrt(Math.max(0, (height - dR) * (height + dR))) / height;
-  const halfHCore = ((height - dR) * (height + dR)) / (2 * height);
-  const rCore = dR * cosT;
-  return {
-    kind: "tapered",
-    ball: { radius: rBig, y: bottomBigger ? -halfH : halfH },
-    cone: {
-      halfHeight: halfHCore,
-      baseRadius: rCore,
-      borderRadius: rSmall,
-      y: bottomBigger ? halfH - halfHCore : -halfH + halfHCore,
-      flipX: !bottomBigger,
-    },
-  };
 }
 
 function roundHull(
@@ -544,15 +505,8 @@ export function KhrCollider({
   const uniform = circular && nearEqualScale(x, y);
   const rScale = 0.5 * (x + z);
   const buffers = useMemo(() => extractColliderBuffers(item, asset), [item, asset]);
-  const taperedCapsule = useMemo(() => {
-    if (shape?.type !== "capsule") return undefined;
-    const { height = 0.5, radiusTop = 0.25, radiusBottom = 0.25 } = shape.capsule ?? {};
-    if (height <= 0 || radiusTop < 0 || radiusBottom < 0 || (radiusTop === 0 && radiusBottom === 0)) return undefined;
-    if (!uniform || radiusTop === radiusBottom) return undefined;
-    return decomposeTaperedCapsule(height * y, radiusBottom * rScale, radiusTop * rScale);
-  }, [shape, uniform, rScale, y]);
   const hullPoints = useMemo(() => {
-    if (!shape || taperedCapsule) return undefined;
+    if (!shape) return undefined;
     if (shape.type === "sphere") {
       const radius = shape.sphere?.radius ?? 0.5;
       return radius > 0 && !uniform ? roundHull({ type: "sphere", radius }, scale) : undefined;
@@ -562,13 +516,12 @@ export function KhrCollider({
       const { height = 0.5, radiusTop = 0.25, radiusBottom = 0.25 } = round ?? {};
       if (height <= 0 || radiusTop < 0 || radiusBottom < 0 || (radiusTop === 0 && radiusBottom === 0)) return undefined;
       const distorted = !circular || (shape.type === "capsule" && !uniform);
-      const tapered = radiusTop !== radiusBottom && !(shape.type === "cylinder" && (radiusTop === 0 || radiusBottom === 0));
-      if (distorted || tapered) {
+      if (distorted) {
         return roundHull({ type: shape.type, height, radiusTop, radiusBottom }, scale);
       }
     }
     return undefined;
-  }, [shape, scale, taperedCapsule, circular, uniform]);
+  }, [shape, scale, circular, uniform]);
 
   const hasMeshRef = geo?.node !== undefined || geo?.mesh !== undefined;
   if (!geo || (geo.shape !== undefined) === hasMeshRef)
@@ -615,46 +568,6 @@ export function KhrCollider({
       />
     );
   if (!shape) return skip("missing shape " + geo.shape);
-  if (taperedCapsule) {
-    const offsetPos = (dy: number): [number, number, number] =>
-      position.clone().add(new Vector3(0, dy, 0).applyQuaternion(quaternion)).toArray() as [number, number, number];
-    if (taperedCapsule.kind === "ball") {
-      return <BallCollider key={density ?? "khr"} {...props} position={offsetPos(taperedCapsule.y)} args={[taperedCapsule.radius]} />;
-    }
-    if (taperedCapsule.kind === "capsule") {
-      return <CapsuleCollider key={density ?? "khr"} {...props} args={[taperedCapsule.halfHeight, taperedCapsule.radius]} />;
-    }
-    const coneQuat = (taperedCapsule.cone.flipX
-      ? quaternion.clone().multiply(new Quaternion(1, 0, 0, 0)).toArray()
-      : quaternion.toArray()) as [number, number, number, number];
-    return (
-      <>
-        <BallCollider
-          key={`ball:${density ?? "khr"}`}
-          {...props}
-          position={offsetPos(taperedCapsule.ball.y)}
-          args={[taperedCapsule.ball.radius]}
-        />
-        {taperedCapsule.cone.borderRadius > 0 ? (
-          <RoundConeCollider
-            key={`cone:${density ?? "khr"}`}
-            {...props}
-            position={offsetPos(taperedCapsule.cone.y)}
-            quaternion={coneQuat}
-            args={[taperedCapsule.cone.halfHeight, taperedCapsule.cone.baseRadius, taperedCapsule.cone.borderRadius]}
-          />
-        ) : (
-          <ConeCollider
-            key={`cone:${density ?? "khr"}`}
-            {...props}
-            position={offsetPos(taperedCapsule.cone.y)}
-            quaternion={coneQuat}
-            args={[taperedCapsule.cone.halfHeight, taperedCapsule.cone.baseRadius]}
-          />
-        )}
-      </>
-    );
-  }
   if (hullPoints) return <ConvexHullCollider key={density ?? "khr"} {...props} args={[hullPoints]} />;
   switch (shape.type) {
     case "box": {
@@ -667,23 +580,42 @@ export function KhrCollider({
       if (!(radius > 0)) return skip("invalid sphere radius");
       return <BallCollider key={density ?? "khr"} {...props} args={[radius * rScale]} />;
     }
-    case "capsule":
-    case "cylinder": {
-      const round = shape.type === "capsule" ? shape.capsule : shape.cylinder;
-      const { height = 0.5, radiusTop = 0.25, radiusBottom = 0.25 } = round ?? {};
+    case "capsule": {
+      const { height = 0.5, radiusTop = 0.25, radiusBottom = 0.25 } = shape.capsule ?? {};
       if (height <= 0 || radiusTop < 0 || radiusBottom < 0 || (radiusTop === 0 && radiusBottom === 0))
-        return skip(`Invalid ${shape.type} dimensions at shape ${geo.shape}`);
+        return skip(`Invalid capsule dimensions at shape ${geo.shape}`);
       const half = (height * y) / 2;
-      if (shape.type === "cylinder" && radiusTop === 0)
+      if (radiusTop === radiusBottom) {
+        return <CapsuleCollider key={density ?? "khr"} {...props} args={[half, radiusTop * rScale]} />;
+      }
+      return (
+        <TaperedCapsuleCollider
+          key={density ?? "khr"}
+          {...props}
+          args={[half, radiusBottom * rScale, radiusTop * rScale]}
+        />
+      );
+    }
+    case "cylinder": {
+      const { height = 0.5, radiusTop = 0.25, radiusBottom = 0.25 } = shape.cylinder ?? {};
+      if (height <= 0 || radiusTop < 0 || radiusBottom < 0 || (radiusTop === 0 && radiusBottom === 0))
+        return skip(`Invalid cylinder dimensions at shape ${geo.shape}`);
+      const half = (height * y) / 2;
+      if (radiusTop === 0)
         return <ConeCollider key={density ?? "khr"} {...props} args={[half, radiusBottom * rScale]} />;
-      if (shape.type === "cylinder" && radiusBottom === 0) {
+      if (radiusBottom === 0) {
         const flipped = quaternion.clone().multiply(new Quaternion(1, 0, 0, 0));
         return <ConeCollider key={density ?? "khr"} {...props} quaternion={flipped.toArray()} args={[half, radiusTop * rScale]} />;
       }
-      return shape.type === "capsule" ? (
-        <CapsuleCollider key={density ?? "khr"} {...props} args={[half, radiusTop * rScale]} />
-      ) : (
-        <CylinderCollider key={density ?? "khr"} {...props} args={[half, radiusTop * rScale]} />
+      if (radiusTop === radiusBottom) {
+        return <CylinderCollider key={density ?? "khr"} {...props} args={[half, radiusTop * rScale]} />;
+      }
+      return (
+        <TaperedCylinderCollider
+          key={density ?? "khr"}
+          {...props}
+          args={[half, radiusBottom * rScale, radiusTop * rScale]}
+        />
       );
     }
     default:

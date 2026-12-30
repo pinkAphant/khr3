@@ -1,0 +1,967 @@
+import type { KhrExportNodeFields, KhrExportNodeSpec, KhrImplicitShape, KhrJointDriveSpec, KhrParsedAsset } from "@khr3/core";
+import { Box3, MeshStandardMaterial, type Object3D, Quaternion, type Scene, Vector3 } from "three";
+import { createKhrAsset, type KhrAssetPartSpec } from "./assembly.js";
+import { cadValue, type CadParamDescriptor, normalizeJointAxis } from "./authoring.js";
+import { hollowBoxSolid } from "./hollowBox.js";
+import { computeSurfaceOffsets, type ControlSurface, panelPayload, panelSolid } from "./panels.js";
+import { profileSolid, type SolidProfile } from "./profileSolid.js";
+import type {
+  KhrCadDocument,
+  KhrCadExpr,
+  KhrCadJointAnchor,
+  KhrCadJointSpec,
+  KhrCadSolid,
+  KhrCadVec2Expr,
+  KhrCadVec3Expr,
+  KhrCadVisualStyle,
+  SolidProfileExpr,
+} from "./schema.js";
+import { faceDirVector, type FaceDir, type KhrCadSolidPayload, type Quat, type Vec2, type Vec3 } from "./types.js";
+
+const DEG_TO_RAD = Math.PI / 180;
+
+type Token =
+  | { kind: "num"; value: number }
+  | { kind: "id"; name: string }
+  | { kind: "op"; op: "+" | "-" | "*" | "/" | "(" | ")" | "," };
+
+function tokenizeFormula(src: string): Token[] {
+  const tokens: Token[] = [];
+  let i = 0;
+  while (i < src.length) {
+    const ch = src[i]!;
+    if (ch <= " ") {
+      i++;
+      continue;
+    }
+    if (ch === "+" || ch === "-" || ch === "*" || ch === "/" || ch === "(" || ch === ")" || ch === ",") {
+      tokens.push({ kind: "op", op: ch });
+      i++;
+      continue;
+    }
+    if ((ch >= "0" && ch <= "9") || ch === ".") {
+      let j = i;
+      while (j < src.length && ((src[j]! >= "0" && src[j]! <= "9") || src[j] === ".")) j++;
+      if (j < src.length && (src[j] === "e" || src[j] === "E")) {
+        j++;
+        if (j < src.length && (src[j] === "+" || src[j] === "-")) j++;
+        while (j < src.length && src[j]! >= "0" && src[j]! <= "9") j++;
+      }
+      const value = Number(src.slice(i, j));
+      if (!Number.isFinite(value)) throw new RangeError(`Invalid numeric literal "${src.slice(i, j)}" in CAD expression`);
+      tokens.push({ kind: "num", value });
+      i = j;
+      continue;
+    }
+    if (ch === "$" || (ch >= "a" && ch <= "z") || (ch >= "A" && ch <= "Z") || ch === "_") {
+      const start = ch === "$" ? i + 1 : i;
+      let j = start;
+      while (
+        j < src.length &&
+        ((src[j]! >= "a" && src[j]! <= "z") ||
+          (src[j]! >= "A" && src[j]! <= "Z") ||
+          (src[j]! >= "0" && src[j]! <= "9") ||
+          src[j] === "_")
+      ) {
+        j++;
+      }
+      const name = src.slice(start, j);
+      if (!name) throw new RangeError(`Empty "$" parameter reference in "${src}"`);
+      tokens.push({ kind: "id", name });
+      i = j;
+      continue;
+    }
+    throw new RangeError(`Unexpected character "${ch}" in CAD expression "${src}"`);
+  }
+  return tokens;
+}
+
+function evalFormulaString(formula: string, env: Readonly<Record<string, number>>): number {
+  const trimmed = formula.trim();
+  if (!trimmed) throw new RangeError("Empty CAD expression string");
+  if (trimmed.startsWith("$") && /^\$[A-Za-z_][A-Za-z0-9_]*$/.test(trimmed)) {
+    const key = trimmed.slice(1);
+    const val = env[key];
+    if (val === undefined) throw new RangeError(`Unknown CAD parameter "${key}"`);
+    return val;
+  }
+  const tokens = tokenizeFormula(trimmed);
+  let pos = 0;
+
+  const peek = (): Token | undefined => tokens[pos];
+  const consumeOp = (op: string): boolean => {
+    const t = tokens[pos];
+    if (t?.kind === "op" && t.op === op) {
+      pos++;
+      return true;
+    }
+    return false;
+  };
+
+  const parseExpr = (): number => {
+    let left = parseTerm();
+    while (true) {
+      if (consumeOp("+")) left += parseTerm();
+      else if (consumeOp("-")) left -= parseTerm();
+      else break;
+    }
+    return left;
+  };
+
+  const parseTerm = (): number => {
+    let left = parseUnary();
+    while (true) {
+      if (consumeOp("*")) left *= parseUnary();
+      else if (consumeOp("/")) {
+        const denom = parseUnary();
+        if (denom === 0) throw new RangeError(`Division by zero in CAD expression "${formula}"`);
+        left /= denom;
+      } else break;
+    }
+    return left;
+  };
+
+  const parseUnary = (): number => {
+    if (consumeOp("+")) return parseUnary();
+    if (consumeOp("-")) return -parseUnary();
+    return parsePrimary();
+  };
+
+  const parsePrimary = (): number => {
+    if (consumeOp("(")) {
+      const inner = parseExpr();
+      if (!consumeOp(")")) throw new RangeError(`Missing ")" in CAD expression "${formula}"`);
+      return inner;
+    }
+    const tok = peek();
+    if (!tok) throw new RangeError(`Unexpected end of CAD expression "${formula}"`);
+    if (tok.kind === "num") {
+      pos++;
+      return tok.value;
+    }
+    if (tok.kind === "id") {
+      pos++;
+      if (consumeOp("(")) {
+        const args: number[] = [];
+        if (!consumeOp(")")) {
+          args.push(parseExpr());
+          while (consumeOp(",")) args.push(parseExpr());
+          if (!consumeOp(")")) throw new RangeError(`Missing ")" after call "${tok.name}" in "${formula}"`);
+        }
+        switch (tok.name) {
+          case "min":
+            if (args.length < 1) throw new RangeError("min() requires arguments");
+            return Math.min(...args);
+          case "max":
+            if (args.length < 1) throw new RangeError("max() requires arguments");
+            return Math.max(...args);
+          case "abs":
+            if (args.length !== 1) throw new RangeError("abs() takes 1 argument");
+            return Math.abs(args[0]!);
+          case "sqrt":
+            if (args.length !== 1 || args[0]! < 0) throw new RangeError("sqrt() requires 1 non-negative argument");
+            return Math.sqrt(args[0]!);
+          case "sin":
+            if (args.length !== 1) throw new RangeError("sin() takes 1 argument");
+            return Math.sin(args[0]!);
+          case "cos":
+            if (args.length !== 1) throw new RangeError("cos() takes 1 argument");
+            return Math.cos(args[0]!);
+          default:
+            throw new RangeError(`Unsupported function "${tok.name}" in CAD expression`);
+        }
+      }
+      if (tok.name === "pi" || tok.name === "PI") return Math.PI;
+      const val = env[tok.name];
+      if (val === undefined) throw new RangeError(`Unknown CAD parameter "${tok.name}" in "${formula}"`);
+      return val;
+    }
+    throw new RangeError(`Unexpected token "${tok.op}" in CAD expression "${formula}"`);
+  };
+
+  const out = parseExpr();
+  if (pos !== tokens.length) {
+    throw new RangeError(`Trailing tokens in CAD expression "${formula}"`);
+  }
+  if (!Number.isFinite(out)) {
+    throw new RangeError(`Non-finite result in CAD expression "${formula}"`);
+  }
+  return out;
+}
+
+/** Evaluates a pure JSON `KhrCadExpr` safely without `eval()` or `new Function()`. */
+export function evalCadExpr(expr: KhrCadExpr, env: Readonly<Record<string, number>>): number {
+  if (typeof expr === "number") {
+    if (!Number.isFinite(expr)) throw new RangeError("CAD numeric literal must be finite");
+    return expr;
+  }
+  if (typeof expr === "string") {
+    return evalFormulaString(expr, env);
+  }
+  if (typeof expr === "object" && expr !== null) {
+    if ("expr" in expr) {
+      return evalFormulaString(expr.expr, env);
+    }
+    if ("param" in expr) {
+      const key = expr.param.startsWith("$") ? expr.param.slice(1) : expr.param;
+      const base = env[key];
+      if (base === undefined) throw new RangeError(`Unknown CAD parameter "${key}"`);
+      if (expr.scale !== undefined && !Number.isFinite(expr.scale)) throw new RangeError("Invalid expr.scale");
+      if (expr.offset !== undefined && !Number.isFinite(expr.offset)) throw new RangeError("Invalid expr.offset");
+      let v = base * (expr.scale ?? 1) + (expr.offset ?? 0);
+      if (expr.Mul !== undefined) v *= evalCadExpr(expr.Mul, env);
+      if (expr.Div !== undefined) {
+        const d = evalCadExpr(expr.Div, env);
+        if (d === 0) throw new RangeError(`Division by zero on param "${key}"`);
+        v /= d;
+      }
+      if (expr.Add !== undefined) v += evalCadExpr(expr.Add, env);
+      if (expr.Sub !== undefined) v -= evalCadExpr(expr.Sub, env);
+      if (!Number.isFinite(v)) throw new RangeError(`Non-finite CAD expression on param "${key}"`);
+      return v;
+    }
+  }
+  throw new RangeError("Invalid CAD expression");
+}
+
+function evalVec2(v: KhrCadVec2Expr, env: Readonly<Record<string, number>>): Vec2 {
+  return [evalCadExpr(v[0], env), evalCadExpr(v[1], env)];
+}
+
+function evalVec3(v: KhrCadVec3Expr | undefined, env: Readonly<Record<string, number>>, fallback: Vec3 = [0, 0, 0]): Vec3 {
+  return v ? [evalCadExpr(v[0], env), evalCadExpr(v[1], env), evalCadExpr(v[2], env)] : [...fallback];
+}
+
+export interface ResolvedCadLandmark {
+  id: string;
+  label: string;
+  unit: CadParamDescriptor["unit"];
+  value: number;
+  min: number;
+  max: number;
+  step: number;
+  frame: "asset" | string;
+  /** Handle position in asset space at rest. */
+  worldPosition: Vec3;
+  /** Handle tangent in asset space (`meters per unit`). */
+  worldTangent: Vec3;
+  descriptor: CadParamDescriptor;
+}
+
+export interface ResolvedCadBreakaway {
+  childBodyId: string;
+  parentBodyId: string;
+  maxForceN?: number;
+  maxTorqueNm?: number;
+}
+
+export interface CompiledCadJointInfo {
+  childBodyId: string;
+  parentBodyId: string;
+  kind: KhrCadJointSpec["kind"];
+  worldPivot: Vec3;
+  worldAxis: Vec3;
+  limitsRadOrM: [number, number] | null;
+  breakaway?: ResolvedCadBreakaway;
+}
+
+export interface CompiledCadDocument {
+  document: KhrCadDocument;
+  values: Record<string, number>;
+  scene: Scene;
+  specs: KhrExportNodeSpec[];
+  landmarks: ResolvedCadLandmark[];
+  joints: CompiledCadJointInfo[];
+  breakaways: ResolvedCadBreakaway[];
+  compile<TBody = unknown, TJoint = unknown>(): KhrParsedAsset<TBody, TJoint>;
+  toGlb(embedDocument?: boolean): Promise<ArrayBuffer>;
+}
+
+/** Validates and resolves `document.params` defaults merged with `overrides`. */
+export function resolveCadParams(
+  document: KhrCadDocument,
+  overrides: Readonly<Record<string, number>> = {},
+): Record<string, number> {
+  const out: Record<string, number> = {};
+  const seen = new Set<string>();
+  for (const p of document.params ?? []) {
+    if (!p.id || seen.has(p.id)) throw new RangeError(`Duplicate or empty CAD param id "${p.id}"`);
+    seen.add(p.id);
+    const step = p.step ?? (p.unit === "count" ? 1 : (p.max - p.min) / 100 || 0.01);
+    const raw = overrides[p.id] ?? p.default;
+    out[p.id] = cadValue({ id: p.id, unit: p.unit, min: p.min, max: p.max, step }, raw);
+  }
+  for (const key of Object.keys(overrides)) {
+    if (!seen.has(key)) throw new RangeError(`Unknown CAD parameter override "${key}"`);
+  }
+  return out;
+}
+
+function makeStyleMaterial(style: KhrCadVisualStyle, fallback?: MeshStandardMaterial): MeshStandardMaterial | undefined {
+  if (
+    style.color === undefined &&
+    style.roughness === undefined &&
+    style.metalness === undefined &&
+    style.opacity === undefined
+  ) {
+    return fallback;
+  }
+  const opacity = style.opacity ?? 1;
+  return new MeshStandardMaterial({
+    color: style.color ?? fallback?.color ?? 0xd4d8de,
+    roughness: style.roughness ?? fallback?.roughness ?? 0.55,
+    metalness: style.metalness ?? fallback?.metalness ?? 0.1,
+    opacity,
+    transparent: opacity < 1,
+  });
+}
+
+interface PlacedPartBounds {
+  bodyId: string;
+  partName: string;
+  /** Center of the part's oriented bounding box in asset/world space. */
+  worldCenter: Vector3;
+  /** Orientation of the part's local axes in asset/world space. */
+  worldQuat: Quaternion;
+  /** Half-extents `(hx, hy, hz)` in the part's local frame. */
+  halfExtents: Vector3;
+}
+
+function oppositeFaceDir(dir: FaceDir): FaceDir {
+  switch (dir) {
+    case "+x":
+      return "-x";
+    case "-x":
+      return "+x";
+    case "+y":
+      return "-y";
+    case "-y":
+      return "+y";
+    case "+z":
+      return "-z";
+    case "-z":
+      return "+z";
+  }
+}
+
+function evalProfile(profile: SolidProfileExpr, env: Readonly<Record<string, number>>): SolidProfile {
+  switch (profile.kind) {
+    case "annulus":
+    case "arch":
+      return {
+        kind: profile.kind,
+        diameterM: evalCadExpr(profile.diameterM, env),
+        boreM: evalCadExpr(profile.boreM, env),
+        segments: Math.round(evalCadExpr(profile.segments, env)),
+      };
+    case "door":
+      return {
+        kind: "door",
+        widthM: evalCadExpr(profile.widthM, env),
+        heightM: evalCadExpr(profile.heightM, env),
+        openingWidthM: evalCadExpr(profile.openingWidthM, env),
+        openingHeightM: evalCadExpr(profile.openingHeightM, env),
+      };
+    case "polygon":
+      return {
+        kind: "polygon",
+        outline: profile.outline.map((pt) => evalVec2(pt, env)),
+      };
+    case "perforated":
+      return {
+        kind: "perforated",
+        outline: profile.outline.map((pt) => evalVec2(pt, env)),
+        holes: profile.holes.map((h) => h.map((pt) => evalVec2(pt, env))),
+      };
+  }
+}
+
+function resolveJointAnchor(
+  childBodyId: string,
+  joint: KhrCadJointSpec,
+  env: Readonly<Record<string, number>>,
+  partRegistry: ReadonlyMap<string, PlacedPartBounds>,
+  bodyBoundsRegistry: ReadonlyMap<string, PlacedPartBounds>,
+): { worldPivot: Vector3; worldAxis: Vector3 } {
+  const anchor: KhrCadJointAnchor | undefined = joint.anchor;
+  if (!anchor) {
+    const fallback = bodyBoundsRegistry.get(childBodyId);
+    return {
+      worldPivot: fallback ? fallback.worldCenter.clone() : new Vector3(0, 0, 0),
+      worldAxis: new Vector3(1, 0, 0),
+    };
+  }
+  if ("worldPivot" in anchor) {
+    const p = evalVec3(anchor.worldPivot, env);
+    const { unit } = normalizeJointAxis(anchor.worldAxis, `joint on ${childBodyId}`);
+    return { worldPivot: new Vector3(...p), worldAxis: new Vector3(...unit) };
+  }
+
+  const ref = anchor.on;
+  const targetBounds = ref.part
+    ? partRegistry.get(`${ref.body}::${ref.part}`)
+    : bodyBoundsRegistry.get(ref.body);
+  if (!targetBounds) {
+    throw new RangeError(
+      `Joint on "${childBodyId}" references unknown anchor target "${ref.body}${ref.part ? `/${ref.part}` : ""}"`,
+    );
+  }
+  const [f1, f2] = ref.edge;
+  const n1Local = new Vector3(...faceDirVector(f1));
+  const n2Local = new Vector3(...faceDirVector(f2));
+  if (Math.abs(n1Local.dot(n2Local)) > 1e-6) {
+    throw new RangeError(`Joint seam edge ["${f1}", "${f2}"] on "${childBodyId}" must name two orthogonal faces`);
+  }
+
+  const h1 = Math.abs(n1Local.dot(targetBounds.halfExtents));
+  const h2 = Math.abs(n2Local.dot(targetBounds.halfExtents));
+  const offsetLocal = n1Local.clone().multiplyScalar(h1).addScaledVector(n2Local, h2);
+  const worldPivot = targetBounds.worldCenter
+    .clone()
+    .add(offsetLocal.applyQuaternion(targetBounds.worldQuat));
+
+  const eLocal = new Vector3().crossVectors(n1Local, n2Local).normalize();
+  const worldAxis = eLocal.applyQuaternion(targetBounds.worldQuat).normalize();
+
+  if (joint.kind === "revolute") {
+    const childBounds =
+      (ref.body === childBodyId ? targetBounds : bodyBoundsRegistry.get(childBodyId)) ?? targetBounds;
+    const lever = childBounds.worldCenter.clone().sub(worldPivot);
+    const towardsDir = anchor.towards ?? oppositeFaceDir(f2);
+    const towardsWorld =
+      ref.body === childBodyId
+        ? new Vector3(...faceDirVector(towardsDir)).applyQuaternion(targetBounds.worldQuat)
+        : new Vector3(...faceDirVector(towardsDir));
+    const initialVel = new Vector3().crossVectors(worldAxis, lever);
+    const triple = initialVel.dot(towardsWorld);
+    if (Math.abs(triple) <= 1e-9 && anchor.towards !== undefined) {
+      throw new RangeError(
+        `Joint "towards: ${anchor.towards}" on "${childBodyId}" has zero projection onto seam rotation tangent`,
+      );
+    }
+    if (triple < 0) {
+      worldAxis.negate();
+    }
+  } else if (joint.kind === "prismatic" && anchor.towards) {
+    const towardsWorld = new Vector3(...faceDirVector(anchor.towards));
+    if (worldAxis.dot(towardsWorld) < 0) worldAxis.negate();
+  }
+
+  return { worldPivot, worldAxis };
+}
+
+/**
+ * Deterministically compiles a JSON-serializable `KhrCadDocument` + optional parameter overrides
+ * into Three.js geometry, `KHR_physics_rigid_bodies` + `KHR_implicit_shapes` specs, 3D landmark
+ * handles, and breakaway joint metadata.
+ */
+export function compileCadDocument(
+  document: KhrCadDocument,
+  overrides: Readonly<Record<string, number>> = {},
+): CompiledCadDocument {
+  if (!document || typeof document.name !== "string" || !document.name.trim()) {
+    throw new RangeError("KhrCadDocument requires a non-empty name");
+  }
+  const values = resolveCadParams(document, overrides);
+  const builder = createKhrAsset(document.name);
+
+  // Precompute shared mitered control surfaces
+  const surfaces = new Map<string, ControlSurface>();
+  for (const [surfId, spec] of Object.entries(document.surfaces ?? {})) {
+    const positions = spec.positions.map((pt) => evalVec3(pt, values));
+    const triangles = spec.triangles.map(([a, b, c]): [number, number, number] => [a, b, c]);
+    const offsets = computeSurfaceOffsets(positions, triangles, spec.minCos ?? 0.25);
+    surfaces.set(surfId, {
+      positions,
+      offsets,
+      triangles,
+      faceTags: [...spec.faceTags],
+    });
+  }
+
+  const bodyNodes = new Map<string, Object3D>();
+  const bodyTransforms = new Map<string, { pos: Vector3; quat: Quaternion }>();
+  const partRegistry = new Map<string, PlacedPartBounds>();
+  const bodyBoundsRegistry = new Map<string, PlacedPartBounds>();
+
+  // Pass 1: evaluate solids and local/world part bounds for all bodies so joints can reference any body/part
+  interface StagedBody {
+    spec: (typeof document.bodies)[number];
+    bodyPos: Vec3;
+    bodyQuat: Quat;
+    bodyDensity: number | undefined;
+    bodyMat: MeshStandardMaterial | undefined;
+    parts: KhrAssetPartSpec[];
+    solids: KhrCadSolidPayload[];
+  }
+  const stagedBodies: StagedBody[] = [];
+
+  for (const b of document.bodies) {
+    if (!b.id || bodyTransforms.has(b.id)) {
+      throw new RangeError(`Duplicate or empty CAD body id "${b.id}"`);
+    }
+    const bodyPos = evalVec3(b.at, values, [0, 0, 0]);
+    const bodyQuat: Quat = b.quat ? ([...b.quat] as Quat) : [0, 0, 0, 1];
+    const bodyPosVec = new Vector3(...bodyPos);
+    const bodyQuatObj = new Quaternion(...bodyQuat).normalize();
+    bodyTransforms.set(b.id, { pos: bodyPosVec, quat: bodyQuatObj });
+
+    const bodyDensity = b.density !== undefined ? evalCadExpr(b.density, values) : undefined;
+    const bodyMat = makeStyleMaterial(b);
+
+    const parts: KhrAssetPartSpec[] = [];
+    const solids: KhrCadSolidPayload[] = [];
+    const bodyUnionBox = new Box3();
+
+    const recordPart = (partName: string | undefined, localCenter: Vector3, localQuat: Quaternion, halfExt: Vector3) => {
+      const worldCenter = localCenter.clone().applyQuaternion(bodyQuatObj).add(bodyPosVec);
+      const worldQuat = bodyQuatObj.clone().multiply(localQuat).normalize();
+      const entry: PlacedPartBounds = {
+        bodyId: b.id,
+        partName: partName ?? b.id,
+        worldCenter,
+        worldQuat,
+        halfExtents: halfExt.clone(),
+      };
+      if (partName) partRegistry.set(`${b.id}::${partName}`, entry);
+      for (const sx of [-1, 1]) {
+        for (const sy of [-1, 1]) {
+          for (const sz of [-1, 1]) {
+            const corner = new Vector3(sx * halfExt.x, sy * halfExt.y, sz * halfExt.z)
+              .applyQuaternion(worldQuat)
+              .add(worldCenter);
+            bodyUnionBox.expandByPoint(corner);
+          }
+        }
+      }
+    };
+
+    b.solids.forEach((s: KhrCadSolid, idx: number) => {
+      const partMat = makeStyleMaterial(s, bodyMat);
+      if (s.kind === "box" || s.kind === "sphere" || s.kind === "cylinder" || s.kind === "capsule") {
+        const at = evalVec3(s.at, values, [0, 0, 0]);
+        const quat: Quat = s.quat ? ([...s.quat] as Quat) : [0, 0, 0, 1];
+        let shape: KhrImplicitShape;
+        let halfExt: Vector3;
+        if (s.kind === "box") {
+          const size = evalVec3(s.size, values);
+          shape = { type: "box", size };
+          halfExt = new Vector3(size[0] * 0.5, size[1] * 0.5, size[2] * 0.5);
+        } else if (s.kind === "sphere") {
+          const r = evalCadExpr(s.radius, values);
+          shape = { type: "sphere", radius: r };
+          halfExt = new Vector3(r, r, r);
+        } else if (s.kind === "cylinder") {
+          const h = evalCadExpr(s.height, values);
+          const rb = evalCadExpr(s.radiusBottom, values);
+          const rt = s.radiusTop !== undefined ? evalCadExpr(s.radiusTop, values) : rb;
+          shape = { type: "cylinder", height: h, radiusBottom: rb, radiusTop: rt };
+          const rm = Math.max(rb, rt);
+          halfExt = new Vector3(rm, h * 0.5, rm);
+        } else {
+          const h = evalCadExpr(s.height, values);
+          const rb = evalCadExpr(s.radiusBottom, values);
+          const rt = s.radiusTop !== undefined ? evalCadExpr(s.radiusTop, values) : rb;
+          shape = { type: "capsule", height: h, radiusBottom: rb, radiusTop: rt };
+          const rm = Math.max(rb, rt);
+          halfExt = new Vector3(rm, h * 0.5 + rm, rm);
+        }
+        parts.push({
+          ...(s.name ? { name: s.name } : {}),
+          shape,
+          position: at,
+          quaternion: quat,
+          ...(partMat ? { material: partMat } : {}),
+          ...(s.collider !== undefined ? { collider: s.collider } : {}),
+          ...(s.colliderMaterial ? { colliderMaterial: s.colliderMaterial } : {}),
+        });
+        recordPart(s.name, new Vector3(...at), new Quaternion(...quat).normalize(), halfExt);
+      } else if (s.kind === "hollowBox") {
+        const size = evalVec3(s.size, values);
+        const thickness = evalCadExpr(s.thickness, values);
+        const at = evalVec3(s.at, values, [0, 0, 0]);
+        const quat: Quat = s.quat ? ([...s.quat] as Quat) : [0, 0, 0, 1];
+        const density = s.density !== undefined ? evalCadExpr(s.density, values) : bodyDensity;
+        const payload = hollowBoxSolid({
+          name: s.name ?? `${b.id}_Hollow_${idx}`,
+          size,
+          thickness,
+          open: s.open,
+          at,
+          quat,
+          ...(density !== undefined ? { densityKgM3: density } : {}),
+          ...(partMat ? { material: partMat } : {}),
+          ...(s.colliderMaterial ? { colliderMaterial: s.colliderMaterial } : {}),
+        });
+        solids.push(payload);
+        recordPart(
+          s.name,
+          new Vector3(...at),
+          new Quaternion(...quat).normalize(),
+          new Vector3(size[0] * 0.5, size[1] * 0.5, size[2] * 0.5),
+        );
+      } else if (s.kind === "profile") {
+        const depthM = evalCadExpr(s.depth, values);
+        const at = evalVec3(s.at, values, [0, 0, 0]);
+        const quat: Quat = s.quat ? ([...s.quat] as Quat) : [0, 0, 0, 1];
+        const density = s.density !== undefined ? evalCadExpr(s.density, values) : (bodyDensity ?? 1000);
+        const payload = profileSolid({
+          name: s.name ?? `${b.id}_Profile_${idx}`,
+          depthM,
+          densityKgM3: density,
+          profile: evalProfile(s.profile, values),
+          at,
+          quat,
+          ...(partMat ? { material: partMat } : {}),
+          ...(s.colliderMaterial ? { colliderMaterial: s.colliderMaterial } : {}),
+        });
+        solids.push(payload);
+        const bb = payload.geometry.boundingBox!;
+        const c = bb.getCenter(new Vector3());
+        const hs = bb.getSize(new Vector3()).multiplyScalar(0.5);
+        recordPart(s.name, c, new Quaternion(0, 0, 0, 1), hs);
+      } else if (s.kind === "panel") {
+        const surf = surfaces.get(s.surface);
+        if (!surf) throw new RangeError(`Body "${b.id}" panel references unknown surface "${s.surface}"`);
+        const thicknessM = evalCadExpr(s.thickness, values);
+        const density = s.density !== undefined ? evalCadExpr(s.density, values) : (bodyDensity ?? 1000);
+        const pSolid = panelSolid(surf, s.tag, thicknessM);
+        const payload = panelPayload(pSolid, {
+          name: s.name ?? `${b.id}_${s.tag}`,
+          pivot: bodyPos,
+          densityKgM3: density,
+          ...(partMat ? { material: partMat } : {}),
+          ...(s.colliderMaterial ? { colliderMaterial: s.colliderMaterial } : {}),
+        });
+        solids.push(payload);
+        const bb = payload.geometry.boundingBox!;
+        const c = bb.getCenter(new Vector3());
+        const hs = bb.getSize(new Vector3()).multiplyScalar(0.5);
+        recordPart(s.name, c, new Quaternion(0, 0, 0, 1), hs);
+      }
+    });
+
+    if (!bodyUnionBox.isEmpty()) {
+      bodyBoundsRegistry.set(b.id, {
+        bodyId: b.id,
+        partName: b.id,
+        worldCenter: bodyUnionBox.getCenter(new Vector3()),
+        worldQuat: new Quaternion(0, 0, 0, 1),
+        halfExtents: bodyUnionBox.getSize(new Vector3()).multiplyScalar(0.5),
+      });
+    } else {
+      bodyBoundsRegistry.set(b.id, {
+        bodyId: b.id,
+        partName: b.id,
+        worldCenter: bodyPosVec.clone(),
+        worldQuat: bodyQuatObj.clone(),
+        halfExtents: new Vector3(0, 0, 0),
+      });
+    }
+
+    stagedBodies.push({
+      spec: b,
+      bodyPos,
+      bodyQuat,
+      bodyDensity,
+      bodyMat,
+      parts,
+      solids,
+    });
+  }
+
+  // Pass 2: mount bodies, resolve seam/world joints, drives, two-stage latches, breakaways, sockets, and triggers
+  const compiledJoints: CompiledCadJointInfo[] = [];
+  const breakaways: ResolvedCadBreakaway[] = [];
+
+  for (const staged of stagedBodies) {
+    const b = staged.spec;
+    let khrJoint: KhrExportNodeFields["joint"] | undefined;
+    let bodyExtras: Record<string, unknown> | undefined = b.extras ? structuredClone(b.extras) : undefined;
+
+    if (b.joint) {
+      const j = b.joint;
+      if (!bodyTransforms.has(j.parent)) {
+        throw new RangeError(`Body "${b.id}" joint references unknown parent body "${j.parent}"`);
+      }
+      const { worldPivot, worldAxis } = resolveJointAnchor(
+        b.id,
+        j,
+        values,
+        partRegistry,
+        bodyBoundsRegistry,
+      );
+      const childTf = bodyTransforms.get(b.id)!;
+      const invChildQuat = childTf.quat.clone().invert();
+      const localPivot = worldPivot.clone().sub(childTf.pos).applyQuaternion(invChildQuat);
+      const localAxis = worldAxis.clone().applyQuaternion(invChildQuat).normalize();
+      const { primary, unit: localAxisTuple } = normalizeJointAxis(
+        [localAxis.x, localAxis.y, localAxis.z],
+        `joint on ${b.id}`,
+      );
+
+      let limits: [number, number] | null | undefined;
+      if (j.rangeDeg !== undefined) {
+        limits =
+          j.rangeDeg === null
+            ? null
+            : [evalCadExpr(j.rangeDeg[0], values) * DEG_TO_RAD, evalCadExpr(j.rangeDeg[1], values) * DEG_TO_RAD];
+      } else if (j.range !== undefined) {
+        limits = j.range === null ? null : [evalCadExpr(j.range[0], values), evalCadExpr(j.range[1], values)];
+      }
+      if (limits && limits[0] > limits[1]) {
+        throw new RangeError(`Joint on "${b.id}" has min > max ([${limits[0]}, ${limits[1]}])`);
+      }
+
+      const drives: KhrJointDriveSpec[] = [];
+      const expDriveType: "linear" | "angular" = j.kind === "prismatic" ? "linear" : "angular";
+      const dampingVal = j.damping !== undefined ? evalCadExpr(j.damping, values) : undefined;
+
+      if (j.drive) {
+        const d = j.drive;
+        const posTarget =
+          d.positionTargetDeg !== undefined
+            ? evalCadExpr(d.positionTargetDeg, values) * DEG_TO_RAD
+            : d.positionTarget !== undefined
+              ? evalCadExpr(d.positionTarget, values)
+              : undefined;
+        const velTarget = d.velocityTarget !== undefined ? evalCadExpr(d.velocityTarget, values) : undefined;
+        drives.push({
+          type: expDriveType,
+          axis: primary,
+          mode: d.mode ?? "acceleration",
+          ...(posTarget !== undefined ? { positionTarget: posTarget } : velTarget === undefined ? { positionTarget: 0 } : {}),
+          ...(velTarget !== undefined ? { velocityTarget: velTarget } : {}),
+          ...(d.stiffness !== undefined ? { stiffness: evalCadExpr(d.stiffness, values) } : {}),
+          ...(d.damping !== undefined
+            ? { damping: evalCadExpr(d.damping, values) }
+            : dampingVal !== undefined
+              ? { damping: dampingVal }
+              : {}),
+          ...(d.maxForce !== undefined ? { maxForce: evalCadExpr(d.maxForce, values) } : {}),
+        });
+      } else if (
+        (j.kind === "revolute" && j.latchTorqueNm !== undefined) ||
+        (j.kind === "prismatic" && j.latchForceN !== undefined)
+      ) {
+        const maxHold =
+          j.kind === "revolute"
+            ? evalCadExpr(j.latchTorqueNm!, values)
+            : evalCadExpr(j.latchForceN!, values);
+        if (!(maxHold >= 0)) throw new RangeError(`Negative latch threshold on "${b.id}"`);
+        const closedTarget = limits ? Math.max(limits[0], Math.min(limits[1], 0)) : 0;
+        const stiffness =
+          j.latchStiffness !== undefined ? evalCadExpr(j.latchStiffness, values) : Math.max(40, maxHold * 200);
+        drives.push({
+          type: expDriveType,
+          axis: primary,
+          mode: "force",
+          positionTarget: closedTarget,
+          velocityTarget: 0,
+          stiffness,
+          damping: dampingVal ?? Math.max(0.2, maxHold * 0.25),
+          maxForce: maxHold,
+        });
+      } else if (dampingVal !== undefined && dampingVal > 0 && (j.kind === "revolute" || j.kind === "prismatic")) {
+        drives.push({
+          type: expDriveType,
+          axis: primary,
+          mode: "force",
+          velocityTarget: 0,
+          stiffness: 0,
+          damping: dampingVal,
+        });
+      }
+
+      let resolvedBreakaway: ResolvedCadBreakaway | undefined;
+      if (j.breakaway) {
+        const maxForceN = j.breakaway.maxForceN !== undefined ? evalCadExpr(j.breakaway.maxForceN, values) : undefined;
+        const maxTorqueNm =
+          j.breakaway.maxTorqueNm !== undefined ? evalCadExpr(j.breakaway.maxTorqueNm, values) : undefined;
+        if (
+          (maxForceN !== undefined && !(maxForceN > 0)) ||
+          (maxTorqueNm !== undefined && !(maxTorqueNm > 0))
+        ) {
+          throw new RangeError(`Joint breakaway thresholds on "${b.id}" must be positive`);
+        }
+        resolvedBreakaway = {
+          childBodyId: b.id,
+          parentBodyId: j.parent,
+          ...(maxForceN !== undefined ? { maxForceN } : {}),
+          ...(maxTorqueNm !== undefined ? { maxTorqueNm } : {}),
+        };
+        breakaways.push(resolvedBreakaway);
+        bodyExtras = {
+          ...bodyExtras,
+          breakaway: {
+            ...(maxForceN !== undefined ? { maxForceN } : {}),
+            ...(maxTorqueNm !== undefined ? { maxTorqueNm } : {}),
+          },
+        };
+      }
+
+      khrJoint = {
+        connectedNodeName: j.parent,
+        kind: j.kind,
+        frame: { translation: [localPivot.x, localPivot.y, localPivot.z], rotation: [0, 0, 0, 1] },
+        ...(j.kind === "revolute" || j.kind === "prismatic" ? { axis: localAxisTuple } : {}),
+        ...(limits !== undefined && (j.kind === "revolute" || j.kind === "prismatic") ? { limits } : {}),
+        enableCollision: j.enableCollision ?? true,
+        ...(drives.length > 0 ? { drives } : {}),
+      };
+
+      compiledJoints.push({
+        childBodyId: b.id,
+        parentBodyId: j.parent,
+        kind: j.kind,
+        worldPivot: [worldPivot.x, worldPivot.y, worldPivot.z],
+        worldAxis: [worldAxis.x, worldAxis.y, worldAxis.z],
+        limitsRadOrM: limits ?? null,
+        ...(resolvedBreakaway ? { breakaway: resolvedBreakaway } : {}),
+      });
+    }
+
+    const bodyNode = builder.addBody(b.id, {
+      position: staged.bodyPos,
+      quaternion: staged.bodyQuat,
+      motion: b.motion ?? (b.joint ? "dynamic" : "fixed"),
+      ...(staged.bodyDensity !== undefined ? { density: staged.bodyDensity } : {}),
+      ...(staged.bodyMat ? { material: staged.bodyMat } : {}),
+      ...(b.colliderMaterial ? { colliderMaterial: b.colliderMaterial } : {}),
+      ...(staged.parts.length > 0 ? { parts: staged.parts } : {}),
+      ...(staged.solids.length > 0 ? { solid: staged.solids } : {}),
+      ...(khrJoint ? { joint: khrJoint } : {}),
+      ...(bodyExtras ? { extras: bodyExtras } : {}),
+    });
+    bodyNodes.set(b.id, bodyNode);
+
+    for (const sock of b.sockets ?? []) {
+      builder.addSocket(sock.id, {
+        parent: bodyNode,
+        position: evalVec3(sock.at, values, [0, 0, 0]),
+        ...(sock.quat ? { quaternion: sock.quat } : {}),
+        ...(sock.extras ? { extras: sock.extras } : {}),
+      });
+    }
+    for (const trig of b.triggers ?? []) {
+      builder.addTrigger(trig.id, {
+        parent: bodyNode,
+        position: evalVec3(trig.at, values, [0, 0, 0]),
+        ...(trig.quat ? { quaternion: trig.quat } : {}),
+        shape: evalTriggerShape(trig.shape, values),
+        ...(trig.collisionSystems ? { collisionSystems: [...trig.collisionSystems] } : {}),
+        ...(trig.collideWithSystems ? { collideWithSystems: [...trig.collideWithSystems] } : {}),
+        ...(trig.notCollideWithSystems ? { notCollideWithSystems: [...trig.notCollideWithSystems] } : {}),
+        ...(trig.extras ? { extras: trig.extras } : {}),
+      });
+    }
+  }
+
+  for (const sock of document.sockets ?? []) {
+    builder.addSocket(sock.id, {
+      position: evalVec3(sock.at, values, [0, 0, 0]),
+      ...(sock.quat ? { quaternion: sock.quat } : {}),
+      ...(sock.extras ? { extras: sock.extras } : {}),
+    });
+  }
+  for (const trig of document.triggers ?? []) {
+    builder.addTrigger(trig.id, {
+      position: evalVec3(trig.at, values, [0, 0, 0]),
+      ...(trig.quat ? { quaternion: trig.quat } : {}),
+      shape: evalTriggerShape(trig.shape, values),
+      ...(trig.collisionSystems ? { collisionSystems: [...trig.collisionSystems] } : {}),
+      ...(trig.collideWithSystems ? { collideWithSystems: [...trig.collideWithSystems] } : {}),
+      ...(trig.notCollideWithSystems ? { notCollideWithSystems: [...trig.notCollideWithSystems] } : {}),
+      ...(trig.extras ? { extras: trig.extras } : {}),
+    });
+  }
+
+  // Resolve 3D landmark handles
+  const landmarks: ResolvedCadLandmark[] = [];
+  for (const p of document.params ?? []) {
+    if (!p.handle) continue;
+    const frame = p.handle.frame ?? "asset";
+    const localPos = new Vector3(...evalVec3(p.handle.position, values));
+    const localTan = new Vector3(...p.handle.tangent);
+    if (!(localTan.lengthSq() > 1e-16)) {
+      throw new RangeError(`Zero handle tangent on CAD parameter "${p.id}"`);
+    }
+    if (frame !== "asset") {
+      const tf = bodyTransforms.get(frame);
+      if (!tf) throw new RangeError(`Handle on param "${p.id}" references unknown body "${frame}"`);
+      localPos.applyQuaternion(tf.quat).add(tf.pos);
+      localTan.applyQuaternion(tf.quat);
+    }
+    const step = p.step ?? (p.unit === "count" ? 1 : (p.max - p.min) / 100 || 0.01);
+    const worldPosition: Vec3 = [localPos.x, localPos.y, localPos.z];
+    const worldTangent: Vec3 = [localTan.x, localTan.y, localTan.z];
+    const value = values[p.id]!;
+    landmarks.push({
+      id: p.id,
+      label: p.label,
+      unit: p.unit,
+      value,
+      min: p.min,
+      max: p.max,
+      step,
+      frame,
+      worldPosition,
+      worldTangent,
+      descriptor: {
+        id: p.id,
+        unit: p.unit,
+        value,
+        min: p.min,
+        max: p.max,
+        step,
+        tangent: worldTangent,
+      },
+    });
+  }
+
+  const buildSceneExtras = (embedDocument: boolean): Record<string, unknown> | undefined => {
+    if (!embedDocument && !document.extras) return undefined;
+    return {
+      ...document.extras,
+      ...(embedDocument ? { khrCad: { document: structuredClone(document), values: { ...values } } } : {}),
+    };
+  };
+
+  return {
+    document,
+    values,
+    scene: builder.scene,
+    specs: builder.specs,
+    landmarks,
+    joints: compiledJoints,
+    breakaways,
+    compile<TBody = unknown, TJoint = unknown>() {
+      return builder.compile<TBody, TJoint>(buildSceneExtras(true));
+    },
+    toGlb(embedDocument = true) {
+      return builder.toGlb(buildSceneExtras(embedDocument));
+    },
+  };
+}
+
+function evalTriggerShape(
+  shape: NonNullable<KhrCadDocument["triggers"]>[number]["shape"],
+  env: Readonly<Record<string, number>>,
+): KhrImplicitShape {
+  switch (shape.kind) {
+    case "box":
+      return { type: "box", size: evalVec3(shape.size, env) };
+    case "sphere":
+      return { type: "sphere", radius: evalCadExpr(shape.radius, env) };
+    case "cylinder": {
+      const rb = evalCadExpr(shape.radiusBottom, env);
+      const rt = shape.radiusTop !== undefined ? evalCadExpr(shape.radiusTop, env) : rb;
+      return { type: "cylinder", height: evalCadExpr(shape.height, env), radiusBottom: rb, radiusTop: rt };
+    }
+    case "capsule": {
+      const rb = evalCadExpr(shape.radiusBottom, env);
+      const rt = shape.radiusTop !== undefined ? evalCadExpr(shape.radiusTop, env) : rb;
+      return { type: "capsule", height: evalCadExpr(shape.height, env), radiusBottom: rb, radiusTop: rt };
+    }
+  }
+}

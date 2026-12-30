@@ -1,0 +1,99 @@
+export {
+  faceDirVector,
+  faceNormal,
+  type FaceDir,
+  type KhrCadColliderMaterial,
+  type KhrCadColliderShape,
+  type KhrCadColliderSpec,
+  type KhrCadSolidPayload,
+  type Quat,
+  type ShellFace,
+  type Vec2,
+  type Vec3,
+} from "./types.js";
+export {
+  analyzeGeometry,
+  ensureOutwardWinding,
+  type GeometryDiagnostics,
+} from "./diagnostics.js";
+export {
+  declarePrimitive,
+  implicitCollider,
+  implicitGeometry,
+  implicitMesh,
+  implicitShapeMetrics,
+  implicitVolume,
+  primitiveCollider,
+  validateImplicitShape,
+  type ImplicitGeometryOptions,
+  type ImplicitMeshOptions,
+} from "./implicit.js";
+export {
+  hollowBoxSolid,
+  type HollowBoxOptions,
+} from "./hollowBox.js";
+export {
+  profileSolid,
+  type ProfileSolidOptions,
+  type ProfileSolidResult,
+  type SolidProfile,
+} from "./profileSolid.js";
+export {
+  computeSurfaceOffsets,
+  panelCells,
+  panelPayload,
+  panelSolid,
+  type ControlSurface,
+  type PanelPayloadOptions,
+  type PanelSolid,
+} from "./panels.js";
+export {
+  cadValue,
+  dragCadParam,
+  dragLandmark,
+  drivenAxis,
+  normalizeJointAxis,
+  type CadParamDescriptor,
+  type CadParamUnit,
+  type DrivenAxisInput,
+  type DrivenAxisResult,
+  type LandmarkHandle,
+} from "./authoring.js";
+export {
+  attachColliders,
+  createKhrAsset,
+  getColliderOnlyMaterial,
+  type AttachCollidersOptions,
+  type KhrAssetBodyOptions,
+  type KhrAssetBuilder,
+  type KhrAssetPartSpec,
+  type KhrAssetSocketOptions,
+  type KhrAssetTriggerOptions,
+} from "./assembly.js";
+export type {
+  KhrCadBodySpec,
+  KhrCadBreakawaySpec,
+  KhrCadDocument,
+  KhrCadExpr,
+  KhrCadJointAnchor,
+  KhrCadJointDriveDoc,
+  KhrCadJointSpec,
+  KhrCadParam,
+  KhrCadSocketSpec,
+  KhrCadSolid,
+  KhrCadSurfaceSpec,
+  KhrCadTriggerSpec,
+  KhrCadVec2Expr,
+  KhrCadVec3Expr,
+  KhrCadVisualStyle,
+  SolidProfileExpr,
+} from "./schema.js";
+export {
+  compileCadDocument,
+  evalCadExpr,
+  resolveCadParams,
+  type CompiledCadDocument,
+  type CompiledCadJointInfo,
+  type ResolvedCadBreakaway,
+  type ResolvedCadLandmark,
+} from "./compiler.js";

@@ -56,4 +56,4 @@ export function Prop({ fixed = false }: { fixed?: boolean }) {
 
 - `<KhrGlb src={...} />` — loads a `.glb` via `GLTFLoader` and mounts its visual nodes, rigid bodies, colliders, trigger sensors, and impulse joints.
 - `<KhrScene asset={...} fixed? density? onAsset? />` — mounts an already-parsed `KhrParsedAsset`, supporting `fixed` and `density` overrides plus Rapier collision and sensor callbacks.
-- `<KhrCollider />` and `<KhrJoint />` — mount individual parsed KHR colliders (including two-radius tapered capsules via `Ball + RoundCone`) or full 6-DOF KHR joints (independent `SE(3)` local frames on both bodies, 0–6 locked axes, per-axis bounds, and per-axis `maxForce`-capped motor drives updated in-place) onto `<RigidBody />` refs.
+- `<KhrCollider />` and `<KhrJoint />` — mount individual parsed KHR colliders (including single-collider native Parry `TaperedCapsuleCollider` and `TaperedCylinderCollider` frustums) or full 6-DOF KHR joints (independent `SE(3)` local frames on both bodies, 0–6 locked axes, per-axis bounds, and per-axis `maxForce`-capped motor drives updated in-place) onto `<RigidBody />` refs.

@@ -143,7 +143,7 @@ test("r3f 3: <KhrGlb /> preserves unit-density volume-ratio mass distribution ac
   await scene.unmount();
 });
 
-test("r3f 4: tapered capsule mounts native Parry BallCollider + RoundConeCollider with real non-zero RoundCone mass", async () => {
+test("r3f 4: tapered capsule mounts a single native Parry TaperedCapsuleCollider with exact closed-form mass and CoM", async () => {
   const root = new THREE.Scene();
   const node = new THREE.Object3D();
   node.name = "DefaultDensityTapered";
@@ -177,24 +177,32 @@ test("r3f 4: tapered capsule mounts native Parry BallCollider + RoundConeCollide
   await ready;
 
   const body = asset.bodies[0].ref.current;
-  assert.equal(body.numColliders(), 2);
-  assert.ok(body.collider(0).mass() > 0.2, "BallCollider carries native Parry mass");
-  assert.ok(body.collider(1).mass() > 0.2, "RoundConeCollider carries native Parry Minkowski mass (not 0.00975 core-only)");
-  assert.ok(body.localCom().y < -0.1, `tapered capsule CoM shifted toward larger bottom sphere (${body.localCom().y})`);
+  assert.equal(body.numColliders(), 1);
+  assert.ok(Math.abs(body.mass() - 0.34655557) < 1e-5, `exact WobbyToy mass=${body.mass()}`);
+  assert.ok(Math.abs(body.localCom().y - -0.13553770) < 1e-5, `exact WobbyToy CoM.y=${body.localCom().y}`);
   await scene.unmount();
 });
 
-test("r3f 5: Ball + RoundCone analytical tapered capsule is SO(2) rotationally symmetric across all azimuths in Rapier raycasts", async () => {
+test("r3f 5: native TaperedCapsuleCollider and TaperedCylinderCollider are SO(2) rotationally symmetric across all azimuths in Rapier raycasts", async () => {
   const h = 0.5498, rb = 0.389, rt = 0.25;
+  const fh = 1.0, frb = 0.4, frt = 0.2;
   const root = new THREE.Scene();
   const node = new THREE.Object3D();
   node.name = "RayTapered";
-  root.add(node);
+  const fnode = new THREE.Object3D();
+  fnode.name = "RayFrustum";
+  fnode.position.set(0, 5, 0);
+  root.add(node, fnode);
   const asset = compileKhrScene(root, [
     {
       nodeName: "RayTapered",
       motion: { isKinematic: true },
       collider: { shape: { type: "capsule", height: h, radiusBottom: rb, radiusTop: rt } },
+    },
+    {
+      nodeName: "RayFrustum",
+      motion: { isKinematic: true },
+      collider: { shape: { type: "cylinder", height: fh, radiusBottom: frb, radiusTop: frt } },
     },
   ]);
   let worldRef;
@@ -223,7 +231,14 @@ test("r3f 5: Ball + RoundCone analytical tapered capsule is SO(2) rotationally s
     const r0 = castRadius(y, 0);
     const rMid = castRadius(y, Math.PI / 24);
     assert.ok(Math.abs(r0 - rMid) < 1e-6, `SO(2) rotational invariance at y=${y}`);
-    assert.ok(Math.abs(rMid - exactRadiusAtY(y)) < 2.5e-4);
+    assert.ok(Math.abs(rMid - exactRadiusAtY(y)) < 1e-5);
+  }
+  for (const fy of [-0.35, 0, 0.35]) {
+    const expectedFr = frb + ((fy + fh / 2) / fh) * (frt - frb);
+    const r0 = castRadius(5 + fy, 0);
+    const rMid = castRadius(5 + fy, Math.PI / 32);
+    assert.ok(Math.abs(r0 - rMid) < 1e-6, `frustum SO(2) invariance at fy=${fy}`);
+    assert.ok(Math.abs(rMid - expectedFr) < 1e-5, `exact frustum radius at fy=${fy}: ${rMid} vs ${expectedFr}`);
   }
   await scene.unmount();
 });
@@ -394,16 +409,17 @@ test("r3f 7: 1-ULP TRS uniform scale stays analytical, hull fallbacks carry exac
 
   const byName = (n) => asset.bodies.find((b) => b.object.name === n)?.ref.current;
   const jitterBody = byName("JitterTapered");
-  assert.equal(jitterBody.numColliders(), 2, "1-ULP TRS uniform scale (<= 1e-6) mounts analytical Ball + RoundCone");
+  assert.equal(jitterBody.numColliders(), 1, "1-ULP TRS uniform scale (<= 1e-6) mounts single native TaperedCapsuleCollider");
 
   const anisoBody = byName("AnisoTapered");
   assert.equal(anisoBody.numColliders(), 1, "2e-5 anisotropy (> 1e-6) routes to roundHull ConvexHullCollider");
   assert.ok(Math.abs(anisoBody.mass() - 0.3772) < 0.01, `Parry native ConvexHull mass=${anisoBody.mass()}`);
 
   const frustumBody = byName("Frustum");
+  assert.equal(frustumBody.numColliders(), 1, "Frustum mounts single native TaperedCylinderCollider");
   const exactFrustumV = (Math.PI * 1.0 * (0.25 * 0.25 + 0.25 * 0.5 + 0.5 * 0.5)) / 3;
-  assert.ok(Math.abs(frustumBody.mass() - exactFrustumV) / exactFrustumV < 0.01, "Parry native 32-gon frustum ConvexHull volume");
-  assert.ok(Math.abs(frustumBody.localCom().y - 3 / 28) < 1e-4, "Parry native frustum centerY = 3/28");
+  assert.ok(Math.abs(frustumBody.mass() - exactFrustumV) < 1e-5, `Exact Parry TaperedCylinder volume: ${frustumBody.mass()} vs ${exactFrustumV}`);
+  assert.ok(Math.abs(frustumBody.localCom().y - 3 / 28) < 1e-5, "Exact Parry frustum centerY = 3/28");
 
   // Verify offset child triaxial ellipsoid collider derives mass & CoM natively from Parry ConvexHull
   const ellBody = byName("EllipsoidBody");

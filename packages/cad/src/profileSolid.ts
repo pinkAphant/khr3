@@ -1,0 +1,353 @@
+import { COS12, SIN12 } from "@khr3/c12/rotation";
+import { toFloat } from "@khr3/c12/scalar";
+import { BufferAttribute, BufferGeometry, type Material, Quaternion, ShapeUtils, Vector2, Vector3 } from "three";
+import type { KhrCadColliderMaterial, KhrCadColliderSpec, KhrCadSolidPayload, Quat, Vec2, Vec3 } from "./types.js";
+
+export type SolidProfile =
+  | { kind: "annulus"; diameterM: number; boreM: number; segments: number }
+  | { kind: "arch"; diameterM: number; boreM: number; segments: number }
+  | { kind: "door"; widthM: number; heightM: number; openingWidthM: number; openingHeightM: number }
+  | { kind: "polygon"; outline: readonly Vec2[] }
+  | { kind: "perforated"; outline: readonly Vec2[]; holes: readonly (readonly Vec2[])[] };
+
+export interface ProfileSolidOptions {
+  profile: SolidProfile;
+  name: string;
+  depthM: number;
+  densityKgM3: number;
+  at?: Vec3;
+  quat?: Quat;
+  material?: Material;
+  colliderMaterial?: KhrCadColliderMaterial;
+}
+
+function positive(...values: number[]): void {
+  if (!values.every((n) => Number.isFinite(n) && n > 0)) {
+    throw new RangeError("Expected positive finite dimensions");
+  }
+}
+
+function assertDistinctPoints(points: readonly Vec2[]): void {
+  for (let i = 0; i < points.length; i++) {
+    const [ax, ay] = points[i]!;
+    if (!Number.isFinite(ax) || !Number.isFinite(ay)) throw new RangeError("Nonfinite profile");
+    for (let j = i + 1; j < points.length; j++) {
+      const [bx, by] = points[j]!;
+      if (Math.hypot(ax - bx, ay - by) <= 1e-9) {
+        throw new RangeError("Duplicate or coincident profile vertices");
+      }
+    }
+  }
+}
+
+function isConvexCell(points: readonly Vec2[], ids: readonly number[]): boolean {
+  const n = ids.length;
+  if (n < 3) return false;
+  let sign = 0;
+  for (let i = 0; i < n; i++) {
+    const [ax, ay] = points[ids[i]!]!;
+    const [bx, by] = points[ids[(i + 1) % n]!]!;
+    const [cx, cy] = points[ids[(i + 2) % n]!]!;
+    const cross = (bx - ax) * (cy - by) - (by - ay) * (cx - bx);
+    const edgeScale = Math.hypot(bx - ax, by - ay) * Math.hypot(cx - bx, cy - by);
+    if (Math.abs(cross) <= 1e-11 * Math.max(1e-12, edgeScale)) continue;
+    const s = cross > 0 ? 1 : -1;
+    if (sign !== 0 && s !== sign) return false;
+    sign = s;
+  }
+  return sign > 0;
+}
+
+/** Hertel-Mehlhorn greedy diagonal removal merging adjacent triangles into minimal convex polygons. */
+function mergeConvexCells(points: readonly Vec2[], triangles: number[][]): number[][] {
+  const cells = triangles.map((t) => [...t]);
+  let merged = true;
+  while (merged) {
+    merged = false;
+    outer: for (let i = 0; i < cells.length; i++) {
+      const a = cells[i]!;
+      for (let j = i + 1; j < cells.length; j++) {
+        const b = cells[j]!;
+        for (let ei = 0; ei < a.length; ei++) {
+          const u = a[ei]!,
+            v = a[(ei + 1) % a.length]!;
+          for (let ej = 0; ej < b.length; ej++) {
+            if (b[ej] === v && b[(ej + 1) % b.length] === u) {
+              const candidate: number[] = [
+                ...a.slice(0, ei + 1),
+                ...b.slice(ej + 2),
+                ...b.slice(0, ej),
+                ...a.slice(ei + 1),
+              ];
+              if (isConvexCell(points, candidate)) {
+                cells[i] = candidate;
+                cells.splice(j, 1);
+                merged = true;
+                break outer;
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+  return cells;
+}
+
+function radial(profile: Extract<SolidProfile, { kind: "annulus" | "arch" }>): { points: Vec2[]; cells: number[][] } {
+  const { diameterM, boreM, segments, kind } = profile;
+  const open = kind === "arch";
+  positive(diameterM);
+  if (
+    !Number.isInteger(segments) ||
+    segments < 3 ||
+    segments > 240 ||
+    !(boreM >= 0 && boreM < diameterM) ||
+    (open && !boreM) ||
+    (boreM > 0 && boreM < 0.001)
+  ) {
+    throw new RangeError("Invalid sweep, bore or segment count");
+  }
+  const count = open ? segments + 1 : segments;
+  const steps = open ? segments * 2 : segments;
+  const points: Vec2[] = [];
+  const cells: number[][] = [];
+  for (let i = 0; i < count; i++) {
+    const yaw = (i * 12) / steps;
+    const a = (2 * Math.PI * i) / steps;
+    const x = Number.isInteger(yaw) ? toFloat(COS12[yaw]!) : Math.cos(a);
+    const y = Number.isInteger(yaw) ? toFloat(SIN12[yaw]!) : Math.sin(a);
+    points.push([(diameterM * x) / 2, (diameterM * y) / 2]);
+    if (boreM > 0) points.push([(boreM * x) / 2, (boreM * y) / 2]);
+  }
+  if (!boreM) points.push([0, 0]);
+  for (let i = 0; i < segments; i++) {
+    const j = (i + 1) % count;
+    cells.push(boreM > 0 ? [2 * i, 2 * j, 2 * j + 1, 2 * i + 1] : [i, j, count]);
+  }
+  return { points, cells };
+}
+
+function draw(profile: SolidProfile): { points: Vec2[]; cells: number[][] } {
+  if (profile.kind === "door") {
+    const { widthM, heightM, openingWidthM, openingHeightM } = profile;
+    positive(widthM, heightM, openingWidthM, openingHeightM);
+    if (openingWidthM >= widthM - 1e-4 || openingHeightM >= heightM - 1e-4) {
+      throw new RangeError("Door opening exceeds outer frame dimensions");
+    }
+    const w = widthM * 0.5;
+    const h = heightM * 0.5;
+    const x = openingWidthM * 0.5;
+    const y = -h + openingHeightM;
+    return {
+      points: [
+        [-w, -h],
+        [-x, -h],
+        [-x, y],
+        [-w, h],
+        [x, y],
+        [w, h],
+        [x, -h],
+        [w, -h],
+      ],
+      cells: [
+        [0, 1, 2, 3],
+        [3, 2, 4, 5],
+        [4, 6, 7, 5],
+      ],
+    };
+  }
+  if (profile.kind === "polygon") {
+    if (profile.outline.length < 3) throw new RangeError("Empty boundary");
+    const vecs = profile.outline.map(([x, y]) => new Vector2(x, y));
+    if (ShapeUtils.isClockWise(vecs)) vecs.reverse();
+    const points: Vec2[] = vecs.map((v) => [v.x, v.y]);
+    assertDistinctPoints(points);
+    const area2 = Math.abs(ShapeUtils.area(vecs));
+    if (!(area2 > 0)) throw new RangeError("Degenerate polygon outline");
+    const ids = points.map((_, i) => i);
+    if (isConvexCell(points, ids)) {
+      return { points, cells: [ids] };
+    }
+    return draw({ kind: "perforated", outline: points, holes: [] });
+  }
+  if (profile.kind !== "perforated") return radial(profile);
+
+  const loops = [profile.outline, ...profile.holes].map((loop, idx) => {
+    if (loop.length < 3) throw new RangeError("Empty boundary");
+    const vecs = loop.map(([x, y]) => new Vector2(x, y));
+    const isCW = ShapeUtils.isClockWise(vecs);
+    return idx === 0 ? (isCW ? vecs.reverse() : vecs) : isCW ? vecs : vecs.reverse();
+  });
+  const points: Vec2[] = loops.flat().map((v) => [v.x, v.y]);
+  assertDistinctPoints(points);
+  const cells = ShapeUtils.triangulateShape(loops[0]!, loops.slice(1));
+  const area = (loop: Vector2[]) => Math.abs(ShapeUtils.area(loop));
+  const expected = area(loops[0]!) - loops.slice(1).reduce((sum, hole) => sum + area(hole), 0);
+  const vertices = loops.flat();
+
+  if (cells.length < points.length + 2 * profile.holes.length - 2) {
+    const maxSplits = points.length * 4;
+    let splits = 0;
+    for (let i = 0; i < cells.length && splits < maxSplits; i++) {
+      const cell = cells[i]!;
+      for (let j = 0; j < 3; j++) {
+        const a = cell[j]!,
+          b = cell[(j + 1) % 3]!,
+          c = cell[(j + 2) % 3]!;
+        const [x, y] = points[a]!,
+          [u, v] = points[b]!;
+        const dx = u - x,
+          dy = v - y;
+        const lenSq = dx * dx + dy * dy;
+        if (!(lenSq > 0)) continue;
+        const k = points.findIndex(([p, q], idx) => {
+          if (idx === a || idx === b || idx === c) return false;
+          const rx = p - x,
+            ry = q - y;
+          const proj = rx * dx + ry * dy;
+          return (
+            proj > lenSq * 1e-12 &&
+            proj < lenSq * (1 - 1e-12) &&
+            Math.abs(rx * dy - ry * dx) <= lenSq * 1e-11
+          );
+        });
+        if (k < 0) continue;
+        cells[i--] = [a, k, c];
+        cells.push([k, b, c]);
+        splits++;
+        break;
+      }
+    }
+  }
+  const actual = cells.reduce((sum, ids) => sum + area(ids.map((i) => vertices[i]!)), 0);
+  if (
+    !(expected > 0) ||
+    Math.abs(expected - actual) > expected * 1e-8 ||
+    cells.length !== points.length + 2 * profile.holes.length - 2
+  ) {
+    throw new RangeError("Invalid outline or overlapping cutouts");
+  }
+  return { points, cells: mergeConvexCells(points, cells) };
+}
+
+export interface ProfileSolidResult extends KhrCadSolidPayload {
+  cells: number[][];
+}
+
+/**
+ * Extrudes a 2D profile into a single shared-vertex 2-manifold `BufferGeometry` (omitting `NORMAL`
+ * per glTF 2.0 §3.7.2.1) and minimal Hertel-Mehlhorn convex prism cell colliders (promoting solid
+ * `boreM === 0` annuli directly to analytical `KHR_implicit_shapes` `cylinder`).
+ */
+export function profileSolid(options: ProfileSolidOptions): ProfileSolidResult {
+  const { profile, name, depthM, densityKgM3 } = options;
+  positive(depthM, densityKgM3);
+  const { points, cells } = draw(profile);
+  const horizontal = profile.kind === "annulus";
+  const half = depthM * 0.5;
+  const posOffset = new Vector3(...(options.at ?? [0, 0, 0]));
+  const rot = options.quat ? new Quaternion(...options.quat).normalize() : new Quaternion(0, 0, 0, 1);
+
+  const positions = new Float32Array(points.length * 6);
+  const tmp = new Vector3();
+  for (let i = 0; i < points.length; i++) {
+    const [x, y] = points[i]!;
+    // Back vertex 2i, front vertex 2i+1
+    if (horizontal) {
+      tmp.set(x, -half, -y).applyQuaternion(rot).add(posOffset);
+      positions.set([tmp.x, tmp.y, tmp.z], 6 * i);
+      tmp.set(x, +half, -y).applyQuaternion(rot).add(posOffset);
+      positions.set([tmp.x, tmp.y, tmp.z], 6 * i + 3);
+    } else {
+      tmp.set(x, y, -half).applyQuaternion(rot).add(posOffset);
+      positions.set([tmp.x, tmp.y, tmp.z], 6 * i);
+      tmp.set(x, y, +half).applyQuaternion(rot).add(posOffset);
+      positions.set([tmp.x, tmp.y, tmp.z], 6 * i + 3);
+    }
+  }
+
+  const boundary = new Map<string, [number, number]>();
+  const indices: number[] = [];
+  let area2 = 0;
+  let momentX = 0;
+  let momentY = 0;
+
+  for (const cell of cells) {
+    for (let i = 0; i < cell.length; i++) {
+      const a = cell[i]!,
+        b = cell[(i + 1) % cell.length]!;
+      const rev = `${b},${a}`;
+      if (boundary.has(rev)) boundary.delete(rev);
+      else boundary.set(`${a},${b}`, [a, b]);
+
+      const [x, y] = points[a]!,
+        [u, v] = points[b]!;
+      const cross = x * v - y * u;
+      area2 += cross;
+      momentX += (x + u) * cross;
+      momentY += (y + v) * cross;
+    }
+    for (let i = 2; i < cell.length; i++) {
+      const a = 2 * cell[0]!,
+        b = 2 * cell[i - 1]!,
+        c = 2 * cell[i]!;
+      indices.push(a, c, b, a + 1, b + 1, c + 1);
+    }
+  }
+  positive(area2);
+  for (const [u, v] of boundary.values()) {
+    const a = 2 * u,
+      b = 2 * v;
+    indices.push(a, b, b + 1, a, b + 1, a + 1);
+  }
+
+  const geometry = new BufferGeometry();
+  geometry.setAttribute("position", new BufferAttribute(positions, 3));
+  geometry.setIndex(indices);
+  geometry.computeBoundingBox();
+  geometry.computeBoundingSphere();
+
+  const qTuple = rot.toArray() as unknown as Quat;
+  const isSolidCylinder = horizontal && profile.boreM === 0;
+  const r = horizontal ? profile.diameterM * 0.5 : 0;
+  const colliders: KhrCadColliderSpec[] = isSolidCylinder
+    ? [
+        {
+          shape: { type: "cylinder", radiusBottom: r, radiusTop: r, height: depthM },
+          localPosition: [posOffset.x, posOffset.y, posOffset.z],
+          localQuaternion: qTuple,
+          density: densityKgM3,
+          ...options.colliderMaterial,
+        },
+      ]
+    : cells.map((cell, i) => {
+        const vertices = new Float32Array(6 * cell.length);
+        cell.forEach((id, j) => vertices.set(positions.subarray(6 * id, 6 * id + 6), 6 * j));
+        return {
+          shape: { type: "convexHull", vertices, meshNodeName: `${name}_Cell_${i}` },
+          localPosition: [0, 0, 0],
+          localQuaternion: [0, 0, 0, 1],
+          density: densityKgM3,
+          ...options.colliderMaterial,
+        };
+      });
+
+  const localComVec = horizontal
+    ? new Vector3(0, 0, 0)
+    : new Vector3(momentX / (3 * area2), momentY / (3 * area2), 0);
+  localComVec.applyQuaternion(rot).add(posOffset);
+  const centerOfMass: Vec3 = [localComVec.x, localComVec.y, localComVec.z];
+  const volume = isSolidCylinder ? Math.PI * r * r * depthM : (area2 * 0.5) * depthM;
+
+  return {
+    name,
+    geometry,
+    ...(options.material ? { material: options.material } : {}),
+    cells,
+    colliders,
+    volume,
+    centerOfMass,
+    mass: volume * densityKgM3,
+  };
+}
