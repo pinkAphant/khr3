@@ -691,17 +691,21 @@ test("r3f 9: kinematicVelocity bodies with non-zero KHR mass stay kinematic with
   await latchView.unmount();
 });
 
-test("r3f 10: <KhrScene /> mounts pre-parsed KhrParsedAsset directly, binds group ref, simulates finite KHR_implicit_shapes plane quad, and composable <KhrCollider /> + <KhrJoint /> bind onto external RigidBody refs", async () => {
+test("r3f 10: <KhrScene /> mounts pre-parsed KhrParsedAsset directly, binds group ref, simulates finite and infinite KHR_implicit_shapes planes, and composable <KhrCollider /> + <KhrJoint /> bind onto external RigidBody refs", async () => {
   const root = new THREE.Scene();
   const finFloor = new THREE.Object3D();
   finFloor.name = "FinitePad";
+  finFloor.position.y = 1; // Keep the halfspace from masking a missing finite pad.
   const infPlane = new THREE.Object3D();
   infPlane.name = "InfinitePlane";
 
   const ball = new THREE.Group();
   ball.name = "DropBall";
   ball.position.set(1.5, 2.0, -1.0);
-  root.add(finFloor, infPlane, ball);
+  const farBall = new THREE.Group();
+  farBall.name = "FarDropBall";
+  farBall.position.set(50.0, 2.0, -50.0);
+  root.add(finFloor, infPlane, ball, farBall);
 
   const glb = await exportKhrGlb(root, [
     {
@@ -710,10 +714,15 @@ test("r3f 10: <KhrScene /> mounts pre-parsed KhrParsedAsset directly, binds grou
     },
     {
       nodeName: "InfinitePlane",
-      collider: { shape: { type: "plane", sizeX: 0, sizeZ: 0, doubleSided: false } },
+      collider: { shape: { type: "plane", sizeX: 0, sizeZ: 0, doubleSided: false }, friction: 0.7, restitution: 0 },
     },
     {
       nodeName: "DropBall",
+      motion: { mass: 5 },
+      collider: { shape: { type: "sphere", radius: 0.3 }, restitution: 0 },
+    },
+    {
+      nodeName: "FarDropBall",
       motion: { mass: 5 },
       collider: { shape: { type: "sphere", radius: 0.3 }, restitution: 0 },
     },
@@ -746,12 +755,14 @@ test("r3f 10: <KhrScene /> mounts pre-parsed KhrParsedAsset directly, binds grou
     await ready;
 
     assert.ok(groupRef.current?.isGroup, "<KhrScene ref={groupRef} /> binds the live THREE.Group");
-    assert.ok(warnings.some((w) => w.includes("infinite plane")), "infinite plane skipped cleanly");
+    assert.equal(warnings.length, 0, `infinite plane mounted cleanly without warnings (got: ${warnings.join("; ")})`);
 
     const ballRb = asset.bodies.find((b) => b.object.name === "DropBall")?.ref.current;
-    assert.ok(ballRb);
+    const farBallRb = asset.bodies.find((b) => b.object.name === "FarDropBall")?.ref.current;
+    assert.ok(ballRb && farBallRb);
     await scene.advance(90);
-    assert.ok(Math.abs(ballRb.translation().y - 0.3) < 0.03, `ball landed on finite plane at y=${ballRb.translation().y}`);
+    assert.ok(Math.abs(ballRb.translation().y - 1.3) < 0.03, `ball landed on finite plane at y=${ballRb.translation().y}`);
+    assert.ok(Math.abs(farBallRb.translation().y - 0.3) < 0.03, `far ball landed on infinite HalfSpaceCollider at y=${farBallRb.translation().y}`);
     await scene.unmount();
   } finally {
     console.warn = origWarn;

@@ -12,6 +12,7 @@ import {
   ConvexHullCollider,
   CuboidCollider,
   CylinderCollider,
+  HalfSpaceCollider,
   RigidBody,
   TaperedCapsuleCollider,
   TaperedCylinderCollider,
@@ -565,7 +566,7 @@ export function KhrCollider({
   if (hasZeroScale) return skip("degenerate zero-component scale");
   if (!geo || (geo.shape !== undefined) === hasMeshRef)
     return skip("expected either a shape reference or a node/mesh reference");
-  if (typeof buffers === "string") return skip(buffers);
+  if (typeof buffers === "string" && buffers !== "infinite plane") return skip(buffers);
   if (hasMeshRef && !buffers) return skip(`missing collider geometry (node=${geo.node ?? "none"}, mesh=${geo.mesh ?? "none"})`);
   const mat = data.physicsMaterial === undefined ? undefined : asset.physics.physicsMaterials?.[data.physicsMaterial];
   if ((data.physicsMaterial !== undefined && !mat) || (data.collisionFilter !== undefined && !filter))
@@ -594,7 +595,20 @@ export function KhrCollider({
   };
 
   let element;
-  if (buffers)
+  if (buffers === "infinite plane") {
+    if (shape?.type !== "plane") return skip("expected a plane shape");
+    const { sizeX = 0, sizeZ = 0 } = shape.plane ?? {};
+    if (sizeX !== 0 || sizeZ !== 0) {
+      return skip(`Invalid plane dimensions at shape ${geo.shape}`);
+    }
+    element = (
+      <HalfSpaceCollider
+        key={density ?? "khr"}
+        {...props}
+        args={[{ x: 0, y: scale.y < 0 ? -1 : 1, z: 0 }]}
+      />
+    );
+  } else if (buffers)
     element = hasMeshRef && geo.convexHull ? (
       <ConvexHullCollider key={density ?? "khr"} {...props} args={[buffers.points]} />
     ) : (
