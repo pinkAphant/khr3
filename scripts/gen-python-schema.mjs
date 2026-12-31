@@ -293,6 +293,7 @@ for (const [name, { bases, fields }] of interfaces.entries()) {
 }
 
 const targetPath = path.join(ROOT, "packages/python/src/khr3/_schema.py");
+fs.mkdirSync(path.dirname(targetPath), { recursive: true });
 fs.writeFileSync(targetPath, out.join("\n"), "utf8");
 console.log(
   `Generated ${path.relative(ROOT, targetPath)} (${aliases.size} aliases, ${interfaces.size} TypedDicts, ${constants.size} constants, v${rootPkg.version})`,
