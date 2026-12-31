@@ -1,6 +1,6 @@
 {
   "name": "@khr3/cad",
-  "version": "0.40.0",
+  "version": "0.41.0",
   "description": "Headless declarative parametric CAD schema compiler for glTF KHR_physics_rigid_bodies and KHR_implicit_shapes",
   "license": "MIT",
   "type": "module",
@@ -56,6 +56,18 @@
     "./ascii": {
       "types": "./dist/ascii.d.ts",
       "import": "./dist/ascii.js"
+    },
+    "./aero": {
+      "types": "./dist/aero.d.ts",
+      "import": "./dist/aero.js"
+    },
+    "./fittings": {
+      "types": "./dist/fittings.d.ts",
+      "import": "./dist/fittings.js"
+    },
+    "./skinning": {
+      "types": "./dist/skinning.d.ts",
+      "import": "./dist/skinning.js"
     }
   },
   "files": [
@@ -78,12 +90,13 @@
     "access": "public"
   },
   "dependencies": {
-    "@khr3/c12": "^0.40.0",
-    "@khr3/core": "^0.40.0"
+    "@khr3/c12": "^0.41.0",
+    "@khr3/core": "^0.41.0"
   },
   "peerDependencies": {
     "three": ">=0.185.0",
-    "@pinkaphant/rapier3d-simd-compat": ">=0.21.4"
+    "@pinkaphant/rapier3d-simd-compat": ">=0.21.4",
+    "three-mesh-bvh": ">=0.8.3 <0.10.0"
   },
   "keywords": [
     "cad",
@@ -95,6 +108,9 @@
   ],
   "peerDependenciesMeta": {
     "@pinkaphant/rapier3d-simd-compat": {
+      "optional": true
+    },
+    "three-mesh-bvh": {
       "optional": true
     }
   }

@@ -64,7 +64,7 @@ export function resolveCadMeasurements(
       : evaluate(input, env, field);
     check(result, field.dim, id);
     const raw = result.dim ? result.n / field.factor : result.n;
-    const value = measured && same(field.dim, length) ? Number(raw.toPrecision(15)) : raw;
+    const value = (measured || typeof input === "number") && same(field.dim, length) ? Number(raw.toPrecision(15)) : raw;
     const si = result.dim ? result : typed(value, field);
     if (!Number.isFinite(value) || !Number.isFinite(si.n)) throw new RangeError(`Non-finite CAD parameter "${id}"`);
     env.params.set(id, si);

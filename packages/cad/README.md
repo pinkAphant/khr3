@@ -163,3 +163,18 @@ displacement cells. Station widths are half-beams. Use the returned cell
 vertices with the convex shape input of `@khr3/cad/hydro` for buoyancy.
 The solver integrates clipped volume and first moments against local water
 planes. Apply forces before each rigid body step. Fluid density is in kg/m³.
+
+### Assembly editing
+
+`compileCadDocument(document, overrides).toBundle()` creates an independent
+runtime hierarchy with the same resolved extras, sockets, constraints and
+editable inputs as a GLB export. Geometry and material resources are shared.
+Call `applyAssemblyEdits` from `@khr3/cad/mechanics` on a fresh build to
+change density, friction, restitution or drive targets. Travel is a fraction
+of the original stop range. Use `placeAssemblySockets` for assembly-space
+socket positions under translated or rotated mounts.
+
+`@khr3/cad/aero` includes section-based airfoils, articulated rotors and
+landing gear. `@khr3/cad/fittings` builds seats, helm controls, propellers
+and deck fittings. For garment conforming and bind-pose weight transfer use
+`@khr3/cad/skinning` with the optional `three-mesh-bvh` peer installed.

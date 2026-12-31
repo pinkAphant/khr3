@@ -1,3 +1,4 @@
+import { compileKhrBundle, type KhrAssetBundle } from "@khr3/core/bundle";
 import type { KhrExportNodeFields, KhrExportNodeSpec, KhrImplicitShape, KhrJointDriveSpec, KhrParsedAsset } from "@khr3/core";
 import { Box3, MeshStandardMaterial, type Object3D, Quaternion, type Scene, Vector3 } from "three";
 import { createKhrAsset, type KhrAssetOptions, type KhrAssetPartSpec } from "./assembly.js";
@@ -107,6 +108,8 @@ export interface CompiledCadDocument {
   joints: CompiledCadJointInfo[];
   breakaways: ResolvedCadBreakaway[];
   compile<TBody = unknown, TJoint = unknown>(): KhrParsedAsset<TBody, TJoint>;
+  /** Fresh runtime graph including resolved metadata, without GLB serialization. */
+  toBundle(embedDocument?: boolean): KhrAssetBundle;
   toGlb(embedDocument?: boolean): Promise<ArrayBuffer>;
 }
 
@@ -1229,6 +1232,9 @@ export function compileCadDocument(
     breakaways,
     compile<TBody = unknown, TJoint = unknown>() {
       return builder.compile<TBody, TJoint>(buildSceneExtras(true));
+    },
+    toBundle(embedDocument = true) {
+      return compileKhrBundle(builder.scene, builder.specs, buildSceneExtras(embedDocument));
     },
     toGlb(embedDocument = true) {
       return builder.toGlb(buildSceneExtras(embedDocument));
