@@ -13,7 +13,7 @@ if sys.version_info >= (3, 11):
 else:
     NotRequired = Any  # type: ignore[assignment,misc]
 
-SCHEMA_VERSION: str = "0.32.0"
+SCHEMA_VERSION: str = "0.33.0"
 
 COMBINE_MODES: tuple[str, ...] = ("average", "minimum", "maximum", "multiply")
 SHAPE_TYPES: tuple[str, ...] = ("box", "sphere", "capsule", "cylinder", "plane")
@@ -33,7 +33,8 @@ Vec3: TypeAlias = Vec3Tuple
 Quat: TypeAlias = QuatTuple
 ShellFace: TypeAlias = list[float]
 FaceDir: TypeAlias = Literal["+x", "-x", "+y", "-y", "+z", "-z"]
-CadParamUnit: TypeAlias = Literal["m", "mm", "rad", "deg", "kg", "kg/m3", "N", "Nm", "Ns", "W", "ratio", "count"]
+CadLengthUnit: TypeAlias = Literal["m", "mm", "cm", "in", "ft"]
+CadParamUnit: TypeAlias = Literal["m", "mm", "cm", "in", "ft", "kg", "g", "lb", "s", "ms", "rad", "deg", "kg/m3", "kg/m³", "g/cm3", "kg*m2", "kg*mm2", "m/s", "mm/s", "rad/s", "deg/s", "N", "Nm", "Ns", "hp", "W", "N/m", "Ns/m", "Nm/rad", "Nms/rad", "Hz", "1/m", "ratio", "count"]
 SolidMeshColliderMode: TypeAlias = Literal["convexHull", "segments", "trimesh"]
 SweepFrameMode: TypeAlias = Literal["rmf", "frenet"]
 KhrCadExpr: TypeAlias = float | str | dict[str, Any]
@@ -188,11 +189,21 @@ class KhrCadTriggerSpec(TypedDict):
     notCollideWithSystems: NotRequired[list[str]]
     extras: NotRequired[dict[str, Any]]
 
+class KhrCadMotion(TypedDict):
+    isKinematic: NotRequired[bool]
+    mass: NotRequired[KhrCadExpr]
+    centerOfMass: NotRequired[KhrCadVec3Expr]
+    inertiaDiagonal: NotRequired[KhrCadVec3Expr]
+    inertiaOrientation: NotRequired[Quat]
+    linearVelocity: NotRequired[KhrCadVec3Expr]
+    angularVelocity: NotRequired[KhrCadVec3Expr]
+    gravityFactor: NotRequired[KhrCadExpr]
+
 class KhrCadBodySpec(KhrCadVisualStyle):
     id: str
     at: NotRequired[KhrCadVec3Expr]
     quat: NotRequired[Quat]
-    motion: NotRequired[Literal["fixed"] | Literal["dynamic"] | Literal["kinematic"] | KhrMotion]
+    motion: NotRequired[Literal["fixed"] | Literal["dynamic"] | Literal["kinematic"] | KhrCadMotion]
     density: NotRequired[KhrCadExpr]
     colliderMaterial: NotRequired[KhrCadColliderMaterial]
     solids: list[KhrCadSolid]
@@ -208,6 +219,7 @@ class KhrCadSurfaceSpec(TypedDict):
     minCos: NotRequired[float]
 
 class KhrCadDocument(TypedDict):
+    units: NotRequired[CadLengthUnit]
     name: str
     params: NotRequired[list[KhrCadParam]]
     surfaces: NotRequired[dict[str, KhrCadSurfaceSpec]]

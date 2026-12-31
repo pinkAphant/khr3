@@ -1,3 +1,4 @@
+import { radiansPerDegree } from "./units.js";
 import {
   BufferAttribute,
   BufferGeometry,
@@ -22,6 +23,7 @@ export interface RevolveSolidOptions {
   segments?: number;
   /** Revolution sweep angle in degrees (`(0, 360]`, default `360`). */
   angleDeg?: number;
+  angleRad?: number;
   at?: Vec3;
   quat?: Quat;
   densityKgM3?: number;
@@ -72,12 +74,13 @@ export function geometryVolumeAndCom(geometry: BufferGeometry): { volume: number
  */
 export function revolveSolid(options: RevolveSolidOptions): KhrCadSolidPayload {
   const segments = options.segments ?? 24;
-  const angleDeg = options.angleDeg ?? 360;
+  if (options.angleRad !== undefined && options.angleDeg !== undefined) throw new RangeError("Conflicting angle units");
+  const angleRad = options.angleRad ?? (options.angleDeg ?? 360) * radiansPerDegree;
   if (!Number.isInteger(segments) || segments < 3 || segments > 240) {
     throw new RangeError(`revolveSolid segments must be an integer in [3, 240] (got ${segments})`);
   }
-  if (!Number.isFinite(angleDeg) || !(angleDeg > 0 && angleDeg <= 360)) {
-    throw new RangeError(`revolveSolid angleDeg must lie in (0, 360] (got ${angleDeg})`);
+  if (!Number.isFinite(angleRad) || !(angleRad > 0 && angleRad <= 2 * Math.PI)) {
+    throw new RangeError(`revolveSolid angle must lie in (0, 2π] (got ${angleRad})`);
   }
   if (options.densityKgM3 !== undefined && (!Number.isFinite(options.densityKgM3) || options.densityKgM3 <= 0)) {
     throw new RangeError("revolveSolid densityKgM3 must be positive and finite");
@@ -106,7 +109,7 @@ export function revolveSolid(options: RevolveSolidOptions): KhrCadSolidPayload {
     }
   }
 
-  const full = Math.abs(angleDeg - 360) <= 1e-7;
+  const full = Math.abs(angleRad - 2 * Math.PI) <= 1e-7;
   if (!closedLoop) {
     if (pts[0]![0] > POLE_EPS) pts.unshift([0, pts[0]![1]]);
     if (pts[pts.length - 1]![0] > POLE_EPS) pts.push([0, pts[pts.length - 1]![1]]);
@@ -128,7 +131,7 @@ export function revolveSolid(options: RevolveSolidOptions): KhrCadSolidPayload {
   };
 
   const ringCount = full ? segments : segments + 1;
-  const angleRad = (angleDeg * Math.PI) / 180;
+
   const rows: (number | number[])[] = pts.map(([r, y]) => {
     if (r <= POLE_EPS) return pushVertex(0, y, 0);
     const ring: number[] = [];

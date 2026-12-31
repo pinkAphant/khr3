@@ -1,3 +1,4 @@
+import { radiansPerDegree } from "./units.js";
 import {
   BufferAttribute,
   BufferGeometry,
@@ -28,6 +29,7 @@ export interface SweepSolidOptions {
   frame?: SweepFrameMode;
   /** Total twist in degrees applied linearly along the path (`0` default; e.g. `180` Möbius, `360` trefoil). */
   twistDeg?: number;
+  twistRad?: number;
   at?: Vec3;
   quat?: Quat;
   densityKgM3?: number;
@@ -254,9 +256,10 @@ function sectionMatchesRotation(pts: readonly Vec2[], shift: number): boolean {
 export function sweepSolid(options: SweepSolidOptions): KhrCadSolidPayload {
   const closed = options.closed ?? false;
   const frameMode: SweepFrameMode = options.frame ?? "rmf";
-  const twistDeg = options.twistDeg ?? 0;
+  if (options.twistRad !== undefined && options.twistDeg !== undefined) throw new RangeError("Conflicting twist units");
+  let twistRad = options.twistRad ?? (options.twistDeg ?? 0) * radiansPerDegree;
 
-  if (!Number.isFinite(twistDeg)) throw new RangeError("sweepSolid twistDeg must be finite");
+  if (!Number.isFinite(twistRad)) throw new RangeError("sweepSolid twistDeg must be finite");
   if (options.densityKgM3 !== undefined && (!Number.isFinite(options.densityKgM3) || options.densityKgM3 <= 0)) {
     throw new RangeError("sweepSolid densityKgM3 must be positive and finite");
   }
@@ -283,7 +286,7 @@ export function sweepSolid(options: SweepSolidOptions): KhrCadSolidPayload {
   const { tangents, normals, binormals } = computeFrames(pathPts, closed, frameMode);
 
   // Compute twist closure alignment for closed loops (including exact 180° Mobius seam shifts)
-  let twistRad = (twistDeg * Math.PI) / 180;
+
   let seamShift = 0;
   if (closed) {
     const endNormalTransported = doubleReflectTransport(

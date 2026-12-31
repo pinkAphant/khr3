@@ -2,17 +2,41 @@ import type { KhrJointDriveSpec } from "@khr3/core";
 import { Vector3 } from "three";
 import type { Vec3 } from "./types.js";
 
+export type CadLengthUnit = "m" | "mm" | "cm" | "in" | "ft";
+
 export type CadParamUnit =
   | "m"
   | "mm"
+  | "cm"
+  | "in"
+  | "ft"
+  | "kg"
+  | "g"
+  | "lb"
+  | "s"
+  | "ms"
   | "rad"
   | "deg"
-  | "kg"
   | "kg/m3"
+  | "kg/m³"
+  | "g/cm3"
+  | "kg*m2"
+  | "kg*mm2"
+  | "m/s"
+  | "mm/s"
+  | "rad/s"
+  | "deg/s"
   | "N"
   | "Nm"
   | "Ns"
+  | "hp"
   | "W"
+  | "N/m"
+  | "Ns/m"
+  | "Nm/rad"
+  | "Nms/rad"
+  | "Hz"
+  | "1/m"
   | "ratio"
   | "count";
 

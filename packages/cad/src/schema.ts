@@ -1,5 +1,4 @@
-import type { KhrMotion } from "@khr3/core";
-import type { CadParamUnit } from "./authoring.js";
+import type { CadLengthUnit, CadParamUnit } from "./authoring.js";
 import type { SolidMeshColliderMode } from "./revolveSolid.js";
 import type { SweepFrameMode } from "./sweepSolid.js";
 import type { FaceDir, KhrCadColliderMaterial, Quat, ShellFace, Vec3 } from "./types.js";
@@ -14,7 +13,8 @@ import type { FaceDir, KhrCadColliderMaterial, Quat, ShellFace, Vec3 } from "./t
 export type KhrCadExpr =
   | number
   | string
-  | { expr: string }
+  | { expr: string; unit?: CadParamUnit }
+  | { value: number; unit: CadParamUnit }
   | {
       param: string;
       scale?: number;
@@ -316,11 +316,22 @@ export interface KhrCadTriggerSpec {
   extras?: Record<string, unknown>;
 }
 
+export interface KhrCadMotion {
+  isKinematic?: boolean;
+  mass?: KhrCadExpr;
+  centerOfMass?: KhrCadVec3Expr;
+  inertiaDiagonal?: KhrCadVec3Expr;
+  inertiaOrientation?: Quat;
+  linearVelocity?: KhrCadVec3Expr;
+  angularVelocity?: KhrCadVec3Expr;
+  gravityFactor?: KhrCadExpr;
+}
+
 export interface KhrCadBodySpec extends KhrCadVisualStyle {
   id: string;
   at?: KhrCadVec3Expr;
   quat?: Quat;
-  motion?: "fixed" | "dynamic" | "kinematic" | KhrMotion;
+  motion?: "fixed" | "dynamic" | "kinematic" | KhrCadMotion;
   density?: KhrCadExpr;
   colliderMaterial?: KhrCadColliderMaterial;
   solids: readonly KhrCadSolid[];
@@ -338,6 +349,8 @@ export interface KhrCadSurfaceSpec {
 }
 
 export interface KhrCadDocument {
+  /** Length of bare literals. Explicit parameter units always take precedence. */
+  units?: CadLengthUnit;
   name: string;
   params?: readonly KhrCadParam[];
   surfaces?: Readonly<Record<string, KhrCadSurfaceSpec>>;

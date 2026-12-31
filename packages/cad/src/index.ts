@@ -78,6 +78,7 @@ export {
   normalizeJointAxis,
   type CadParamDescriptor,
   type CadParamUnit,
+  type CadLengthUnit,
   type DrivenAxisInput,
   type DrivenAxisResult,
   type LandmarkHandle,
@@ -96,6 +97,7 @@ export {
 } from "./assembly.js";
 export type {
   KhrCadBodySpec,
+  KhrCadMotion,
   KhrCadBreakawaySpec,
   KhrCadDeformExpr,
   KhrCadDocument,
@@ -118,9 +120,12 @@ export type {
 export {
   compileCadDocument,
   evalCadExpr,
+  evalCadMeasurement,
+  type CadOverrides,
   resolveCadParams,
   type CompiledCadDocument,
   type CompiledCadJointInfo,
   type ResolvedCadBreakaway,
   type ResolvedCadLandmark,
 } from "./compiler.js";
+export { cadLengthFactor, convertCadValue } from "./units.js";

@@ -2,7 +2,7 @@ import type { KhrExportNodeFields, KhrExportNodeSpec, KhrImplicitShape, KhrJoint
 import { Box3, MeshStandardMaterial, type Object3D, Quaternion, type Scene, Vector3 } from "three";
 import { createKhrAsset, type KhrAssetOptions, type KhrAssetPartSpec } from "./assembly.js";
 import { cadValue, type CadParamDescriptor, normalizeJointAxis } from "./authoring.js";
-import { displaceGeometry, gearProfile, twistGeometry } from "./deform.js";
+import { displaceGeometry, gearProfile, twistGeometryRad } from "./deform.js";
 import { hollowBoxSolid } from "./hollowBox.js";
 import { computeSurfaceOffsets, type ControlSurface, panelPayload, panelSolid } from "./panels.js";
 import { profileSolid, type SolidProfile } from "./profileSolid.js";
@@ -31,379 +31,34 @@ import type {
 } from "./schema.js";
 import { faceDirVector, type FaceDir, type KhrCadColliderMaterial, type KhrCadSolidPayload, type Quat, type Vec2, type Vec3 } from "./types.js";
 
-const DEG_TO_RAD = Math.PI / 180;
+import { cadEnvironment, measure, type CadEnv } from "./expressions.js";
+import { cadUnit, convertCadValue, radiansPerDegree } from "./units.js";
+import type { CadParamUnit } from "./authoring.js";
+import type { KhrCadMotion } from "./schema.js";
+import type { KhrMotion } from "@khr3/core";
+export { evalCadExpr } from "./expressions.js";
 
-type OpToken =
-  | "+"
-  | "-"
-  | "*"
-  | "**"
-  | "/"
-  | "%"
-  | "("
-  | ")"
-  | ","
-  | "?"
-  | ":"
-  | "<"
-  | "<="
-  | ">"
-  | ">="
-  | "=="
-  | "!="
-  | "&&"
-  | "||"
-  | "!";
-
-type Token =
-  | { kind: "num"; value: number }
-  | { kind: "id"; name: string }
-  | { kind: "op"; op: OpToken };
-
-function tokenizeFormula(src: string): Token[] {
-  const tokens: Token[] = [];
-  let i = 0;
-  while (i < src.length) {
-    const ch = src[i]!;
-    if (ch <= " ") {
-      i++;
-      continue;
-    }
-    const two = src.slice(i, i + 2);
-    if (
-      two === "**" ||
-      two === "<=" ||
-      two === ">=" ||
-      two === "==" ||
-      two === "!=" ||
-      two === "&&" ||
-      two === "||"
-    ) {
-      tokens.push({ kind: "op", op: two });
-      i += 2;
-      continue;
-    }
-    if (
-      ch === "+" ||
-      ch === "-" ||
-      ch === "*" ||
-      ch === "/" ||
-      ch === "%" ||
-      ch === "(" ||
-      ch === ")" ||
-      ch === "," ||
-      ch === "?" ||
-      ch === ":" ||
-      ch === "<" ||
-      ch === ">" ||
-      ch === "!"
-    ) {
-      tokens.push({ kind: "op", op: ch });
-      i++;
-      continue;
-    }
-    if ((ch >= "0" && ch <= "9") || ch === ".") {
-      let j = i;
-      while (j < src.length && ((src[j]! >= "0" && src[j]! <= "9") || src[j] === ".")) j++;
-      if (j < src.length && (src[j] === "e" || src[j] === "E")) {
-        j++;
-        if (j < src.length && (src[j] === "+" || src[j] === "-")) j++;
-        while (j < src.length && src[j]! >= "0" && src[j]! <= "9") j++;
-      }
-      const value = Number(src.slice(i, j));
-      if (!Number.isFinite(value)) throw new RangeError(`Invalid numeric literal "${src.slice(i, j)}" in CAD expression`);
-      tokens.push({ kind: "num", value });
-      i = j;
-      continue;
-    }
-    if (ch === "$" || (ch >= "a" && ch <= "z") || (ch >= "A" && ch <= "Z") || ch === "_") {
-      const start = ch === "$" ? i + 1 : i;
-      let j = start;
-      while (
-        j < src.length &&
-        ((src[j]! >= "a" && src[j]! <= "z") ||
-          (src[j]! >= "A" && src[j]! <= "Z") ||
-          (src[j]! >= "0" && src[j]! <= "9") ||
-          src[j] === "_")
-      ) {
-        j++;
-      }
-      const name = src.slice(start, j);
-      if (!name) throw new RangeError(`Empty "$" parameter reference in "${src}"`);
-      tokens.push({ kind: "id", name });
-      i = j;
-      continue;
-    }
-    throw new RangeError(`Unexpected character "${ch}" in CAD expression "${src}"`);
-  }
-  return tokens;
+function resolveMotion(m: KhrCadMotion, env: CadEnv): KhrMotion {
+  const vector = (v: KhrCadVec3Expr, name: CadParamUnit, factor?: number) =>
+    v.map(x => measure(x, env, name, factor)) as Vec3;
+  const { mass, centerOfMass, inertiaDiagonal, linearVelocity, angularVelocity, gravityFactor, ...rest } = m;
+  return {
+    ...rest,
+    ...(mass !== undefined && {mass: measure(mass,env,"kg")}),
+    ...(centerOfMass && {centerOfMass: vector(centerOfMass,"m")}),
+    ...(inertiaDiagonal && {inertiaDiagonal: vector(inertiaDiagonal,"kg*m2",env.lengthFactor ** 2)}),
+    ...(linearVelocity && {linearVelocity: vector(linearVelocity,"m/s",env.lengthFactor)}),
+    ...(angularVelocity && {angularVelocity: vector(angularVelocity,"rad/s")}),
+    ...(gravityFactor !== undefined && {gravityFactor: measure(gravityFactor,env,"ratio")}),
+  };
 }
 
-function evalFormulaString(formula: string, env: Readonly<Record<string, number>>): number {
-  const trimmed = formula.trim();
-  if (!trimmed) throw new RangeError("Empty CAD expression string");
-  if (trimmed.startsWith("$") && /^\$[A-Za-z_][A-Za-z0-9_]*$/.test(trimmed)) {
-    const key = trimmed.slice(1);
-    const val = env[key];
-    if (val === undefined) throw new RangeError(`Unknown CAD parameter "${key}"`);
-    return val;
-  }
-  const tokens = tokenizeFormula(trimmed);
-  let pos = 0;
-
-  const peek = (): Token | undefined => tokens[pos];
-  const consumeOp = (op: OpToken): boolean => {
-    const t = tokens[pos];
-    if (t?.kind === "op" && t.op === op) {
-      pos++;
-      return true;
-    }
-    return false;
-  };
-
-  const parseExpr = (active = true): number => parseTernary(active);
-
-  const parseTernary = (active = true): number => {
-    const cond = parseOr(active);
-    if (consumeOp("?")) {
-      const takeTrue = active && cond !== 0;
-      const whenTrue = parseExpr(takeTrue);
-      if (!consumeOp(":")) throw new RangeError(`Missing ":" in ternary CAD expression "${formula}"`);
-      const whenFalse = parseExpr(active && !takeTrue);
-      return takeTrue ? whenTrue : whenFalse;
-    }
-    return cond;
-  };
-
-  const parseOr = (active = true): number => {
-    let left = parseAnd(active);
-    while (consumeOp("||")) {
-      const rhsActive = active && left === 0;
-      const right = parseAnd(rhsActive);
-      left = left !== 0 || right !== 0 ? 1 : 0;
-    }
-    return left;
-  };
-
-  const parseAnd = (active = true): number => {
-    let left = parseComparison(active);
-    while (consumeOp("&&")) {
-      const rhsActive = active && left !== 0;
-      const right = parseComparison(rhsActive);
-      left = left !== 0 && right !== 0 ? 1 : 0;
-    }
-    return left;
-  };
-
-  const parseComparison = (active = true): number => {
-    let left = parseAdditive(active);
-    while (true) {
-      if (consumeOp("<=")) left = left <= parseAdditive(active) ? 1 : 0;
-      else if (consumeOp(">=")) left = left >= parseAdditive(active) ? 1 : 0;
-      else if (consumeOp("<")) left = left < parseAdditive(active) ? 1 : 0;
-      else if (consumeOp(">")) left = left > parseAdditive(active) ? 1 : 0;
-      else if (consumeOp("==")) left = left === parseAdditive(active) ? 1 : 0;
-      else if (consumeOp("!=")) left = left !== parseAdditive(active) ? 1 : 0;
-      else break;
-    }
-    return left;
-  };
-
-  const parseAdditive = (active = true): number => {
-    let left = parseTerm(active);
-    while (true) {
-      if (consumeOp("+")) left += parseTerm(active);
-      else if (consumeOp("-")) left -= parseTerm(active);
-      else break;
-    }
-    return left;
-  };
-
-  const parseTerm = (active = true): number => {
-    let left = parseUnary(active);
-    while (true) {
-      if (consumeOp("*")) left *= parseUnary(active);
-      else if (consumeOp("/")) {
-        const denom = parseUnary(active);
-        if (!active) {
-          left = 0;
-          continue;
-        }
-        if (denom === 0) throw new RangeError(`Division by zero in CAD expression "${formula}"`);
-        left /= denom;
-      } else if (consumeOp("%")) {
-        const denom = parseUnary(active);
-        if (!active) {
-          left = 0;
-          continue;
-        }
-        if (denom === 0) throw new RangeError(`Modulo by zero in CAD expression "${formula}"`);
-        left %= denom;
-      } else break;
-    }
-    return left;
-  };
-
-  const parseUnary = (active = true): number => {
-    if (consumeOp("+")) return parseUnary(active);
-    if (consumeOp("-")) return -parseUnary(active);
-    if (consumeOp("!")) return parseUnary(active) === 0 ? 1 : 0;
-    return parsePower(active);
-  };
-
-  const parsePower = (active = true): number => {
-    const base = parsePrimary(active);
-    if (consumeOp("**")) {
-      const exp = parseUnary(active);
-      return active ? base ** exp : 0;
-    }
-    return base;
-  };
-
-  const parsePrimary = (active = true): number => {
-    if (consumeOp("(")) {
-      const inner = parseExpr(active);
-      if (!consumeOp(")")) throw new RangeError(`Missing ")" in CAD expression "${formula}"`);
-      return inner;
-    }
-    const tok = peek();
-    if (!tok) throw new RangeError(`Unexpected end of CAD expression "${formula}"`);
-    if (tok.kind === "num") {
-      pos++;
-      return tok.value;
-    }
-    if (tok.kind === "id") {
-      pos++;
-      if (consumeOp("(")) {
-        const args: number[] = [];
-        if (!consumeOp(")")) {
-          args.push(parseExpr(active));
-          while (consumeOp(",")) args.push(parseExpr(active));
-          if (!consumeOp(")")) throw new RangeError(`Missing ")" after call "${tok.name}" in "${formula}"`);
-        }
-        if (!active) return 0;
-        switch (tok.name) {
-          case "min":
-            if (args.length < 1) throw new RangeError("min() requires arguments");
-            return Math.min(...args);
-          case "max":
-            if (args.length < 1) throw new RangeError("max() requires arguments");
-            return Math.max(...args);
-          case "abs":
-            if (args.length !== 1) throw new RangeError("abs() takes 1 argument");
-            return Math.abs(args[0]!);
-          case "sqrt":
-            if (args.length !== 1 || args[0]! < 0) throw new RangeError("sqrt() requires 1 non-negative argument");
-            return Math.sqrt(args[0]!);
-          case "sin":
-            if (args.length !== 1) throw new RangeError("sin() takes 1 argument");
-            return Math.sin(args[0]!);
-          case "cos":
-            if (args.length !== 1) throw new RangeError("cos() takes 1 argument");
-            return Math.cos(args[0]!);
-          case "tan":
-            if (args.length !== 1) throw new RangeError("tan() takes 1 argument");
-            return Math.tan(args[0]!);
-          case "asin":
-            if (args.length !== 1) throw new RangeError("asin() takes 1 argument");
-            return Math.asin(args[0]!);
-          case "acos":
-            if (args.length !== 1) throw new RangeError("acos() takes 1 argument");
-            return Math.acos(args[0]!);
-          case "atan":
-            if (args.length !== 1) throw new RangeError("atan() takes 1 argument");
-            return Math.atan(args[0]!);
-          case "atan2":
-            if (args.length !== 2) throw new RangeError("atan2() takes 2 arguments");
-            return Math.atan2(args[0]!, args[1]!);
-          case "pow":
-            if (args.length !== 2) throw new RangeError("pow() takes 2 arguments");
-            return Math.pow(args[0]!, args[1]!);
-          case "hypot":
-            if (args.length < 1) throw new RangeError("hypot() requires arguments");
-            return Math.hypot(...args);
-          case "floor":
-            if (args.length !== 1) throw new RangeError("floor() takes 1 argument");
-            return Math.floor(args[0]!);
-          case "ceil":
-            if (args.length !== 1) throw new RangeError("ceil() takes 1 argument");
-            return Math.ceil(args[0]!);
-          case "round":
-            if (args.length !== 1) throw new RangeError("round() takes 1 argument");
-            return Math.round(args[0]!);
-          case "sign":
-            if (args.length !== 1) throw new RangeError("sign() takes 1 argument");
-            return Math.sign(args[0]!);
-          case "clamp":
-            if (args.length !== 3) throw new RangeError("clamp() takes 3 arguments");
-            return Math.max(args[1]!, Math.min(args[2]!, args[0]!));
-          case "lerp":
-            if (args.length !== 3) throw new RangeError("lerp() takes 3 arguments");
-            return args[0]! + (args[1]! - args[0]!) * args[2]!;
-          default:
-            throw new RangeError(`Unsupported function "${tok.name}" in CAD expression`);
-        }
-      }
-      if (tok.name === "pi" || tok.name === "PI") return Math.PI;
-      if (tok.name === "tau" || tok.name === "TAU") return Math.PI * 2;
-      const val = env[tok.name];
-      if (val === undefined) throw new RangeError(`Unknown CAD parameter "${tok.name}" in "${formula}"`);
-      return val;
-    }
-    throw new RangeError(`Unexpected token "${tok.op}" in CAD expression "${formula}"`);
-  };
-
-  const out = parseExpr();
-  if (pos !== tokens.length) {
-    throw new RangeError(`Trailing tokens in CAD expression "${formula}"`);
-  }
-  if (!Number.isFinite(out)) {
-    throw new RangeError(`Non-finite result in CAD expression "${formula}"`);
-  }
-  return out;
+function evalVec2(v: KhrCadVec2Expr, env: CadEnv): Vec2 {
+  return [measure(v[0], env), measure(v[1], env)];
 }
 
-/** Evaluates a pure JSON `KhrCadExpr` safely without `eval()` or `new Function()`. */
-export function evalCadExpr(expr: KhrCadExpr, env: Readonly<Record<string, number>>): number {
-  if (typeof expr === "number") {
-    if (!Number.isFinite(expr)) throw new RangeError("CAD numeric literal must be finite");
-    return expr;
-  }
-  if (typeof expr === "string") {
-    return evalFormulaString(expr, env);
-  }
-  if (typeof expr === "object" && expr !== null) {
-    if ("expr" in expr) {
-      return evalFormulaString(expr.expr, env);
-    }
-    if ("param" in expr) {
-      const key = expr.param.startsWith("$") ? expr.param.slice(1) : expr.param;
-      const base = env[key];
-      if (base === undefined) throw new RangeError(`Unknown CAD parameter "${key}"`);
-      if (expr.scale !== undefined && !Number.isFinite(expr.scale)) throw new RangeError("Invalid expr.scale");
-      if (expr.offset !== undefined && !Number.isFinite(expr.offset)) throw new RangeError("Invalid expr.offset");
-      let v = base * (expr.scale ?? 1) + (expr.offset ?? 0);
-      if (expr.Mul !== undefined) v *= evalCadExpr(expr.Mul, env);
-      if (expr.Div !== undefined) {
-        const d = evalCadExpr(expr.Div, env);
-        if (d === 0) throw new RangeError(`Division by zero on param "${key}"`);
-        v /= d;
-      }
-      if (expr.Add !== undefined) v += evalCadExpr(expr.Add, env);
-      if (expr.Sub !== undefined) v -= evalCadExpr(expr.Sub, env);
-      if (!Number.isFinite(v)) throw new RangeError(`Non-finite CAD expression on param "${key}"`);
-      return v;
-    }
-  }
-  throw new RangeError("Invalid CAD expression");
-}
-
-function evalVec2(v: KhrCadVec2Expr, env: Readonly<Record<string, number>>): Vec2 {
-  return [evalCadExpr(v[0], env), evalCadExpr(v[1], env)];
-}
-
-function evalVec3(v: KhrCadVec3Expr | undefined, env: Readonly<Record<string, number>>, fallback: Vec3 = [0, 0, 0]): Vec3 {
-  return v ? [evalCadExpr(v[0], env), evalCadExpr(v[1], env), evalCadExpr(v[2], env)] : [...fallback];
+function evalVec3(v: KhrCadVec3Expr | undefined, env: CadEnv, fallback: Vec3 = [0, 0, 0]): Vec3 {
+  return v ? [measure(v[0], env), measure(v[1], env), measure(v[2], env)] : [...fallback];
 }
 
 export interface ResolvedCadLandmark {
@@ -441,7 +96,10 @@ export interface CompiledCadJointInfo {
 
 export interface CompiledCadDocument {
   document: KhrCadDocument;
+  /** Editable values in the declared parameter units. */
   values: Record<string, number>;
+  /** Physical values used for compilation. */
+  siValues: Record<string, number>;
   scene: Scene;
   specs: KhrExportNodeSpec[];
   landmarks: ResolvedCadLandmark[];
@@ -451,24 +109,33 @@ export interface CompiledCadDocument {
   toGlb(embedDocument?: boolean): Promise<ArrayBuffer>;
 }
 
+export type CadOverrides = Readonly<Record<string, number | { value: number; unit: CadParamUnit }>>;
+
+/** Evaluate a document expression with the same units and overrides as compilation. */
+export function evalCadMeasurement(document: KhrCadDocument, expr: KhrCadExpr, unit: CadParamUnit, overrides: CadOverrides = {}): number {
+  return measure(expr, cadEnvironment(document, resolveCadParams(document, overrides)), unit);
+}
+
 /** Validates and resolves `document.params` defaults merged with `overrides`. */
 export function resolveCadParams(
   document: KhrCadDocument,
-  overrides: Readonly<Record<string, number>> = {},
+  overrides: CadOverrides = {},
 ): Record<string, number> {
-  const out: Record<string, number> = {};
+  const out: Record<string, number> = Object.create(null);
   const seen = new Set<string>();
   for (const p of document.params ?? []) {
     if (!p.id || seen.has(p.id)) throw new RangeError(`Duplicate or empty CAD param id "${p.id}"`);
     seen.add(p.id);
+    cadUnit(p.unit);
     const step = p.step ?? (p.unit === "count" ? 1 : (p.max - p.min) / 100 || 0.01);
-    const raw = overrides[p.id] ?? p.default;
-    out[p.id] = cadValue({ id: p.id, unit: p.unit, min: p.min, max: p.max, step }, raw);
+    const raw = Object.hasOwn(overrides, p.id) ? overrides[p.id] : p.default;
+    const value = raw && typeof raw === "object" ? convertCadValue(raw.value,raw.unit,p.unit) : raw;
+    out[p.id] = cadValue({ id: p.id, unit: p.unit, min: p.min, max: p.max, step }, value);
   }
   for (const key of Object.keys(overrides)) {
     if (!seen.has(key)) throw new RangeError(`Unknown CAD parameter override "${key}"`);
   }
-  return out;
+  return { ...out };
 }
 
 function makeStyleMaterial(style: KhrCadVisualStyle, fallback?: MeshStandardMaterial): MeshStandardMaterial | undefined {
@@ -518,23 +185,23 @@ function oppositeFaceDir(dir: FaceDir): FaceDir {
   }
 }
 
-function evalProfile(profile: SolidProfileExpr, env: Readonly<Record<string, number>>): SolidProfile {
+function evalProfile(profile: SolidProfileExpr, env: CadEnv): SolidProfile {
   switch (profile.kind) {
     case "annulus":
     case "arch":
       return {
         kind: profile.kind,
-        diameterM: evalCadExpr(profile.diameterM, env),
-        boreM: evalCadExpr(profile.boreM, env),
-        segments: Math.round(evalCadExpr(profile.segments, env)),
+        diameterM: measure(profile.diameterM, env),
+        boreM: measure(profile.boreM, env),
+        segments: Math.round(measure(profile.segments, env, "ratio")),
       };
     case "door":
       return {
         kind: "door",
-        widthM: evalCadExpr(profile.widthM, env),
-        heightM: evalCadExpr(profile.heightM, env),
-        openingWidthM: evalCadExpr(profile.openingWidthM, env),
-        openingHeightM: evalCadExpr(profile.openingHeightM, env),
+        widthM: measure(profile.widthM, env),
+        heightM: measure(profile.heightM, env),
+        openingWidthM: measure(profile.openingWidthM, env),
+        openingHeightM: measure(profile.openingHeightM, env),
       };
     case "polygon":
       return {
@@ -549,10 +216,10 @@ function evalProfile(profile: SolidProfileExpr, env: Readonly<Record<string, num
       };
     case "gear": {
       const g = gearProfile({
-        teeth: Math.round(evalCadExpr(profile.teeth, env)),
-        moduleM: evalCadExpr(profile.moduleM, env),
-        boreM: profile.boreM !== undefined ? evalCadExpr(profile.boreM, env) : 0,
-        pressureAngleDeg: profile.pressureAngleDeg !== undefined ? evalCadExpr(profile.pressureAngleDeg, env) : undefined,
+        teeth: Math.round(measure(profile.teeth, env, "ratio")),
+        moduleM: measure(profile.moduleM, env),
+        boreM: profile.boreM !== undefined ? measure(profile.boreM, env) : 0,
+        pressureAngleRad: profile.pressureAngleDeg !== undefined ? measure(profile.pressureAngleDeg, env, "deg") : undefined,
       });
       return g.holes.length > 0 ? { kind: "perforated", outline: g.outline, holes: g.holes } : { kind: "polygon", outline: g.outline };
     }
@@ -568,14 +235,14 @@ function placeSolid(
   at: Vec3,
   quat: Quat,
   sign: MirrorSign,
+  env: CadEnv,
   deform?: KhrCadDeformExpr,
-  env: Readonly<Record<string, number>> = {},
   density = 0,
   colliderMaterial?: KhrCadColliderMaterial,
 ): KhrCadSolidPayload {
   const { geometry } = payload;
   if (deform?.twistDeg !== undefined) {
-    twistGeometry(geometry, evalCadExpr(deform.twistDeg, env), deform.twistAxis ?? "z");
+    twistGeometryRad(geometry, measure(deform.twistDeg, env, "deg"), deform.twistAxis ?? "z");
   }
 
   const rot = new Quaternion(...quat).normalize();
@@ -599,10 +266,10 @@ function placeSolid(
   if (deform?.displace) {
     const d = deform.displace;
     displaceGeometry(geometry, {
-      amount: evalCadExpr(d.amount, env),
-      frequency: d.frequency !== undefined ? evalCadExpr(d.frequency, env) : undefined,
-      octaves: d.octaves !== undefined ? Math.round(evalCadExpr(d.octaves, env)) : undefined,
-      seed: d.seed !== undefined ? Math.round(evalCadExpr(d.seed, env)) : undefined,
+      amount: measure(d.amount, env),
+      frequency: d.frequency !== undefined ? measure(d.frequency, env, "1/m", 1 / env.lengthFactor) : undefined,
+      octaves: d.octaves !== undefined ? Math.round(measure(d.octaves, env, "ratio")) : undefined,
+      seed: d.seed !== undefined ? Math.round(measure(d.seed, env, "ratio")) : undefined,
     });
   }
 
@@ -664,26 +331,26 @@ function placeSolid(
   return { ...payload, colliders, centerOfMass: placePoint(payload.centerOfMass) };
 }
 
-function evalSweepSection(section: KhrCadSweepSectionExpr, env: Readonly<Record<string, number>>): Vec2[] {
+function evalSweepSection(section: KhrCadSweepSectionExpr, env: CadEnv): Vec2[] {
   switch (section.kind) {
     case "circle":
       return sectionCircle(
-        evalCadExpr(section.radius, env),
-        section.segments !== undefined ? Math.round(evalCadExpr(section.segments, env)) : 16,
+        measure(section.radius, env),
+        section.segments !== undefined ? Math.round(measure(section.segments, env, "ratio")) : 16,
       );
     case "rect":
       return sectionRect(
-        evalCadExpr(section.width, env),
-        evalCadExpr(section.height, env),
-        section.cornerRadius !== undefined ? evalCadExpr(section.cornerRadius, env) : 0,
-        section.cornerSegments !== undefined ? Math.round(evalCadExpr(section.cornerSegments, env)) : 3,
+        measure(section.width, env),
+        measure(section.height, env),
+        section.cornerRadius !== undefined ? measure(section.cornerRadius, env) : 0,
+        section.cornerSegments !== undefined ? Math.round(measure(section.cornerSegments, env, "ratio")) : 3,
       );
     case "superellipse":
       return sectionSuperellipse(
-        evalCadExpr(section.width, env),
-        evalCadExpr(section.height, env),
-        section.exponent !== undefined ? evalCadExpr(section.exponent, env) : 2.4,
-        section.segments !== undefined ? Math.round(evalCadExpr(section.segments, env)) : 24,
+        measure(section.width, env),
+        measure(section.height, env),
+        section.exponent !== undefined ? measure(section.exponent, env, "ratio") : 2.4,
+        section.segments !== undefined ? Math.round(measure(section.segments, env, "ratio")) : 24,
       );
     case "polygon":
       return section.points.map((pt) => evalVec2(pt, env));
@@ -692,19 +359,19 @@ function evalSweepSection(section: KhrCadSweepSectionExpr, env: Readonly<Record<
 
 function evalSweepPath(
   path: KhrCadSweepPathExpr,
-  env: Readonly<Record<string, number>>,
+  env: CadEnv,
 ): { points: Vec3[]; closed: boolean } {
   switch (path.kind) {
     case "points":
       return { points: path.points.map((pt) => evalVec3(pt, env)), closed: path.closed ?? false };
     case "spline": {
       const closed = path.closed ?? false;
-      const segments = path.segments !== undefined ? Math.round(evalCadExpr(path.segments, env)) : 48;
+      const segments = path.segments !== undefined ? Math.round(measure(path.segments, env, "ratio")) : 48;
       return { points: sampleSplinePath(path.controlPoints.map((pt) => evalVec3(pt, env)), segments, closed), closed };
     }
     case "circle": {
-      const r = evalCadExpr(path.radius, env);
-      const segments = path.segments !== undefined ? Math.round(evalCadExpr(path.segments, env)) : 48;
+      const r = measure(path.radius, env);
+      const segments = path.segments !== undefined ? Math.round(measure(path.segments, env, "ratio")) : 48;
       const axis = path.axis ?? "y";
       if (!Number.isFinite(r) || r <= 0) throw new RangeError("sweep circle path requires positive radius");
       if (!Number.isInteger(segments) || segments < 3 || segments > 512) {
@@ -722,11 +389,11 @@ function evalSweepPath(
     case "torusKnot":
       return {
         points: sampleTorusKnotPath({
-          p: path.p !== undefined ? Math.round(evalCadExpr(path.p, env)) : 2,
-          q: path.q !== undefined ? Math.round(evalCadExpr(path.q, env)) : 3,
-          majorRadius: evalCadExpr(path.majorRadius, env),
-          minorRadius: evalCadExpr(path.minorRadius, env),
-          segments: path.segments !== undefined ? Math.round(evalCadExpr(path.segments, env)) : 96,
+          p: path.p !== undefined ? Math.round(measure(path.p, env, "ratio")) : 2,
+          q: path.q !== undefined ? Math.round(measure(path.q, env, "ratio")) : 3,
+          majorRadius: measure(path.majorRadius, env),
+          minorRadius: measure(path.minorRadius, env),
+          segments: path.segments !== undefined ? Math.round(measure(path.segments, env, "ratio")) : 96,
         }),
         closed: true,
       };
@@ -786,7 +453,7 @@ function transformSolidPose(
 function resolveJointAnchor(
   childBodyId: string,
   joint: KhrCadJointSpec,
-  env: Readonly<Record<string, number>>,
+  env: CadEnv,
   partRegistry: ReadonlyMap<string, PlacedPartBounds>,
   bodyBoundsRegistry: ReadonlyMap<string, PlacedPartBounds>,
 ): { worldPivot: Vector3; worldAxis: Vector3 } {
@@ -861,19 +528,20 @@ function resolveJointAnchor(
  */
 export function compileCadDocument(
   document: KhrCadDocument,
-  overrides: Readonly<Record<string, number>> = {},
+  overrides: CadOverrides = {},
   assetOptions: KhrAssetOptions = {},
 ): CompiledCadDocument {
   if (!document || typeof document.name !== "string" || !document.name.trim()) {
     throw new RangeError("KhrCadDocument requires a non-empty name");
   }
   const values = resolveCadParams(document, overrides);
+  const env = cadEnvironment(document, values);
   const builder = createKhrAsset(document.name, assetOptions);
 
   // Precompute shared mitered control surfaces
   const surfaces = new Map<string, ControlSurface>();
   for (const [surfId, spec] of Object.entries(document.surfaces ?? {})) {
-    const positions = spec.positions.map((pt) => evalVec3(pt, values));
+    const positions = spec.positions.map((pt) => evalVec3(pt, env));
     const triangles = spec.triangles.map(([a, b, c]): [number, number, number] => [a, b, c]);
     const offsets = computeSurfaceOffsets(positions, triangles, spec.minCos ?? 0.25);
     surfaces.set(surfId, {
@@ -905,13 +573,13 @@ export function compileCadDocument(
     if (!b.id || bodyTransforms.has(b.id)) {
       throw new RangeError(`Duplicate or empty CAD body id "${b.id}"`);
     }
-    const bodyPos = evalVec3(b.at, values, [0, 0, 0]);
+    const bodyPos = evalVec3(b.at, env, [0, 0, 0]);
     const bodyQuat: Quat = b.quat ? ([...b.quat] as Quat) : [0, 0, 0, 1];
     const bodyPosVec = new Vector3(...bodyPos);
     const bodyQuatObj = new Quaternion(...bodyQuat).normalize();
     bodyTransforms.set(b.id, { pos: bodyPosVec, quat: bodyQuatObj });
 
-    const bodyDensity = b.density !== undefined ? evalCadExpr(b.density, values) : undefined;
+    const bodyDensity = b.density !== undefined ? measure(b.density, env, "kg/m3") : undefined;
     const bodyMat = makeStyleMaterial(b);
 
     const parts: KhrAssetPartSpec[] = [];
@@ -950,26 +618,26 @@ export function compileCadDocument(
       mirrorSign: MirrorSign = [1, 1, 1],
     ): void => {
       if (s.kind === "repeat") {
-        const count = Math.round(evalCadExpr(s.count, values));
+        const count = Math.round(measure(s.count, env, "ratio"));
         if (!Number.isInteger(count) || count < 0) {
           throw new RangeError(`Body "${b.id}" repeat count must be a non-negative integer (got ${count})`);
         }
         if (count === 0) return;
         const axis = s.axis ?? "y";
-        const baseAt = new Vector3(...evalVec3(s.at, values, [0, 0, 0]));
+        const baseAt = new Vector3(...evalVec3(s.at, env, [0, 0, 0]));
         if (s.mode === "linear") {
-          const start = evalVec3(s.start, values, [0, 0, 0]);
-          const step = evalVec3(s.step, values, [0, 0, 0]);
-          const rotStep = evalVec3(s.rotateStepDeg, values, [0, 0, 0]);
+          const start = evalVec3(s.start, env, [0, 0, 0]);
+          const step = evalVec3(s.step, env, [0, 0, 0]);
+          const rotStep = (s.rotateStepDeg ?? [0, 0, 0]).map(x => measure(x, env, "deg"));
           for (let i = 0; i < count; i++) {
             const rawLocalPos: Vec3 = [
               start[0] + step[0] * i + baseAt.x,
               start[1] + step[1] * i + baseAt.y,
               start[2] + step[2] * i + baseAt.z,
             ];
-            const rawLocalQuatObj = new Quaternion().setFromAxisAngle(new Vector3(1, 0, 0), rotStep[0] * i * DEG_TO_RAD)
-              .multiply(new Quaternion().setFromAxisAngle(new Vector3(0, 1, 0), rotStep[1] * i * DEG_TO_RAD))
-              .multiply(new Quaternion().setFromAxisAngle(new Vector3(0, 0, 1), rotStep[2] * i * DEG_TO_RAD));
+            const rawLocalQuatObj = new Quaternion().setFromAxisAngle(new Vector3(1, 0, 0), rotStep[0] * i)
+              .multiply(new Quaternion().setFromAxisAngle(new Vector3(0, 1, 0), rotStep[1] * i))
+              .multiply(new Quaternion().setFromAxisAngle(new Vector3(0, 0, 1), rotStep[2] * i));
             const rawLocalQuat: Quat = [rawLocalQuatObj.x, rawLocalQuatObj.y, rawLocalQuatObj.z, rawLocalQuatObj.w];
             const localPos = new Vector3(...mirrorVec3(rawLocalPos, mirrorSign));
             const localQuat = new Quaternion(...mirrorQuat(rawLocalQuat, mirrorSign)).normalize();
@@ -978,15 +646,15 @@ export function compileCadDocument(
             compileSolid(s.solid, idx, nextPos, nextQuat, `${nameSuffix}_${i}`, mirrorSign);
           }
         } else if (s.mode === "radial") {
-          const r = evalCadExpr(s.radius ?? 0, values);
-          const startRad = (s.startAngleDeg !== undefined ? evalCadExpr(s.startAngleDeg, values) : 0) * DEG_TO_RAD;
-          const sweepDeg = s.sweepAngleDeg !== undefined ? evalCadExpr(s.sweepAngleDeg, values) : 360;
-          const full = Math.abs(sweepDeg - 360) <= 1e-7;
+          const r = measure(s.radius ?? 0, env);
+          const startRad = (s.startAngleDeg !== undefined ? measure(s.startAngleDeg, env, "deg") : 0);
+          const sweepRad = s.sweepAngleDeg !== undefined ? measure(s.sweepAngleDeg, env, "deg") : 2 * Math.PI;
+          const full = Math.abs(sweepRad - 2 * Math.PI) <= 1e-7;
           const denom = full ? count : Math.max(1, count - 1);
           const align = s.alignToAngle ?? true;
           const axisVec = axisUnitVec(axis);
           for (let i = 0; i < count; i++) {
-            const theta = startRad + (sweepDeg * DEG_TO_RAD * i) / denom;
+            const theta = startRad + (sweepRad * i) / denom;
             const rawLocalPosVec = radialOffset(axis, r, theta).add(baseAt);
             const rawLocalQuatObj = align ? new Quaternion().setFromAxisAngle(axisVec, theta) : new Quaternion(0, 0, 0, 1);
             const localPos = new Vector3(...mirrorVec3([rawLocalPosVec.x, rawLocalPosVec.y, rawLocalPosVec.z], mirrorSign));
@@ -997,8 +665,8 @@ export function compileCadDocument(
           }
         } else {
           // phyllotaxis (golden-angle spiral packing)
-          const outerR = evalCadExpr(s.radius ?? 0, values);
-          const angleRad = (s.angleDeg !== undefined ? evalCadExpr(s.angleDeg, values) : 137.508) * DEG_TO_RAD;
+          const outerR = measure(s.radius ?? 0, env);
+          const angleRad = (s.angleDeg !== undefined ? measure(s.angleDeg, env, "deg") : 137.508 * radiansPerDegree);
           for (let i = 0; i < count; i++) {
             const r = outerR * Math.sqrt((i + 0.5) / count);
             const theta = i * angleRad;
@@ -1029,32 +697,32 @@ export function compileCadDocument(
       const partName = s.name ? `${s.name}${nameSuffix}` : undefined;
       const partMat = makeStyleMaterial(s, bodyMat);
       if (s.kind === "box" || s.kind === "sphere" || s.kind === "cylinder" || s.kind === "capsule") {
-        const rawAt = evalVec3(s.at, values, [0, 0, 0]);
+        const rawAt = evalVec3(s.at, env, [0, 0, 0]);
         const rawQuat: Quat = s.quat ? ([...s.quat] as Quat) : [0, 0, 0, 1];
         const { at, quat } = transformSolidPose(rawAt, rawQuat, xfPos, xfQuat, mirrorSign);
         let shape: KhrImplicitShape;
         let halfExt: Vector3;
         if (s.kind === "box") {
-          const size = evalVec3(s.size, values);
+          const size = evalVec3(s.size, env);
           shape = { type: "box", size };
           halfExt = new Vector3(size[0] * 0.5, size[1] * 0.5, size[2] * 0.5);
         } else if (s.kind === "sphere") {
-          const r = evalCadExpr(s.radius, values);
+          const r = measure(s.radius, env);
           shape = { type: "sphere", radius: r };
           halfExt = new Vector3(r, r, r);
         } else if (s.kind === "cylinder") {
-          const h = evalCadExpr(s.height, values);
-          const rb = evalCadExpr(s.radiusBottom, values);
-          const rt = s.radiusTop !== undefined ? evalCadExpr(s.radiusTop, values) : rb;
+          const h = measure(s.height, env);
+          const rb = measure(s.radiusBottom, env);
+          const rt = s.radiusTop !== undefined ? measure(s.radiusTop, env) : rb;
           shape = mirrorSign[1] < 0
             ? { type: "cylinder", height: h, radiusBottom: rt, radiusTop: rb }
             : { type: "cylinder", height: h, radiusBottom: rb, radiusTop: rt };
           const rm = Math.max(rb, rt);
           halfExt = new Vector3(rm, h * 0.5, rm);
         } else {
-          const h = evalCadExpr(s.height, values);
-          const rb = evalCadExpr(s.radiusBottom, values);
-          const rt = s.radiusTop !== undefined ? evalCadExpr(s.radiusTop, values) : rb;
+          const h = measure(s.height, env);
+          const rb = measure(s.radiusBottom, env);
+          const rt = s.radiusTop !== undefined ? measure(s.radiusTop, env) : rb;
           shape = mirrorSign[1] < 0
             ? { type: "capsule", height: h, radiusBottom: rt, radiusTop: rb }
             : { type: "capsule", height: h, radiusBottom: rb, radiusTop: rt };
@@ -1062,7 +730,7 @@ export function compileCadDocument(
           halfExt = new Vector3(rm, h * 0.5 + rm, rm);
         }
         if ((shape.type === "box" || shape.type === "cylinder") && "borderRadius" in s && s.borderRadius !== undefined) {
-          shape.borderRadius = evalCadExpr(s.borderRadius, values);
+          shape.borderRadius = measure(s.borderRadius, env);
         }
         const radialSegments =
           s.kind !== "box" && s.segments !== undefined && Number.isFinite(s.segments)
@@ -1089,12 +757,12 @@ export function compileCadDocument(
         });
         recordPart(partName, new Vector3(...at), new Quaternion(...quat).normalize(), halfExt);
       } else if (s.kind === "hollowBox") {
-        const size = evalVec3(s.size, values);
-        const thickness = evalCadExpr(s.thickness, values);
-        const rawAt = evalVec3(s.at, values, [0, 0, 0]);
+        const size = evalVec3(s.size, env);
+        const thickness = measure(s.thickness, env);
+        const rawAt = evalVec3(s.at, env, [0, 0, 0]);
         const rawQuat: Quat = s.quat ? ([...s.quat] as Quat) : [0, 0, 0, 1];
         const { at, quat } = transformSolidPose(rawAt, rawQuat, xfPos, xfQuat, mirrorSign);
-        const density = s.density !== undefined ? evalCadExpr(s.density, values) : bodyDensity;
+        const density = s.density !== undefined ? measure(s.density, env, "kg/m3") : bodyDensity;
         const rawPayload = hollowBoxSolid({
           name: partName ?? `${b.id}_Hollow_${idx}${nameSuffix}`,
           size,
@@ -1104,7 +772,7 @@ export function compileCadDocument(
           ...(partMat ? { material: partMat } : {}),
           ...(s.colliderMaterial ? { colliderMaterial: s.colliderMaterial } : {}),
         });
-        const payload = placeSolid(rawPayload, at, quat, mirrorSign);
+        const payload = placeSolid(rawPayload, at, quat, mirrorSign, env);
         solids.push(payload);
         recordPart(
           partName,
@@ -1113,20 +781,20 @@ export function compileCadDocument(
           new Vector3(size[0] * 0.5, size[1] * 0.5, size[2] * 0.5),
         );
       } else if (s.kind === "profile") {
-        const depthM = evalCadExpr(s.depth, values);
-        const rawAt = evalVec3(s.at, values, [0, 0, 0]);
+        const depthM = measure(s.depth, env);
+        const rawAt = evalVec3(s.at, env, [0, 0, 0]);
         const rawQuat: Quat = s.quat ? ([...s.quat] as Quat) : [0, 0, 0, 1];
         const { at, quat } = transformSolidPose(rawAt, rawQuat, xfPos, xfQuat, mirrorSign);
-        const density = s.density !== undefined ? evalCadExpr(s.density, values) : (bodyDensity ?? 1000);
+        const density = s.density !== undefined ? measure(s.density, env, "kg/m3") : (bodyDensity ?? 1000);
         const rawPayload = profileSolid({
           name: partName ?? `${b.id}_Profile_${idx}${nameSuffix}`,
           depthM,
           densityKgM3: density,
-          profile: evalProfile(s.profile, values),
+          profile: evalProfile(s.profile, env),
           ...(partMat ? { material: partMat } : {}),
           ...(s.colliderMaterial ? { colliderMaterial: s.colliderMaterial } : {}),
         });
-        const payload = placeSolid(rawPayload, at, quat, mirrorSign, s.deform, values, density, s.colliderMaterial);
+        const payload = placeSolid(rawPayload, at, quat, mirrorSign, env, s.deform, density, s.colliderMaterial);
         solids.push(payload);
         const posAttr = payload.geometry.getAttribute("position");
         const localQuat = new Quaternion(...quat).normalize();
@@ -1142,51 +810,51 @@ export function compileCadDocument(
         const hs = localBox.getSize(new Vector3()).multiplyScalar(0.5);
         recordPart(partName, localCenter, localQuat, hs);
       } else if (s.kind === "revolve") {
-        const rawAt = evalVec3(s.at, values, [0, 0, 0]);
+        const rawAt = evalVec3(s.at, env, [0, 0, 0]);
         const rawQuat: Quat = s.quat ? ([...s.quat] as Quat) : [0, 0, 0, 1];
         const { at, quat } = transformSolidPose(rawAt, rawQuat, xfPos, xfQuat, mirrorSign);
-        const density = s.density !== undefined ? evalCadExpr(s.density, values) : (bodyDensity ?? 1000);
+        const density = s.density !== undefined ? measure(s.density, env, "kg/m3") : (bodyDensity ?? 1000);
         const rawPayload = revolveSolid({
           name: partName ?? `${b.id}_Revolve_${idx}${nameSuffix}`,
-          profile: s.profile.map((pt) => evalVec2(pt, values)),
-          segments: s.segments !== undefined ? Math.round(evalCadExpr(s.segments, values)) : undefined,
-          angleDeg: s.angleDeg !== undefined ? evalCadExpr(s.angleDeg, values) : undefined,
+          profile: s.profile.map((pt) => evalVec2(pt, env)),
+          segments: s.segments !== undefined ? Math.round(measure(s.segments, env, "ratio")) : undefined,
+          angleRad: s.angleDeg !== undefined ? measure(s.angleDeg, env, "deg") : undefined,
           densityKgM3: density,
           ...(s.colliderMode ? { colliderMode: s.colliderMode } : {}),
           ...(partMat ? { material: partMat } : {}),
           ...(s.colliderMaterial ? { colliderMaterial: s.colliderMaterial } : {}),
         });
-        const payload = placeSolid(rawPayload, at, quat, mirrorSign, s.deform, values, density, s.colliderMaterial);
+        const payload = placeSolid(rawPayload, at, quat, mirrorSign, env, s.deform, density, s.colliderMaterial);
         solids.push(payload);
         const bb = payload.geometry.boundingBox!;
         recordPart(partName, bb.getCenter(new Vector3()), new Quaternion(0, 0, 0, 1), bb.getSize(new Vector3()).multiplyScalar(0.5));
       } else if (s.kind === "sweep") {
-        const rawAt = evalVec3(s.at, values, [0, 0, 0]);
+        const rawAt = evalVec3(s.at, env, [0, 0, 0]);
         const rawQuat: Quat = s.quat ? ([...s.quat] as Quat) : [0, 0, 0, 1];
         const { at, quat } = transformSolidPose(rawAt, rawQuat, xfPos, xfQuat, mirrorSign);
-        const density = s.density !== undefined ? evalCadExpr(s.density, values) : (bodyDensity ?? 1000);
-        const pathData = evalSweepPath(s.path, values);
+        const density = s.density !== undefined ? measure(s.density, env, "kg/m3") : (bodyDensity ?? 1000);
+        const pathData = evalSweepPath(s.path, env);
         const rawPayload = sweepSolid({
           name: partName ?? `${b.id}_Sweep_${idx}${nameSuffix}`,
-          section: evalSweepSection(s.section, values),
+          section: evalSweepSection(s.section, env),
           path: pathData.points,
           closed: s.closed ?? pathData.closed,
           frame: s.frame,
-          twistDeg: s.twistDeg !== undefined ? evalCadExpr(s.twistDeg, values) : undefined,
+          twistRad: s.twistDeg !== undefined ? measure(s.twistDeg, env, "deg") : undefined,
           densityKgM3: density,
           ...(s.colliderMode ? { colliderMode: s.colliderMode } : {}),
           ...(partMat ? { material: partMat } : {}),
           ...(s.colliderMaterial ? { colliderMaterial: s.colliderMaterial } : {}),
         });
-        const payload = placeSolid(rawPayload, at, quat, mirrorSign, s.deform, values, density, s.colliderMaterial);
+        const payload = placeSolid(rawPayload, at, quat, mirrorSign, env, s.deform, density, s.colliderMaterial);
         solids.push(payload);
         const bb = payload.geometry.boundingBox!;
         recordPart(partName, bb.getCenter(new Vector3()), new Quaternion(0, 0, 0, 1), bb.getSize(new Vector3()).multiplyScalar(0.5));
       } else if (s.kind === "panel") {
         const surf = surfaces.get(s.surface);
         if (!surf) throw new RangeError(`Body "${b.id}" panel references unknown surface "${s.surface}"`);
-        const thicknessM = evalCadExpr(s.thickness, values);
-        const density = s.density !== undefined ? evalCadExpr(s.density, values) : (bodyDensity ?? 1000);
+        const thicknessM = measure(s.thickness, env);
+        const density = s.density !== undefined ? measure(s.density, env, "kg/m3") : (bodyDensity ?? 1000);
         const pSolid = panelSolid(surf, s.tag, thicknessM);
         const { at, quat } = transformSolidPose([0, 0, 0], [0, 0, 0, 1], xfPos, xfQuat, mirrorSign);
         const rawPayload = panelPayload(pSolid, {
@@ -1196,7 +864,7 @@ export function compileCadDocument(
           ...(partMat ? { material: partMat } : {}),
           ...(s.colliderMaterial ? { colliderMaterial: s.colliderMaterial } : {}),
         });
-        const payload = placeSolid(rawPayload, at, quat, mirrorSign);
+        const payload = placeSolid(rawPayload, at, quat, mirrorSign, env);
         solids.push(payload);
         const bb = payload.geometry.boundingBox!;
         const c = bb.getCenter(new Vector3());
@@ -1255,7 +923,7 @@ export function compileCadDocument(
       const { worldPivot, worldAxis } = resolveJointAnchor(
         b.id,
         j,
-        values,
+        env,
         partRegistry,
         bodyBoundsRegistry,
       );
@@ -1268,14 +936,23 @@ export function compileCadDocument(
         `joint on ${b.id}`,
       );
 
+      const linear = j.kind === "prismatic";
+      if ((j.rangeDeg !== undefined && (j.kind !== "revolute" || j.range !== undefined)) ||
+          (j.drive?.positionTargetDeg !== undefined && (j.kind !== "revolute" || j.drive.positionTarget !== undefined)) ||
+          (j.latchForceN !== undefined && !linear) || (j.latchTorqueNm !== undefined && j.kind !== "revolute")) {
+        throw new RangeError(`Incompatible or conflicting joint measurements on "${b.id}"`);
+      }
+      const positionUnit = linear ? "m" : "rad";
+      const stiffnessUnit = linear ? "N/m" : "Nm/rad";
+      const dampingUnit = linear ? "Ns/m" : "Nms/rad";
       let limits: [number, number] | null | undefined;
       if (j.rangeDeg !== undefined) {
         limits =
           j.rangeDeg === null
             ? null
-            : [evalCadExpr(j.rangeDeg[0], values) * DEG_TO_RAD, evalCadExpr(j.rangeDeg[1], values) * DEG_TO_RAD];
+            : [measure(j.rangeDeg[0], env, "deg"), measure(j.rangeDeg[1], env, "deg")];
       } else if (j.range !== undefined) {
-        limits = j.range === null ? null : [evalCadExpr(j.range[0], values), evalCadExpr(j.range[1], values)];
+        limits = j.range === null ? null : [measure(j.range[0], env, positionUnit), measure(j.range[1], env, positionUnit)];
       }
       if (limits && limits[0] > limits[1]) {
         throw new RangeError(`Joint on "${b.id}" has min > max ([${limits[0]}, ${limits[1]}])`);
@@ -1283,30 +960,30 @@ export function compileCadDocument(
 
       const drives: KhrJointDriveSpec[] = [];
       const expDriveType: "linear" | "angular" = j.kind === "prismatic" ? "linear" : "angular";
-      const dampingVal = j.damping !== undefined ? evalCadExpr(j.damping, values) : undefined;
+      const dampingVal = j.damping !== undefined ? measure(j.damping, env, dampingUnit) : undefined;
 
       if (j.drive) {
         const d = j.drive;
         const posTarget =
           d.positionTargetDeg !== undefined
-            ? evalCadExpr(d.positionTargetDeg, values) * DEG_TO_RAD
+            ? measure(d.positionTargetDeg, env, "deg")
             : d.positionTarget !== undefined
-              ? evalCadExpr(d.positionTarget, values)
+              ? measure(d.positionTarget, env, positionUnit)
               : undefined;
-        const velTarget = d.velocityTarget !== undefined ? evalCadExpr(d.velocityTarget, values) : undefined;
+        const velTarget = d.velocityTarget !== undefined ? measure(d.velocityTarget, env, linear ? "m/s" : "rad/s", linear ? env.lengthFactor : 1) : undefined;
         drives.push({
           type: expDriveType,
           axis: primary,
           mode: d.mode ?? "acceleration",
           ...(posTarget !== undefined ? { positionTarget: posTarget } : velTarget === undefined ? { positionTarget: 0 } : {}),
           ...(velTarget !== undefined ? { velocityTarget: velTarget } : {}),
-          ...(d.stiffness !== undefined ? { stiffness: evalCadExpr(d.stiffness, values) } : {}),
+          ...(d.stiffness !== undefined ? { stiffness: measure(d.stiffness, env, stiffnessUnit) } : {}),
           ...(d.damping !== undefined
-            ? { damping: evalCadExpr(d.damping, values) }
+            ? { damping: measure(d.damping, env, dampingUnit) }
             : dampingVal !== undefined
               ? { damping: dampingVal }
               : {}),
-          ...(d.maxForce !== undefined ? { maxForce: evalCadExpr(d.maxForce, values) } : {}),
+          ...(d.maxForce !== undefined ? { maxForce: measure(d.maxForce, env, linear ? "N" : "Nm") } : {}),
         });
       } else if (
         (j.kind === "revolute" && j.latchTorqueNm !== undefined) ||
@@ -1314,12 +991,12 @@ export function compileCadDocument(
       ) {
         const maxHold =
           j.kind === "revolute"
-            ? evalCadExpr(j.latchTorqueNm!, values)
-            : evalCadExpr(j.latchForceN!, values);
+            ? measure(j.latchTorqueNm!, env, "Nm")
+            : measure(j.latchForceN!, env, "N");
         if (!(maxHold >= 0)) throw new RangeError(`Negative latch threshold on "${b.id}"`);
         const closedTarget = limits ? Math.max(limits[0], Math.min(limits[1], 0)) : 0;
         const stiffness =
-          j.latchStiffness !== undefined ? evalCadExpr(j.latchStiffness, values) : Math.max(40, maxHold * 200);
+          j.latchStiffness !== undefined ? measure(j.latchStiffness, env, stiffnessUnit) : Math.max(40, maxHold * 200);
         drives.push({
           type: expDriveType,
           axis: primary,
@@ -1343,9 +1020,9 @@ export function compileCadDocument(
 
       let resolvedBreakaway: ResolvedCadBreakaway | undefined;
       if (j.breakaway) {
-        const maxForceN = j.breakaway.maxForceN !== undefined ? evalCadExpr(j.breakaway.maxForceN, values) : undefined;
+        const maxForceN = j.breakaway.maxForceN !== undefined ? measure(j.breakaway.maxForceN, env, "N") : undefined;
         const maxTorqueNm =
-          j.breakaway.maxTorqueNm !== undefined ? evalCadExpr(j.breakaway.maxTorqueNm, values) : undefined;
+          j.breakaway.maxTorqueNm !== undefined ? measure(j.breakaway.maxTorqueNm, env, "Nm") : undefined;
         if (
           (maxForceN !== undefined && !(maxForceN > 0)) ||
           (maxTorqueNm !== undefined && !(maxTorqueNm > 0))
@@ -1392,7 +1069,7 @@ export function compileCadDocument(
     const bodyNode = builder.addBody(b.id, {
       position: staged.bodyPos,
       quaternion: staged.bodyQuat,
-      motion: b.motion ?? (b.joint ? "dynamic" : "fixed"),
+      motion: typeof b.motion === "object" ? resolveMotion(b.motion, env) : b.motion ?? (b.joint ? "dynamic" : "fixed"),
       ...(staged.bodyDensity !== undefined ? { density: staged.bodyDensity } : {}),
       ...(staged.bodyMat ? { material: staged.bodyMat } : {}),
       ...(b.colliderMaterial ? { colliderMaterial: b.colliderMaterial } : {}),
@@ -1406,7 +1083,7 @@ export function compileCadDocument(
     for (const sock of b.sockets ?? []) {
       builder.addSocket(sock.id, {
         parent: bodyNode,
-        position: evalVec3(sock.at, values, [0, 0, 0]),
+        position: evalVec3(sock.at, env, [0, 0, 0]),
         ...(sock.quat ? { quaternion: sock.quat } : {}),
         ...(sock.extras ? { extras: sock.extras } : {}),
       });
@@ -1414,9 +1091,9 @@ export function compileCadDocument(
     for (const trig of b.triggers ?? []) {
       builder.addTrigger(trig.id, {
         parent: bodyNode,
-        position: evalVec3(trig.at, values, [0, 0, 0]),
+        position: evalVec3(trig.at, env, [0, 0, 0]),
         ...(trig.quat ? { quaternion: trig.quat } : {}),
-        shape: evalTriggerShape(trig.shape, values),
+        shape: evalTriggerShape(trig.shape, env),
         ...(trig.collisionSystems ? { collisionSystems: [...trig.collisionSystems] } : {}),
         ...(trig.collideWithSystems ? { collideWithSystems: [...trig.collideWithSystems] } : {}),
         ...(trig.notCollideWithSystems ? { notCollideWithSystems: [...trig.notCollideWithSystems] } : {}),
@@ -1427,16 +1104,16 @@ export function compileCadDocument(
 
   for (const sock of document.sockets ?? []) {
     builder.addSocket(sock.id, {
-      position: evalVec3(sock.at, values, [0, 0, 0]),
+      position: evalVec3(sock.at, env, [0, 0, 0]),
       ...(sock.quat ? { quaternion: sock.quat } : {}),
       ...(sock.extras ? { extras: sock.extras } : {}),
     });
   }
   for (const trig of document.triggers ?? []) {
     builder.addTrigger(trig.id, {
-      position: evalVec3(trig.at, values, [0, 0, 0]),
+      position: evalVec3(trig.at, env, [0, 0, 0]),
       ...(trig.quat ? { quaternion: trig.quat } : {}),
-      shape: evalTriggerShape(trig.shape, values),
+      shape: evalTriggerShape(trig.shape, env),
       ...(trig.collisionSystems ? { collisionSystems: [...trig.collisionSystems] } : {}),
       ...(trig.collideWithSystems ? { collideWithSystems: [...trig.collideWithSystems] } : {}),
       ...(trig.notCollideWithSystems ? { notCollideWithSystems: [...trig.notCollideWithSystems] } : {}),
@@ -1449,9 +1126,9 @@ export function compileCadDocument(
   for (const p of document.params ?? []) {
     if (!p.handle) continue;
     const frame = p.handle.frame ?? "asset";
-    const localPos = new Vector3(...evalVec3(p.handle.position, values));
-    const localTan = new Vector3(...p.handle.tangent);
-    if (!(localTan.lengthSq() > 1e-16)) {
+    const localPos = new Vector3(...evalVec3(p.handle.position, env));
+    const localTan = new Vector3(...p.handle.tangent).multiplyScalar(env.lengthFactor);
+    if (!Number.isFinite(localTan.lengthSq()) || !(localTan.lengthSq() > 1e-16)) {
       throw new RangeError(`Zero handle tangent on CAD parameter "${p.id}"`);
     }
     if (frame !== "asset") {
@@ -1498,6 +1175,7 @@ export function compileCadDocument(
   return {
     document,
     values,
+    siValues: Object.fromEntries(Array.from(env.params, ([id,q]) => [id,q.n])),
     scene: builder.scene,
     specs: builder.specs,
     landmarks,
@@ -1514,25 +1192,25 @@ export function compileCadDocument(
 
 function evalTriggerShape(
   shape: NonNullable<KhrCadDocument["triggers"]>[number]["shape"],
-  env: Readonly<Record<string, number>>,
+  env: CadEnv,
 ): KhrImplicitShape {
   switch (shape.kind) {
     case "box":
-      return { type: "box", size: evalVec3(shape.size, env), borderRadius: shape.borderRadius === undefined ? undefined : evalCadExpr(shape.borderRadius, env) };
+      return { type: "box", size: evalVec3(shape.size, env), borderRadius: shape.borderRadius === undefined ? undefined : measure(shape.borderRadius, env) };
     case "sphere":
-      return { type: "sphere", radius: evalCadExpr(shape.radius, env) };
+      return { type: "sphere", radius: measure(shape.radius, env) };
     case "cylinder": {
-      const rb = evalCadExpr(shape.radiusBottom, env);
-      const rt = shape.radiusTop !== undefined ? evalCadExpr(shape.radiusTop, env) : rb;
+      const rb = measure(shape.radiusBottom, env);
+      const rt = shape.radiusTop !== undefined ? measure(shape.radiusTop, env) : rb;
       return {
-        type: "cylinder", height: evalCadExpr(shape.height, env), radiusBottom: rb, radiusTop: rt,
-        borderRadius: shape.borderRadius === undefined ? undefined : evalCadExpr(shape.borderRadius, env),
+        type: "cylinder", height: measure(shape.height, env), radiusBottom: rb, radiusTop: rt,
+        borderRadius: shape.borderRadius === undefined ? undefined : measure(shape.borderRadius, env),
       };
     }
     case "capsule": {
-      const rb = evalCadExpr(shape.radiusBottom, env);
-      const rt = shape.radiusTop !== undefined ? evalCadExpr(shape.radiusTop, env) : rb;
-      return { type: "capsule", height: evalCadExpr(shape.height, env), radiusBottom: rb, radiusTop: rt };
+      const rb = measure(shape.radiusBottom, env);
+      const rt = shape.radiusTop !== undefined ? measure(shape.radiusTop, env) : rb;
+      return { type: "capsule", height: measure(shape.height, env), radiusBottom: rb, radiusTop: rt };
     }
   }
 }

@@ -9,6 +9,16 @@ npm install @khr3/cad three
 - `@khr3/cad` runs in Node or the browser on `three`, `@khr3/core`, and `@khr3/c12` without React or a DOM. Pass an initialized Rapier module for native mass properties.
 - `@khr3/r3f` exports `<KhrCad />` for `@react-three/fiber` and `@pinkaphant/react-three-rapier` with live joint simulation, landmark drag handles, two-stage `maxForce` latches, and `forceImpulse()` / `torqueImpulse()` breakaway thresholds.
 
+## Authoring units
+
+Set `document.units` to `m` (default), `mm`, `cm`, `in` or `ft`. This supplies the length of bare coordinates, profile dimensions, joint travel and handle displacement. Bare linear velocity uses that length per second and inertia uses kg times that length squared. Density stays kg/m³, mass kg, time seconds, angular velocity rad/s and angles radians except fields ending in `Deg`.
+
+A parameter's own unit governs its default, bounds, step and numeric overrides. You can also pass a tagged override such as `{ width: { value: 12, unit: "in" } }`. Use `compiled.values` for editors and `compiled.siValues` for physics. Handle tangents are authored as document lengths per displayed parameter unit. World tangents are meters per displayed unit.
+
+In a millimeter document with a 20 cm parameter named `width`, `width + 10` yields 0.21 m and `width * 0.5` yields 0.1 m. Use `width + in(1)` for a one-inch addition or `{ value: 1, unit: "in" }` for a standalone measurement. Adding mass to length or using an angle as a radius throws. Use `evalCadMeasurement(document, expr, "m")` for document expressions. The two-argument `evalCadExpr` calculator has no parameter unit metadata.
+
+When migrating pre-0.33 documents, remove manual conversions on parameter references. Numeric multipliers remain ordinary arithmetic. The optional GLB scene extras retain the source document and display values for editing. Physics and geometry use SI regardless of whether those extras are included.
+
 ## Native collider mass
 
 Pass `{ rapier }` to `createKhrAsset(name, { rapier })` or `compileCadDocument(document, overrides, { rapier })` after `await rapier.init()`. This lets Rapier compute rounded volumes, indexed mesh mass and mixed-density inertia. The same module can be passed to `implicitVolume(shape, rapier)` and `implicitShapeMetrics(shape, rapier)`.

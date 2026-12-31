@@ -1,3 +1,4 @@
+import { radiansPerDegree } from "./units.js";
 import { type BufferAttribute, type BufferGeometry, Vector3 } from "three";
 import { ensureOutwardWinding } from "./diagnostics.js";
 import type { Vec2 } from "./types.js";
@@ -7,6 +8,7 @@ export interface GearProfileOptions {
   moduleM: number;
   boreM?: number;
   pressureAngleDeg?: number;
+  pressureAngleRad?: number;
   flankSamples?: number;
 }
 
@@ -14,7 +16,8 @@ export interface GearProfileOptions {
 export function gearProfile(options: GearProfileOptions): { outline: Vec2[]; holes: Vec2[][] } {
   const { teeth, moduleM } = options;
   const boreM = options.boreM ?? 0;
-  const pressureAngleDeg = options.pressureAngleDeg ?? 20;
+  if (options.pressureAngleRad !== undefined && options.pressureAngleDeg !== undefined) throw new RangeError("Conflicting pressureAngle units");
+  const alpha = options.pressureAngleRad ?? (options.pressureAngleDeg ?? 20) * radiansPerDegree;
   const flankSamples = options.flankSamples ?? 5;
   if (!Number.isInteger(teeth) || teeth < 3) {
     throw new RangeError(`gearProfile teeth must be an integer >= 3 (got ${teeth})`);
@@ -22,14 +25,14 @@ export function gearProfile(options: GearProfileOptions): { outline: Vec2[]; hol
   if (!Number.isFinite(moduleM) || moduleM <= 0) {
     throw new RangeError("gearProfile moduleM must be positive and finite");
   }
-  if (!Number.isFinite(pressureAngleDeg) || pressureAngleDeg <= 0 || pressureAngleDeg >= 45) {
-    throw new RangeError(`gearProfile pressureAngleDeg must be in (0, 45) (got ${pressureAngleDeg})`);
+  if (!Number.isFinite(alpha) || alpha <= 0 || alpha >= Math.PI / 4) {
+    throw new RangeError(`gearProfile pressure angle must be in (0, π/4) (got ${alpha})`);
   }
   if (!Number.isInteger(flankSamples) || flankSamples < 2) {
     throw new RangeError(`gearProfile flankSamples must be an integer >= 2 (got ${flankSamples})`);
   }
 
-  const alpha = (pressureAngleDeg * Math.PI) / 180;
+
   const pitchR = 0.5 * teeth * moduleM;
   const baseR = pitchR * Math.cos(alpha);
   const addendum = moduleM;
@@ -120,7 +123,13 @@ export function twistGeometry<T extends BufferGeometry>(
   totalAngleDeg: number,
   axis: "x" | "y" | "z" = "y",
 ): T {
-  if (!Number.isFinite(totalAngleDeg) || Math.abs(totalAngleDeg) <= 1e-9) return geometry;
+  return twistGeometryRad(geometry, totalAngleDeg * radiansPerDegree, axis);
+}
+
+export function twistGeometryRad<T extends BufferGeometry>(
+  geometry: T, angle: number, axis: "x" | "y" | "z",
+): T {
+  if (!Number.isFinite(angle) || Math.abs(angle) <= 1e-11) return geometry;
   const pos = geometry.getAttribute("position") as BufferAttribute | undefined;
   if (!pos || pos.count === 0) return geometry;
 
@@ -131,7 +140,7 @@ export function twistGeometry<T extends BufferGeometry>(
   const span = hi - lo;
   if (!(span > 1e-9)) return geometry;
   const mid = 0.5 * (lo + hi);
-  const radPerUnit = (totalAngleDeg * Math.PI) / 180 / span;
+  const radPerUnit = angle / span;
 
   for (let i = 0; i < pos.count; i++) {
     const x = pos.getX(i);
