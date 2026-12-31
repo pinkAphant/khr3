@@ -2,15 +2,13 @@
 from __future__ import annotations
 
 import json
-import os
-import shutil
 import struct
 import subprocess
 from collections.abc import Iterable, Iterator
 from importlib.resources import files
-from pathlib import Path
 from typing import Any, NotRequired, TypedDict, cast
 
+from . import _js
 from ._schema import (
     SCHEMA_VERSION,
     SOLID_KINDS,
@@ -86,17 +84,6 @@ def read_glb(data: bytes) -> CadRecord:
     raise ValueError("GLB has no embedded KhrCadDocument")
 
 
-def _node() -> str:
-    try:
-        root = files("nodejs_wheel")
-    except ModuleNotFoundError:
-        node = shutil.which("node")
-        if not node:
-            raise RuntimeError("Install khr3[node] or Node.js 22+ to compile GLBs") from None
-        return node
-    return str(root / "node.exe" if os.name == "nt" else root / "bin" / "node")
-
-
 def _check(doc: KhrCadDocument) -> None:
     if not doc.get("bodies"):
         raise ValueError("CAD document has no bodies")
@@ -113,13 +100,20 @@ def _check(doc: KhrCadDocument) -> None:
 
 def compile_many(documents: Iterable[KhrCadDocument],
                  overrides: dict[str, KhrCadExpr] | None = None) -> Iterator[bytes]:
-    """Stream validated GLBs in input order through one compiler process."""
-    compiler = Path(__file__).with_name("_compiler.mjs")
-    if not compiler.is_file():
-        compiler = Path(__file__).parents[2] / "compiler.mjs"
-    with subprocess.Popen([_node(), str(compiler)], stdin=subprocess.PIPE,
-                          stdout=subprocess.PIPE) as worker:
+    """Stream validated GLBs in input order through one @khr3/cad process."""
+    root = _js.find_root()
+    runner = files("khr3").joinpath("_runner.mjs").read_text(encoding="utf-8")
+    with subprocess.Popen([_js.node(), "--input-type=module", "--eval", runner], cwd=root,
+                          stdin=subprocess.PIPE, stdout=subprocess.PIPE) as worker:
         assert worker.stdin and worker.stdout
+        hello = worker.stdout.readline()
+        if not hello:
+            raise RuntimeError(f"KHR3 compiler failed to start from {root}")
+        version = json.loads(hello)["version"]
+        if not _js.compatible(version):
+            raise RuntimeError(
+                f"{_js.PACKAGE} {version} in {root} does not match khr3 {SCHEMA_VERSION}. "
+                f"Run `python -m khr3 install` or set ${_js.ROOT_ENV}.")
         for i, doc in enumerate(documents):
             try:
                 request = json.dumps([doc, overrides or {}], allow_nan=False, ensure_ascii=False)
@@ -141,6 +135,6 @@ def compile_many(documents: Iterable[KhrCadDocument],
 
 
 def compile_glb(doc: KhrCadDocument, overrides: dict[str, KhrCadExpr] | None = None) -> bytes:
-    """Compile and validate one editable GLB using the bundled KHR3 compiler."""
+    """Compile and validate one editable GLB with the installed @khr3/cad."""
     data, = compile_many([doc], overrides)
     return data
