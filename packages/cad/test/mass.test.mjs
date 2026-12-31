@@ -53,3 +53,23 @@ test("unit-density moments match a cylinder and a sphere enclosed by a tapered c
   assert.equal(cap.volume, 32 * Math.PI / 3);
   assert.equal(cap.ixx, cap.iyy);
 });
+
+test("display units cannot introduce binary drift into derived station locations", () => {
+  function resolve(value, unit) {
+    return resolveCadMeasurements({
+      length: { unit: "m", input: { value, unit } },
+      nose: { unit: "m", input: "length * 0.37" },
+      rib: { unit: "mm", input: "nose / 3" },
+    });
+  }
+  const mm = 7140 * 1.08;
+  assert.deepEqual(resolve(mm, "mm"), resolve(mm / 10, "cm"));
+  assert.deepEqual(resolve(mm, "mm"), resolve(7.7112, "m"));
+  assert.equal(resolve(1e-20, "cm").length, 1e-22);
+});
+
+test("ambiguous explicit measurements are rejected", () => {
+  for (const other of [{ expr: "1" }, { param: "a" }]) {
+    assert.throws(() => resolveCadMeasurements({ x: {unit:"m", input:{value:1, unit:"mm", ...other}} }), /Invalid CAD expression/);
+  }
+});

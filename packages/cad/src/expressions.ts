@@ -54,12 +54,18 @@ export function resolveCadMeasurements(
     active.add(id);
     const { unit, input } = fields[id]!;
     const field = cadUnit(unit);
-    const result = evaluate(input, env, field);
+    // Convert explicit inputs once into the declared field. Decimal lengths
+    // entered through different display units can differ by a binary ULP.
+    // Canonicalize at the authoring boundary before resolving dependents.
+    const measured = typeof input === "object" && input !== null && "value" in input;
+    if (measured && ("expr" in input || "param" in input)) throw new RangeError("Invalid CAD expression");
+    const result = measured
+      ? literal(convertCadValue(input.value, input.unit, unit))
+      : evaluate(input, env, field);
     check(result, field.dim, id);
-    const si = result.dim ? result : typed(result.n, field);
-    const value = typeof input === "object" && "value" in input
-      ? convertCadValue(input.value, input.unit, unit)
-      : result.dim ? result.n / field.factor : result.n;
+    const raw = result.dim ? result.n / field.factor : result.n;
+    const value = measured && same(field.dim, length) ? Number(raw.toPrecision(15)) : raw;
+    const si = result.dim ? result : typed(value, field);
     if (!Number.isFinite(value) || !Number.isFinite(si.n)) throw new RangeError(`Non-finite CAD parameter "${id}"`);
     env.params.set(id, si);
     values[id] = value;
