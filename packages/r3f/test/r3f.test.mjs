@@ -1730,6 +1730,17 @@ test("r3f 21: explicit inertiaDiagonal under non-uniform / reflected scale goes 
     assert.ok(Math.abs(diag[1] - 2 / 12) < 1e-5, `Iyy ${diag[1]} vs 1/6 from the 1x2x1 box`);
     assert.ok(Math.abs(diag[2] - 5 / 12) < 1e-5, `Izz ${diag[2]} vs 5/12 from the 1x2x1 box`);
     assert.ok(Math.abs(wz.z - 12 / 5) < 1e-4, `Z angvel ${wz.z} vs 1/Izz = 2.4`);
+    // The lock is in the body frame: turn the body 90 deg about Y, so body X points along world -Z.
+    body.setAngvel({ x: 0, y: 0, z: 0 }, true);
+    body.setRotation({ x: 0, y: Math.SQRT1_2, z: 0, w: Math.SQRT1_2 }, true);
+    body.applyTorqueImpulse({ x: 0, y: 0, z: 1 }, true);
+    const wBodyX = body.angvel();
+    body.setAngvel({ x: 0, y: 0, z: 0 }, true);
+    body.applyTorqueImpulse({ x: 1, y: 0, z: 0 }, true);
+    const wBodyZ = body.angvel();
+    console.log(`rotated 90 deg about Y: angvel after world-Z (body X) torque ${JSON.stringify(wBodyX)}, after world-X (body Z) torque ${JSON.stringify(wBodyZ)}`);
+    assert.ok(Math.hypot(wBodyX.x, wBodyX.y, wBodyX.z) < 1e-6, `locked body X rotated after turning: ${JSON.stringify(wBodyX)}`);
+    assert.ok(Math.abs(wBodyZ.x - 12 / 5) < 1e-4, `body Z free after turning: ${JSON.stringify(wBodyZ)}`);
     assert.ok(wz.z > 0, "Z axis is not locked");
     await view.unmount();
   }
