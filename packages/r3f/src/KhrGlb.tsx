@@ -88,6 +88,21 @@ function voxelSize(raw: unknown, x: number, y: number, z: number): Vec3Like | un
   return { x: s[0] * x, y: s[1] * y, z: s[2] * z };
 }
 
+// Parry treats integer coordinates as cell minima. Anchor the grid at the first
+// authored center and shift the collider by half a cell in its own frame.
+function voxelGrid(points: Float32Array, size: Vec3Like) {
+  const widths = [size.x, size.y, size.z];
+  const indices = new Int32Array(points.length);
+  for (let i = 0; i < points.length; i++) {
+    const axis = i % 3;
+    const cell = Math.round((points[i]! - points[axis]!) / widths[axis]!);
+    if (!Number.isFinite(cell) || cell < -2147483648 || cell > 2147483647) return undefined;
+    indices[i] = cell;
+  }
+  const offset = new Vector3().fromArray(points).addScaledVector(new Vector3().copy(size), -0.5);
+  return { indices, size, offset };
+}
+
 function nearEqualScale(a: number, b: number): boolean {
   return Math.abs(a - b) <= SCALE_UNIFORM_TOL * Math.max(a, b);
 }
@@ -497,11 +512,9 @@ export function KhrJoint({ link, firstRef, secondRef, mountedScene, warn }: KhrJ
     for (const d of drives) {
       const ax = d.axis + (d.type === "angular" ? 3 : 0);
       const unit = ax < 3 ? size : 1;
-      raw.jointConfigureMotorModel(
-        joint.handle,
-        ax,
-        d.mode === "force" ? rapier.MotorModel.ForceBased : rapier.MotorModel.AccelerationBased,
-      );
+      // The raw WASM API uses a separate enum with the same numeric discriminants.
+      const motorModel: number = d.mode === "force" ? rapier.MotorModel.ForceBased : rapier.MotorModel.AccelerationBased;
+      raw.jointConfigureMotorModel(joint.handle, ax, motorModel);
       raw.jointConfigureMotor(
         joint.handle,
         ax,
@@ -713,6 +726,11 @@ export function KhrCollider({
   const rawBorder = options?.borderRadius ?? 0;
   const border = rawBorder * x;
   const buffers = useMemo(() => extractColliderBuffers(item, asset), [item, asset]);
+  const grid = useMemo(() => {
+    if (!buffers || typeof buffers === "string" || buffers.kind !== "points") return undefined;
+    const size = voxelSize(options?.voxelSize, x, y, z);
+    return size && voxelGrid(buffers.points, size);
+  }, [buffers, options?.voxelSize, x, y, z]);
   const hullPoints = useMemo(() => {
     if (!shape || rawBorder) return undefined;
     if (shape.type === "sphere") {
@@ -826,10 +844,15 @@ export function KhrCollider({
         }}
       />
     ) : buffers.kind === "points" ? (
-      voxelSize(options?.voxelSize, x, y, z) ? (
-        <VoxelsCollider key={density ?? "khr"} {...props} args={[buffers.points, voxelSize(options?.voxelSize, x, y, z)!]} />
+      grid ? (
+        <VoxelsCollider
+          key={density ?? "khr"}
+          {...props}
+          position={grid.offset.clone().applyQuaternion(quaternion).add(position).toArray()}
+          args={[grid.indices, grid.size]}
+        />
       ) : (
-        skip("POINTS mesh collider needs extras.khr3.voxelSize (Parry Voxels)")
+        skip("POINTS mesh collider needs a valid voxelSize and signed 32-bit grid coordinates")
       )
     ) : buffers.kind === "lines" ? (
       buffers.indices.length === 2 ? (

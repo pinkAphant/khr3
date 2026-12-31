@@ -1944,10 +1944,71 @@ test("r3f 24: glTF LINES / LINE_STRIP / single-triangle / POINTS mesh colliders 
   assert.deepEqual([sa.x, sb.x], [0, 1]);
   const hit = worldRef.castRay(new RAPIER.Ray({ x: 12, y: 2, z: 0 }, { x: 0, y: -1, z: 0 }), 5, true);
   console.log(`ray onto voxels: toi=${hit?.timeOfImpact}`);
-  // Parry Voxels quantize each point to the grid cell [k*s, (k+1)*s): point (0, 0.5, 0) with s = 0.5 fills y in [0.5, 1.0],
-  // so a ray from y = 2 straight down at the collider origin hits the top face y = 1.0 at toi 1.
-  assert.ok(hit && Math.abs(hit.timeOfImpact - 1) < 1e-5, `voxel top face at y=1.0 -> toi 1, got ${hit?.timeOfImpact}`);
+  // A 0.5-wide voxel centered at y=0.5 ends at 0.75. The ray starts at y=2.
+  assert.ok(hit && Math.abs(hit.timeOfImpact - 1.25) < 1e-5, `voxel center y=0.5 -> toi 1.25, got ${hit?.timeOfImpact}`);
   await view.unmount();
+});
+
+test("r3f 24b: LINE_LOOP closes the final edge and LINE_STRIP leaves the same edge open", async () => {
+  for (const loop of [true, false]) {
+    const root = new THREE.Scene();
+    const g = new THREE.BufferGeometry();
+    g.setAttribute("position", new THREE.Float32BufferAttribute([0,0,0, 1,0,0, 1,1,0, 0,1,0], 3));
+    const line = loop ? new THREE.LineLoop(g) : new THREE.Line(g);
+    line.name = loop ? "Loop" : "Strip";
+    root.add(line);
+    const { view, asset } = await mountGlb(await exportKhrGlb(root, [{
+      node: line, collider: { meshNode: line, convexHull: false },
+    }]));
+    try {
+      await view.advance(1);
+      const col = asset.bodies[0].ref.current.collider(0);
+      const expected = loop ? [0,1, 1,2, 2,3, 3,0] : [0,1, 1,2, 2,3];
+      assert.deepEqual(Array.from(col.shape.indices), expected);
+      // Enter the square at X=0 and exit at X=1. Only the loop has the left edge.
+      const ray = new RAPIER.Ray({ x: -1, y: 0.5, z: 0 }, { x: 1, y: 0, z: 0 });
+      // The native TOI-only path misses zero-thickness polyline bounds for parallel rays.
+      const hit = col.castRayAndGetNormal(ray, 3, true)?.timeOfImpact;
+      // An oblique ray crosses only the closing edge. Exercise the TOI-only path too.
+      const diagonal = new RAPIER.Ray({ x: -1, y: 0.5, z: 1 }, { x: 1, y: 0, z: -1 });
+      const toi = col.castRay(diagonal, 3, true);
+      assert.ok(loop ? Math.abs(toi - 1) < 1e-5 : toi === -1, line.name + " oblique TOI " + toi);
+      console.log(line.name, "ray TOI", hit);
+      assert.ok(Math.abs(hit - (loop ? 1 : 2)) < 1e-5, line.name + " ray TOI " + hit);
+    } finally {
+      await view.unmount();
+    }
+  }
+});
+
+test("r3f 24c: POINTS are voxel centers at unit, non-dyadic and anisotropic scales", async () => {
+  const results = [];
+  for (const [sx, sy, sz] of [[1, 1, 1], [0.3, 0.3, 0.3], [0.6, 0.3, 0.8]]) {
+    const root = new THREE.Scene();
+    const g = new THREE.BufferGeometry();
+    g.setAttribute("position", new THREE.Float32BufferAttribute([0,0,0, 0,0.5,0, 1,1.5,0], 3));
+    const points = new THREE.Points(g);
+    points.name = "Voxels";
+    points.scale.set(sx, sy, sz);
+    root.add(points);
+    const { view, asset } = await mountGlb(await exportKhrGlb(root, [{
+      node: points, collider: { meshNode: points, convexHull: false, voxelSize: 0.5 },
+    }]));
+    try {
+      await view.advance(1);
+      const col = asset.bodies[0].ref.current.collider(0);
+      for (const [x, y] of [[0, 0.5], [1, 1.5]]) {
+        const from = { x: (x + 0.1) * sx, y: 3, z: 0.1 * sz };
+        const t = col.castRay(new RAPIER.Ray(from, { x: 0, y: -1, z: 0 }), 4, true);
+        const expected = (y + 0.25) * sy;
+        results.push({ sy, y, expected, actual: from.y - t });
+      }
+    } finally {
+      await view.unmount();
+    }
+  }
+  for (const r of results) console.log("voxel", JSON.stringify(r));
+  for (const r of results) assert.ok(Math.abs(r.expected - r.actual) < 1e-5, JSON.stringify(r));
 });
 
 test("r3f 25: extras.khr3.compound mounts a Parry Compound of per-primitive hulls; extras.khr3.heightfield mounts a Parry HeightField from a grid mesh", async () => {

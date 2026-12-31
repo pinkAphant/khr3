@@ -16,6 +16,7 @@ type Round = { height?: number; radiusTop?: number; radiusBottom?: number };
 /** Native collider options emitted under extras.khr3. */
 export interface KhrShapeExtras {
   borderRadius?: number;
+  /** POINTS are cell centers on a grid anchored at the first point. */
   voxelSize?: number | Vec3Tuple;
   compound?: boolean;
   heightfield?: boolean;

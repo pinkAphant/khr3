@@ -12,6 +12,8 @@ For non-uniform scale with explicit, unlocked principal inertia, use a Rapier bu
 
 KHR3 writes its optional collider settings under `extras.khr3`. Use `meshMode: "convexMesh"` with `convexHull: true` to preserve indexed convex faces, or `meshMode: "convexDecomposition"` with `convexHull: false` to decompose an indexed mesh. A spherical `borderRadius` requires uniform absolute scale. The loader warns and skips a distorted rounded collider.
 
+For POINTS, `voxelSize` is the cell width or an XYZ tuple. Points represent cell centers. The first point anchors the grid and subsequent points snap to the nearest cell. Indexed grid coordinates keep the centers stable under fractional or unequal node scales.
+
 ## Load a `.glb` from a URL
 
 ```tsx
