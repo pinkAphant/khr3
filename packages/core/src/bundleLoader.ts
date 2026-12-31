@@ -6,7 +6,7 @@ import { GLTFLoader, type GLTF, type GLTFLoaderPlugin, type GLTFParser } from "t
 import { KTX2Loader } from "three/examples/jsm/loaders/KTX2Loader.js";
 import { MeshoptDecoder } from "three/examples/jsm/libs/meshopt_decoder.module.js";
 import { KhrValidationError, type KhrImplicitShape } from "./schema.js";
-import { createKhrLoaderPlugin, readScene } from "./scene.js";
+import { compileSceneGraph, createKhrLoaderPlugin, readScene } from "./scene.js";
 import { KHR_BUNDLE_USERDATA_KEY, type KhrColliderShape, type KhrTriggerSpec, type KhrJointSpec, type KhrBodySpec, type KhrAssetBundle, computeRelativePose, extractMeshColliderShape, scaleColliderShape } from "./bundleTypes.js";
 import { disposeSceneGpuResources } from "./resources.js";
 
@@ -104,8 +104,36 @@ function reqArr<T>(val: unknown, label: string): T[] {
 
 type RawNode = NonNullable<RawGltfJson["nodes"]>[number];
 
+type BundleGraph = GLTF | ReturnType<typeof compileSceneGraph>;
+
+/** Resolve an authored assembly with the same joint frames and collider
+ * ownership rules as binary GLB loading. A group acts as the asset frame. */
+export function compileKhrBundle(
+    root: THREE.Group | THREE.Scene,
+    specs: readonly import("./schema.js").KhrExportNodeSpec[] = [],
+    extras?: Record<string, unknown>,
+): KhrAssetBundle {
+    const graph = compileSceneGraph(root, specs, extras);
+    const bundle = extractKhrBundleFromGltf(graph);
+    // Authoring uses one index per constraint. GLB definition indices can
+    // be shared by several instances with identical limits and drives.
+    bundle.joints?.forEach((joint, index) => { joint.index = index; });
+    const group = graph.scene.children[0];
+    if ((root as THREE.Group).isGroup && (group as THREE.Group)?.isGroup &&
+        group.position.lengthSq() === 0 && group.scale.equals(new THREE.Vector3(1, 1, 1)) &&
+        group.quaternion.equals(new THREE.Quaternion()) && !bundle.bodies.some(b => b.object === group)) {
+        group.removeFromParent();
+        group.userData = { ...group.userData, ...graph.scene.userData };
+        group.animations = graph.animations;
+        bundle.scene = group as THREE.Group;
+    }
+    // This is a semantic graph, not a serialized GLB with buffer views.
+    delete bundle.json;
+    return bundle;
+}
+
 function buildNodeGraphLookup(
-    gltf: GLTF,
+    gltf: BundleGraph,
     rawNodes: NonNullable<RawGltfJson["nodes"]>,
     rawGltf: RawGltfJson | undefined,
     unattachedMeshes?: ReadonlyMap<number, THREE.Object3D>,
@@ -316,7 +344,7 @@ const _nodePos = new THREE.Vector3();
 const _nodeQuat = new THREE.Quaternion();
 
 export function extractKhrBundleFromGltf(
-    gltf: GLTF,
+    gltf: BundleGraph,
     unattachedMeshes?: ReadonlyMap<number, THREE.Object3D>,
 ): KhrAssetBundle {
     if (!gltf.scene) throw new KhrValidationError("GLTF asset has no active scene");
@@ -415,6 +443,7 @@ export function extractKhrBundleFromGltf(
         if (decoded.unsupported) diagnostics.push(`${nodeNames[i]}: ${decoded.unsupported}`);
         links.push({
             ...decoded,
+            drive: decoded.drives[0] ?? null,
             definition,
             index: j.joint,
             nodeName: child.nodeName,

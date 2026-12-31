@@ -1722,7 +1722,13 @@ export function applyCadRecipeParams<T extends Parameter>(
     p.id, { unit: p.unit ?? units, input: (Object.hasOwn(inputs, p.id) ? inputs[p.id] : p.expression ?? p.default) as KhrCadExpr },
   ]));
   if (Object.keys(fields).length !== params.length) throw new RangeError("Duplicate CAD parameter");
-  const values = resolveCadMeasurements(fields);
+  let values: Record<string, number>;
+  try {
+    values = resolveCadMeasurements(fields);
+  } catch (cause) {
+    if (!(cause instanceof RangeError)) throw cause;
+    throw new RangeError(`Invalid override or derived parameter: ${cause.message}`, { cause });
+  }
   return params.map(p => {
     const input = fields[p.id]!.input;
     const value = values[p.id]!;

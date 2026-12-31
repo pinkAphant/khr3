@@ -235,6 +235,7 @@ export function scaleColliderShape(shape: KhrColliderShape, node: THREE.Object3D
     if (![x, y, z].every((n) => Number.isFinite(n) && n > 0)) {
         throw new KhrValidationError(`Invalid collider scale on "${node.name}"`);
     }
+    if (Math.max(Math.abs(x - 1), Math.abs(y - 1), Math.abs(z - 1)) < 1e-14 && scale.equals(new THREE.Vector3(x, y, z))) return shape;
     const circular = nearEqualScale(x, z);
     const uniform = circular && nearEqualScale(x, y);
     const radius = "borderRadius" in shape ? shape.borderRadius : undefined;
@@ -271,4 +272,49 @@ export function scaleColliderShape(shape: KhrColliderShape, node: THREE.Object3D
         return { ...shape, ...border, height: y * shape.height, radiusTop: x * shape.radiusTop, radiusBottom: x * shape.radiusBottom };
     }
     return { type: "convexHull", meshNodeName: node.name, vertices: roundHull(shape, scale) };
+}
+
+export interface KhrSocketPose {
+    name: string;
+    position: Vec3Tuple;
+    quaternion: QuatTuple;
+    parentPartName: string | null;
+}
+
+const SOCKET_PREFIX_RE = /^(?:socket|ik)_(.+)$/i;
+
+/** Socket poses are in asset coordinates, even when the asset is mounted in a scene. */
+export function collectCanonicalSockets(
+  root: THREE.Object3D,
+  defaultParentPartName: string | null = null,
+  bodies?: ReadonlySet<THREE.Object3D>,
+) {
+  root.updateWorldMatrix(true, true);
+  const inverse = root.matrixWorld.clone().invert();
+  const sockets: Record<string, [number, number, number]> = Object.create(null);
+  const socketPoses: Record<string, KhrSocketPose> = Object.create(null);
+  const relative = new THREE.Matrix4();
+  const p = new THREE.Vector3(), q = new THREE.Quaternion(), scale = new THREE.Vector3();
+  root.traverse((obj) => {
+    if (obj === root) return;
+    const short = SOCKET_PREFIX_RE.exec(obj.name)?.[1];
+    const id = typeof obj.userData.socketId === 'string' ? obj.userData.socketId : '';
+    if (!short && !id && !obj.userData.isIkAnchor) return;
+    relative.multiplyMatrices(inverse, obj.matrixWorld).decompose(p, q, scale);
+    const position: [number, number, number] = p.toArray();
+    const quaternion: [number, number, number, number] = q.normalize().toArray();
+    let owner = obj.parent;
+    if (bodies) {
+      while (owner && owner !== root && !bodies.has(owner)) owner = owner.parent;
+      if (owner && !bodies.has(owner)) owner = null;
+    }
+    const parentPartName = bodies ? owner?.name || defaultParentPartName :
+      defaultParentPartName ?? (owner !== root && owner?.name || null);
+    for (const name of [obj.name, short, id]) {
+      if (!name) continue;
+      sockets[name] = position;
+      socketPoses[name] = { name, position, quaternion, parentPartName };
+    }
+  });
+  return { sockets, socketPoses };
 }

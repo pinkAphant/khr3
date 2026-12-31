@@ -72,3 +72,9 @@ call `disposeKhrBundle(instance)` on release. Geometry, skeleton and texture
 resources stay alive until their last registered owner is released. Dispose
 the template when evicting it. The root `exportKhrGlb` function also works
 headlessly with RGBA DataTextures and temporarily mounted subtrees.
+
+Use `compileKhrBundle(root, specs, extras)` from `@khr3/core/bundle` to
+construct an editable assembly directly from the authored scene and export
+specifications. It shares the scene graph compiler and GLB joint decoder
+with the compact and binary paths. `collectCanonicalSockets` resolves
+named anchors relative to the asset and identifies their owning rigid bodies.

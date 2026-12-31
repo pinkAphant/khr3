@@ -53,3 +53,13 @@ test("invalid dimensional dependencies and template cycles are rejected", () => 
   doc.archetypes.base.extends = "shelf";
   assert.throws(() => compileDeclarative(doc), /cycl|circul/i);
 });
+
+test("presentation units never change canonical GLB bytes", async () => {
+  const native = compileDeclarative(schema, {length: 1000});
+  const explicit = compileDeclarative(schema, {length: {value: 1, unit: "m"}});
+  assert.equal(explicit.document.params[1].displayUnit, "m");
+  assert.deepEqual(await explicit.compiled.toGlb(), await native.compiled.toGlb());
+  assert.equal(explicit.document.params[1].displayUnit, "m");
+  const edited = input => compileCadDocument(native.document, {length: input}).toGlb();
+  assert.deepEqual(await edited(1250), await edited({value: 125, unit: "cm"}));
+});

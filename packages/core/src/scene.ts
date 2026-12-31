@@ -96,6 +96,15 @@ export function compileKhrScene<TBody = unknown, TJoint = unknown>(
   specs: readonly KhrExportNodeSpec[] = [],
   sceneExtras?: Record<string, unknown>,
 ): KhrParsedAsset<TBody, TJoint> {
+  return readSceneInternal<TBody, TJoint>(compileSceneGraph(root, specs, sceneExtras), "embedded glTF");
+}
+
+/** Shared semantic graph for both the compact scene and editable assembly projections. */
+export function compileSceneGraph(
+  root: Object3D,
+  specs: readonly KhrExportNodeSpec[],
+  sceneExtras?: Record<string, unknown>,
+) {
   if (!isObject3D(root)) throw new KhrValidationError("compileKhrScene: root must be a THREE.Object3D");
   root.updateMatrixWorld(true);
   const clonedRoot = clone(root);
@@ -229,7 +238,11 @@ export function compileKhrScene<TBody = unknown, TJoint = unknown>(
 
   if (sceneDef.extras) sourceScene.userData = cloneJsonExtras(sceneDef.extras);
   const animations = (root.animations ?? []).map((clip) => clip.clone());
-  return readSceneInternal<TBody, TJoint>({ parser: { json: gltf as RawSceneJson, associations }, scene: sourceScene, animations }, "embedded glTF");
+  const json = Object.assign(gltf as RawSceneJson, {
+    asset: { version: "2.0" },
+    meshes: Array.from({length: meshCount}, () => ({})),
+  });
+  return { parser: { json, associations }, scene: sourceScene, animations };
 }
 
 interface RawSceneJson {

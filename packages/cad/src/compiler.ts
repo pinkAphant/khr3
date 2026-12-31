@@ -1202,11 +1202,19 @@ export function compileCadDocument(
   }
 
   const buildSceneExtras = (embedDocument: boolean): Record<string, unknown> | undefined => {
-    if (!embedDocument && !document.extras) return undefined;
+    const extras = document.extras && resolveCadExtras(document.extras, env);
+    if (!embedDocument) return extras;
+    // Display preferences belong to the author's editor. Equivalent measurements
+    // must have identical physical interchange, including the editable defaults.
+    const source = structuredClone(document);
+    for (const param of source.params ?? []) delete param.displayUnit;
+    const inputs = Object.fromEntries(Object.entries(overrides).map(([id, input]) => [
+      id, typeof input === "object" && "value" in input ? values[id] : structuredClone(input),
+    ]));
     return {
-      ...(document.extras && resolveCadExtras(document.extras, env)),
-      ...(embedDocument ? { khrCad: { document: structuredClone(document), values: { ...values },
-        ...(Object.keys(overrides).length ? { overrides: structuredClone(overrides) } : {}) } } : {}),
+      ...extras,
+      khrCad: { document: source, values: { ...values },
+        ...(Object.keys(inputs).length ? { overrides: inputs } : {}) },
     };
   };
 

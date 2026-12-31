@@ -44,3 +44,32 @@ test("headless textured articulated bundle preserves materials, joints and owner
 test("bundle admission rejects truncated input", async () => {
   await assert.rejects(loadKhrGlb(new Uint8Array(11)), /GLB/i);
 });
+
+test("compiled and loaded assemblies share collider transforms, joint frames and sockets", async () => {
+  const {compileKhrBundle, collectCanonicalSockets} = await import("@khr3/core/bundle");
+  const root = new Group();
+  const base = new Group();
+  base.name = "base";
+  const arm = new Group();
+  arm.name = "arm";
+  arm.position.x = 1;
+  const pivot = new Group();
+  pivot.name = "Socket_Grip";
+  pivot.position.z = 0.5;
+  arm.add(pivot);
+  root.add(base, arm);
+  const specs = [
+    {node:base, motion:{isKinematic:true}},
+    {node:arm, motion:{mass:2}, joint:{connectedNode:base, kind:"revolute",axis:[0,1,0],limits:[0,1.2]}},
+    {node:pivot, collider:{shape:{type:"sphere",radius:0.25}}},
+  ];
+  const live = compileKhrBundle(root,specs);
+  const loaded = await loadKhrGlb(await exportKhrGlb(root,specs));
+  assert.deepEqual(live.joints,loaded.joints);
+  const armOf = asset => asset.bodies.find(b => b.nodeName === "arm");
+  assert.deepEqual(armOf(live).colliders, armOf(loaded).colliders);
+  const {socketPoses} = collectCanonicalSockets(live.scene,null,new Set(live.bodies.map(b => b.object)));
+  assert.equal(socketPoses.Grip.parentPartName,"arm");
+  assert.deepEqual(socketPoses.Grip.position,[1,0,0.5]);
+  assert.equal(root.children.length,2);
+});
