@@ -13,7 +13,7 @@ if sys.version_info >= (3, 11):
 else:
     NotRequired = Any  # type: ignore[assignment,misc]
 
-SCHEMA_VERSION: str = "0.33.0"
+SCHEMA_VERSION: str = "0.33.1"
 
 COMBINE_MODES: tuple[str, ...] = ("average", "minimum", "maximum", "multiply")
 SHAPE_TYPES: tuple[str, ...] = ("box", "sphere", "capsule", "cylinder", "plane")

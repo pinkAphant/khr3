@@ -399,3 +399,19 @@ export function evalCadExpr(expr: KhrCadExpr, values: Readonly<Record<string, nu
   if (!Number.isFinite(q.n)) throw new RangeError("Non-finite CAD expression");
   return q.n;
 }
+
+/** Only explicit {$cad, unit} leaves in JSON metadata participate in CAD evaluation. */
+export function resolveCadExtras(extras: Record<string, unknown>, env: CadEnv): Record<string, unknown> {
+  function resolve(value: unknown): unknown {
+    if (Array.isArray(value)) return value.map(resolve);
+    if (!value || typeof value !== "object") return value;
+    const obj = value as Record<string, unknown>;
+    if (Object.hasOwn(obj, "$cad") && Object.hasOwn(obj, "unit") && Object.keys(obj).length === 2) {
+      const name = obj.unit as CadParamUnit;
+      cadUnit(name);
+      return measure(obj.$cad as KhrCadExpr, env, name);
+    }
+    return Object.fromEntries(Object.entries(obj).map(([key, item]) => [key, resolve(item)]));
+  }
+  return Object.fromEntries(Object.entries(extras).map(([key, item]) => [key, resolve(item)]));
+}

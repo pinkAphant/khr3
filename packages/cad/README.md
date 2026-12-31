@@ -17,6 +17,8 @@ A parameter's own unit governs its default, bounds, step and numeric overrides. 
 
 In a millimeter document with a 20 cm parameter named `width`, `width + 10` yields 0.21 m and `width * 0.5` yields 0.1 m. Use `width + in(1)` for a one-inch addition or `{ value: 1, unit: "in" }` for a standalone measurement. Adding mass to length or using an angle as a radius throws. Use `evalCadMeasurement(document, expr, "m")` for document expressions. The two-argument `evalCadExpr` calculator has no parameter unit metadata.
 
+To bind custom socket, trigger, body or scene metadata to a measurement, use an explicit leaf such as `{ radius: { $cad: "diameter / 2", unit: "m" } }` inside `extras`. The compiler checks the dimension and writes the SI value. Other JSON values, including strings beginning with `$`, remain data.
+
 When migrating pre-0.33 documents, remove manual conversions on parameter references. Numeric multipliers remain ordinary arithmetic. The optional GLB scene extras retain the source document and display values for editing. Physics and geometry use SI regardless of whether those extras are included.
 
 ## Native collider mass

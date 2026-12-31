@@ -157,3 +157,19 @@ test("explicit overrides, degree slots and angular limits share one SI value", (
   d.bodies[1].joint = { parent: "Base", kind: "revolute", range: [0, "turn"], drive: { positionTarget: "turn / 2" } };
   assert.deepEqual(compileCadDocument(d).joints, c.joints);
 });
+
+test("explicit socket and trigger metadata bindings follow overrides through GLB reload", async () => {
+  const doc = rig(true);
+  const extras = { tuning: { radius: { $cad: "width / 2", unit: "m" }, label: "$width" } };
+  doc.bodies[1].sockets[0].extras = extras;
+  doc.triggers[0].extras = extras;
+  const c = compileCadDocument(doc, { width: 120 });
+  const parsed = await parseKhrGlb(await c.toGlb());
+  for (const name of ["Grip", "Sense"]) {
+    const root = name === "Grip" ? parsed.bodies.find(b => b.object.name === "Slide").object : parsed.scene;
+    assert.deepEqual(root.getObjectByName(name).userData.tuning, { radius: 0.6, label: "$width" });
+  }
+  assert.deepEqual(parsed.scene.userData.khrCad.document.triggers[0].extras, extras);
+  extras.tuning.radius.$cad = "weight";
+  assert.throws(() => compileCadDocument(doc), /dimensions/);
+});

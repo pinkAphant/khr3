@@ -31,7 +31,7 @@ import type {
 } from "./schema.js";
 import { faceDirVector, type FaceDir, type KhrCadColliderMaterial, type KhrCadSolidPayload, type Quat, type Vec2, type Vec3 } from "./types.js";
 
-import { cadEnvironment, measure, type CadEnv } from "./expressions.js";
+import { cadEnvironment, measure, resolveCadExtras, type CadEnv } from "./expressions.js";
 import { cadUnit, convertCadValue, radiansPerDegree } from "./units.js";
 import type { CadParamUnit } from "./authoring.js";
 import type { KhrCadMotion } from "./schema.js";
@@ -913,7 +913,7 @@ export function compileCadDocument(
   for (const staged of stagedBodies) {
     const b = staged.spec;
     let khrJoint: KhrExportNodeFields["joint"] | undefined;
-    let bodyExtras: Record<string, unknown> | undefined = b.extras ? structuredClone(b.extras) : undefined;
+    let bodyExtras: Record<string, unknown> | undefined = b.extras ? resolveCadExtras(b.extras, env) : undefined;
 
     if (b.joint) {
       const j = b.joint;
@@ -1085,7 +1085,7 @@ export function compileCadDocument(
         parent: bodyNode,
         position: evalVec3(sock.at, env, [0, 0, 0]),
         ...(sock.quat ? { quaternion: sock.quat } : {}),
-        ...(sock.extras ? { extras: sock.extras } : {}),
+        ...(sock.extras ? { extras: resolveCadExtras(sock.extras, env) } : {}),
       });
     }
     for (const trig of b.triggers ?? []) {
@@ -1097,7 +1097,7 @@ export function compileCadDocument(
         ...(trig.collisionSystems ? { collisionSystems: [...trig.collisionSystems] } : {}),
         ...(trig.collideWithSystems ? { collideWithSystems: [...trig.collideWithSystems] } : {}),
         ...(trig.notCollideWithSystems ? { notCollideWithSystems: [...trig.notCollideWithSystems] } : {}),
-        ...(trig.extras ? { extras: trig.extras } : {}),
+        ...(trig.extras ? { extras: resolveCadExtras(trig.extras, env) } : {}),
       });
     }
   }
@@ -1106,7 +1106,7 @@ export function compileCadDocument(
     builder.addSocket(sock.id, {
       position: evalVec3(sock.at, env, [0, 0, 0]),
       ...(sock.quat ? { quaternion: sock.quat } : {}),
-      ...(sock.extras ? { extras: sock.extras } : {}),
+      ...(sock.extras ? { extras: resolveCadExtras(sock.extras, env) } : {}),
     });
   }
   for (const trig of document.triggers ?? []) {
@@ -1117,7 +1117,7 @@ export function compileCadDocument(
       ...(trig.collisionSystems ? { collisionSystems: [...trig.collisionSystems] } : {}),
       ...(trig.collideWithSystems ? { collideWithSystems: [...trig.collideWithSystems] } : {}),
       ...(trig.notCollideWithSystems ? { notCollideWithSystems: [...trig.notCollideWithSystems] } : {}),
-      ...(trig.extras ? { extras: trig.extras } : {}),
+      ...(trig.extras ? { extras: resolveCadExtras(trig.extras, env) } : {}),
     });
   }
 
@@ -1167,7 +1167,7 @@ export function compileCadDocument(
   const buildSceneExtras = (embedDocument: boolean): Record<string, unknown> | undefined => {
     if (!embedDocument && !document.extras) return undefined;
     return {
-      ...document.extras,
+      ...(document.extras && resolveCadExtras(document.extras, env)),
       ...(embedDocument ? { khrCad: { document: structuredClone(document), values: { ...values } } } : {}),
     };
   };
