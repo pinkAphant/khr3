@@ -280,7 +280,25 @@ function applyBodyMotion(
     // the node scale at fixed mass (second-moment tensor S·C·Sᵀ, glamx eigensolver): non-uniform and reflected
     // scales give the exact tensor and its new principal frame; zero (locked) axes stay locked.
     const [ix, iy, iz] = motion.inertiaDiagonal;
-    if (Number.isFinite(scale.x) && Number.isFinite(scale.y) && Number.isFinite(scale.z)) {
+    const lockedAxes = [ix === 0, iy === 0, iz === 0];
+    if (lockedAxes.some(Boolean)) {
+      // A locked (zero) axis carries no moment, so the authored tensor has no exact scaled form.
+      // Rapier's order instead: mass properties come from the real (scaled) collider shapes at
+      // this mass, then rotation about the locked axes is disabled on the body.
+      const bi = body.principalInertia();
+      const bf = body.principalInertiaLocalFrame();
+      _inertia.set(bi.x * ratio, bi.y * ratio, bi.z * ratio);
+      const enabled = [true, true, true];
+      for (let i = 0; i < 3; i++) {
+        if (!lockedAxes[i]) continue;
+        _vec.set(i === 0 ? 1 : 0, i === 1 ? 1 : 0, i === 2 ? 1 : 0).applyQuaternion(_frame);
+        const axis = [Math.abs(_vec.x), Math.abs(_vec.y), Math.abs(_vec.z)].findIndex((c) => c > 1 - 1e-6);
+        if (axis < 0) console.warn("[@khr3/r3f] locked inertia axis is not a body axis; Rapier locks only X/Y/Z, axis left unlocked");
+        else enabled[axis] = false;
+      }
+      _frame.set(bf.x, bf.y, bf.z, bf.w);
+      body.setEnabledRotations(enabled[0]!, enabled[1]!, enabled[2]!, wakeUp);
+    } else if (Number.isFinite(scale.x) && Number.isFinite(scale.y) && Number.isFinite(scale.z)) {
       const scaled = rapier.scaleMassProperties(
         {
           mass,

@@ -1714,7 +1714,7 @@ test("r3f 21: explicit inertiaDiagonal under non-uniform / reflected scale goes 
     await view.unmount();
   }
 
-  // 2. inertia [0,2,4] scaled [1,2,1] keeps X locked under torque.
+  // 2. inertia [0,2,4] scaled [1,2,1]: inertia from the real 1x2x1 box, X locked Rapier-style.
   {
     const { view, body } = await mountScaledInertia([1, 2, 1], { mass: 1, inertiaDiagonal: [0, 2, 4] });
     const diag = tensorDiagonal(body);
@@ -1726,7 +1726,10 @@ test("r3f 21: explicit inertiaDiagonal under non-uniform / reflected scale goes 
     console.log(`[0,2,4] scale [1,2,1]: principal ${JSON.stringify(body.principalInertia())}, tensor diag ${JSON.stringify(diag)}, angvel after X torque impulse ${JSON.stringify(wx)}, after Z ${JSON.stringify(wz)}`);
     assert.equal(wx.x, 0, `locked X axis rotated: ${wx.x}`);
     assert.ok(Math.abs(wx.y) < 1e-7 && Math.abs(wx.z) < 1e-7, `X torque leaked: ${JSON.stringify(wx)}`);
-    assert.ok(Math.abs(diag[1] - 2) < 1e-4, `Iyy ${diag[1]} (Y scale leaves Iyy alone)`);
+    // Real shape: unit box scaled [1,2,1] = 1x2x1 box at mass 1 -> Iyy = (1+1)/12, Izz = (1+4)/12.
+    assert.ok(Math.abs(diag[1] - 2 / 12) < 1e-5, `Iyy ${diag[1]} vs 1/6 from the 1x2x1 box`);
+    assert.ok(Math.abs(diag[2] - 5 / 12) < 1e-5, `Izz ${diag[2]} vs 5/12 from the 1x2x1 box`);
+    assert.ok(Math.abs(wz.z - 12 / 5) < 1e-4, `Z angvel ${wz.z} vs 1/Izz = 2.4`);
     assert.ok(wz.z > 0, "Z axis is not locked");
     await view.unmount();
   }
