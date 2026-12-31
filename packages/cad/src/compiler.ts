@@ -6,6 +6,7 @@ import { displaceGeometry, gearProfile, twistGeometryRad } from "./deform.js";
 import { hollowBoxSolid } from "./hollowBox.js";
 import { computeSurfaceOffsets, type ControlSurface, panelPayload, panelSolid } from "./panels.js";
 import { profileSolid, type SolidProfile } from "./profileSolid.js";
+import { buildLoftedSolid } from "./mesh.js";
 import { geometryVolumeAndCom, revolveSolid } from "./revolveSolid.js";
 import {
   sampleSplinePath,
@@ -224,6 +225,33 @@ function evalProfile(profile: SolidProfileExpr, env: CadEnv): SolidProfile {
       return g.holes.length > 0 ? { kind: "perforated", outline: g.outline, holes: g.holes } : { kind: "polygon", outline: g.outline };
     }
   }
+}
+
+function loftPayload(
+  name: string,
+  rings: Vec3[][],
+  density: number,
+  mode: "trimesh" | "convexHull" = "convexHull",
+  colliderMaterial?: KhrCadColliderMaterial,
+  material?: KhrCadSolidPayload["material"],
+): KhrCadSolidPayload {
+  if (mode !== "trimesh" && mode !== "convexHull") throw new RangeError("Invalid loft collider mode");
+  const geometry = buildLoftedSolid(rings, { snapToLattice: false });
+  const { volume, centerOfMass } = geometryVolumeAndCom(geometry);
+  if (!(volume > 0 && Number.isFinite(volume))) {
+    geometry.dispose();
+    throw new RangeError("Loft requires a finite, nonzero enclosed volume");
+  }
+  const position = geometry.getAttribute("position");
+  if (!geometry.index) geometry.setIndex(Array.from({ length: position.count }, (_, i) => i));
+  const vertices = new Float32Array(position.array);
+  const shape = mode === "trimesh"
+    ? { type: mode, vertices, indices: new Uint32Array(geometry.index!.array), meshNodeName: name + "_Trimesh" }
+    : { type: mode, vertices, meshNodeName: name + "_Hull" };
+  return {
+    name, geometry, material, volume, centerOfMass, mass: volume * density,
+    colliders: [{ ...colliderMaterial, density, shape, localPosition: [0, 0, 0], localQuaternion: [0, 0, 0, 1] }],
+  };
 }
 
 /**
@@ -809,12 +837,16 @@ export function compileCadDocument(
         const localCenter = localBox.getCenter(new Vector3()).applyQuaternion(localQuat).add(atVec);
         const hs = localBox.getSize(new Vector3()).multiplyScalar(0.5);
         recordPart(partName, localCenter, localQuat, hs);
-      } else if (s.kind === "revolve") {
+      } else if (s.kind === "loft" || s.kind === "revolve") {
         const rawAt = evalVec3(s.at, env, [0, 0, 0]);
         const rawQuat: Quat = s.quat ? ([...s.quat] as Quat) : [0, 0, 0, 1];
         const { at, quat } = transformSolidPose(rawAt, rawQuat, xfPos, xfQuat, mirrorSign);
         const density = s.density !== undefined ? measure(s.density, env, "kg/m3") : (bodyDensity ?? 1000);
-        const rawPayload = revolveSolid({
+        const rawPayload = s.kind === "loft" ? loftPayload(
+          partName ?? `${b.id}_Loft_${idx}${nameSuffix}`,
+          s.rings.map(ring => ring.map(point => evalVec3(point, env, [0, 0, 0]))),
+          density, s.colliderMode, s.colliderMaterial, partMat,
+        ) : revolveSolid({
           name: partName ?? `${b.id}_Revolve_${idx}${nameSuffix}`,
           profile: s.profile.map((pt) => evalVec2(pt, env)),
           segments: s.segments !== undefined ? Math.round(measure(s.segments, env, "ratio")) : undefined,

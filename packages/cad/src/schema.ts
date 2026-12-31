@@ -166,6 +166,18 @@ export type KhrCadSolid =
       colliderMaterial?: KhrCadColliderMaterial;
     } & KhrCadVisualStyle)
   | ({
+      kind: "loft";
+      name?: string;
+      /** Ordered, equally sampled closed sections. Omit repeated closing points. */
+      rings: readonly (readonly KhrCadVec3Expr[])[];
+      at?: KhrCadVec3Expr;
+      quat?: Quat;
+      density?: KhrCadExpr;
+      deform?: KhrCadDeformExpr;
+      colliderMode?: "convexHull" | "trimesh";
+      colliderMaterial?: KhrCadColliderMaterial;
+    } & KhrCadVisualStyle)
+  | ({
       kind: "revolve";
       name?: string;
       /** 2D `[radius, y]` profile points (`radius >= 0`). Close loop (`first === last`) for rings/tori. */

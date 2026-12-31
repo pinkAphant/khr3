@@ -13,13 +13,13 @@ if sys.version_info >= (3, 11):
 else:
     NotRequired = Any  # type: ignore[assignment,misc]
 
-SCHEMA_VERSION: str = "0.33.1"
+SCHEMA_VERSION: str = "0.34.0"
 
 COMBINE_MODES: tuple[str, ...] = ("average", "minimum", "maximum", "multiply")
 SHAPE_TYPES: tuple[str, ...] = ("box", "sphere", "capsule", "cylinder", "plane")
 FACE_DIRS: tuple[str, ...] = ("+x", "-x", "+y", "-y", "+z", "-z")
 PROFILE_KINDS: tuple[str, ...] = ("annulus", "arch", "door", "polygon", "perforated", "gear")
-SOLID_KINDS: tuple[str, ...] = ("box", "sphere", "cylinder", "capsule", "hollowBox", "profile", "panel", "revolve", "sweep", "repeat", "mirror")
+SOLID_KINDS: tuple[str, ...] = ("box", "sphere", "cylinder", "capsule", "hollowBox", "profile", "panel", "loft", "revolve", "sweep", "repeat", "mirror")
 SWEEP_SECTION_KINDS: tuple[str, ...] = ("circle", "rect", "superellipse", "polygon")
 SWEEP_PATH_KINDS: tuple[str, ...] = ("points", "spline", "circle", "torusKnot")
 JOINT_KINDS: tuple[str, ...] = ("revolute", "prismatic", "fixed", "spherical")

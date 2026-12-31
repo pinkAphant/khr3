@@ -83,3 +83,21 @@ export const hingedChest: KhrCadDocument = {
 const compiled = compileCadDocument(hingedChest);
 const glbBytes = await compiled.toGlb();
 ```
+
+### Lofting cross-sections
+
+A solid with `kind: "loft"` joins corresponding vertices of successive rings.
+Use consistently wound, equally sampled sections with convex caps and omit
+the repeated closing point. Each coordinate accepts a length expression.
+Use `colliderMode: "trimesh"` for concave surfaces or the default
+`"convexHull"` for convex solids. As with sweeps, a hull spans recesses.
+
+```js
+const section = z => [[0, 0, z], ["width", 0, z], ["width", 1, z], [0, 1, z]]
+const solid = { kind: "loft", rings: [section(0), section("length")], density: 650 }
+```
+
+For direct geometry work, `@khr3/cad/mesh` exposes Three.js mesh operations
+including section lofts, profile extrusion, mitered shells and swept tubes.
+These accept metres. Pass `snapToLattice: false` to keep unsnapped coordinates
+when using grid-based builders. Document lofts disable snapping automatically.

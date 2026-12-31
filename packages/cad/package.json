@@ -1,6 +1,6 @@
 {
   "name": "@khr3/cad",
-  "version": "0.33.1",
+  "version": "0.34.0",
   "description": "Headless declarative parametric CAD schema compiler for glTF KHR_physics_rigid_bodies and KHR_implicit_shapes",
   "license": "MIT",
   "type": "module",
@@ -12,7 +12,11 @@
       "types": "./dist/index.d.ts",
       "import": "./dist/index.js"
     },
-    "./package.json": "./package.json"
+    "./package.json": "./package.json",
+    "./mesh": {
+      "types": "./dist/mesh.d.ts",
+      "import": "./dist/mesh.js"
+    }
   },
   "files": [
     "dist",
@@ -34,8 +38,8 @@
     "access": "public"
   },
   "dependencies": {
-    "@khr3/c12": "^0.33.1",
-    "@khr3/core": "^0.33.1"
+    "@khr3/c12": "^0.34.0",
+    "@khr3/core": "^0.34.0"
   },
   "peerDependencies": {
     "three": ">=0.185.0",

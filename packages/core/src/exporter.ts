@@ -1,3 +1,4 @@
+import { ensureHeadlessFileReader } from "./fileReader.js";
 import * as THREE from "three";
 import * as WebGLTextureUtils from "three/addons/utils/WebGLTextureUtils.js";
 import { GLTFExporter, type GLTFExporterOptions, type GLTFExporterPlugin, type GLTFWriter } from "three/addons/exporters/GLTFExporter.js";
@@ -561,6 +562,7 @@ export async function exportKhrGlb(
 ): Promise<ArrayBuffer> {
   if (!isObject3D(root)) throw new KhrValidationError("exportKhrGlb: root must be a THREE.Object3D");
   root.updateMatrixWorld(true);
+  ensureHeadlessFileReader();
   const exporter = new GLTFExporter();
   if (typeof document !== "undefined") exporter.setTextureUtils(WebGLTextureUtils);
   exporter.register(createKhrExporterPlugin(root, specs, sceneExtras));
