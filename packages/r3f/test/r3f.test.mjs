@@ -1877,3 +1877,79 @@ test("r3f 24: glTF LINES / LINE_STRIP / single-triangle / POINTS mesh colliders 
   assert.ok(hit && Math.abs(hit.timeOfImpact - 1) < 1e-5, `voxel top face at y=1.0 -> toi 1, got ${hit?.timeOfImpact}`);
   await view.unmount();
 });
+
+test("r3f 25: extras.compound mounts a Parry Compound of per-primitive hulls; extras.heightfield mounts a Parry HeightField from a grid mesh", async () => {
+  const root = new THREE.Scene();
+  const comp = new THREE.Object3D();
+  comp.name = "Comp";
+  // One glTF mesh with two primitives (a multi-material geometry exports one primitive per group).
+  const ga = new THREE.BoxGeometry(1, 1, 1).translate(-1, 0, 0).toNonIndexed();
+  const gb = new THREE.BoxGeometry(1, 2, 1).translate(1, 0, 0).toNonIndexed();
+  const merged = new THREE.BufferGeometry();
+  merged.setAttribute("position", new THREE.Float32BufferAttribute([...ga.attributes.position.array, ...gb.attributes.position.array], 3));
+  merged.addGroup(0, ga.attributes.position.count, 0);
+  merged.addGroup(ga.attributes.position.count, gb.attributes.position.count, 1);
+  const partsGroup = new THREE.Mesh(merged, [new THREE.MeshBasicMaterial(), new THREE.MeshBasicMaterial({ color: 0xff0000 })]);
+  partsGroup.name = "CompGeo";
+  comp.add(partsGroup);
+  root.add(comp);
+
+  const terrain = new THREE.Object3D();
+  terrain.name = "Terrain";
+  terrain.position.set(10, 0, 0);
+  const grid = new THREE.PlaneGeometry(4, 2, 4, 2); // 5 x 3 vertices
+  grid.rotateX(-Math.PI / 2);
+  const pos = grid.attributes.position;
+  for (let i = 0; i < pos.count; i++) pos.setY(i, 0.25 * pos.getX(i) + 0.5 * pos.getZ(i) * pos.getZ(i)); // y = x/4 + z^2/2
+  const tMesh = new THREE.Mesh(grid, new THREE.MeshBasicMaterial());
+  tMesh.name = "TerrainGeo";
+  terrain.add(tMesh);
+  root.add(terrain);
+
+  const glb = await exportKhrGlb(root, [
+    { nodeName: "Comp", motion: { gravityFactor: 0 }, collider: { meshNodeName: "CompGeo", convexHull: true, compound: true } },
+    { nodeName: "Terrain", collider: { meshNodeName: "TerrainGeo", convexHull: false, heightfield: true } },
+  ]);
+  let worldRef;
+  function GrabWorld() {
+    worldRef = useRapier().world;
+    return null;
+  }
+  let asset;
+  let resolve;
+  const ready = new Promise((r) => (resolve = r));
+  const view = await mount(
+    physics([createElement(Stepper), createElement(GrabWorld), createElement(r3fPkg.KhrGlb, { src: toDataUri(glb), onAsset: (v) => { asset = v; resolve(v); } })], { gravity: [0, 0, 0] }),
+  );
+  await ready;
+  await view.advance(1);
+  const ST = RAPIER.ShapeType;
+  const compBody = asset.bodies.find((x) => x.object.name === "Comp").ref.current;
+  const cc = compBody.collider(0);
+  console.log(`Comp: ${ST[cc.shape.type]} parts=${cc.shape.shapes?.length} [${cc.shape.shapes?.map((p) => ST[p.type]).join(", ")}] numColliders=${compBody.numColliders()} mass=${compBody.mass()} localCom=${JSON.stringify(compBody.localCom())}`);
+  assert.equal(compBody.numColliders(), 1);
+  assert.equal(cc.shape.type, ST.Compound);
+  assert.equal(cc.shape.shapes.length, 2);
+  assert.ok(Math.abs(compBody.mass() - 3) < 1e-4, `density-1 mass of 1 + 2 m^3 hulls: ${compBody.mass()}`);
+  assert.ok(Math.abs(compBody.localCom().x - (-1 * 1 + 1 * 2) / 3) < 1e-5, `CoM x ${compBody.localCom().x}`);
+
+  let hfCol;
+  worldRef.forEachCollider((c) => {
+    if (c.shape.type === ST.HeightField) hfCol = c;
+  });
+  assert.ok(hfCol, "HeightField collider mounted");
+  const hs = hfCol.shape;
+  console.log(`Terrain: ${ST[hs.type]} nrows=${hs.nrows} ncols=${hs.ncols} scale=${JSON.stringify(hs.scale)} at ${JSON.stringify(hfCol.translation())}`);
+  assert.equal(hs.nrows, 2);
+  assert.equal(hs.ncols, 4);
+  const probes = [];
+  for (const [x, z] of [[-2, -1], [1, 0], [2, 1], [0, -1], [-1, 1]]) {
+    const hit = worldRef.castRay(new RAPIER.Ray({ x: 10 + x, y: 5, z }, { x: 0, y: -1, z: 0 }), 10, true);
+    const y = 5 - (hit?.timeOfImpact ?? NaN);
+    const expected = 0.25 * x + 0.5 * z * z;
+    probes.push(`(${x},${z}) y=${y.toFixed(6)} expected ${expected}`);
+    assert.ok(Math.abs(y - expected) < 1e-5, `height at (${x},${z}): ${y} vs ${expected}`);
+  }
+  console.log(`Terrain ray probes: ${probes.join("; ")}`);
+  await view.unmount();
+});

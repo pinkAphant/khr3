@@ -371,7 +371,7 @@ export function applyKhrSpecsToGltf(ctx: KhrSpecPatchContext): void {
   let hasPhysics = false;
 
   const encodeGeoRef = (
-    item: { shape?: KhrImplicitShape; meshNode?: THREE.Object3D; meshNodeName?: string; convexHull?: boolean; borderRadius?: number; voxelSize?: number | Vec3Tuple },
+    item: { shape?: KhrImplicitShape; meshNode?: THREE.Object3D; meshNodeName?: string; convexHull?: boolean; borderRadius?: number; voxelSize?: number | Vec3Tuple; compound?: boolean; heightfield?: boolean },
     label: string,
   ): Record<string, unknown> => {
     const hasMesh = item.meshNode !== undefined || item.meshNodeName !== undefined;
@@ -389,6 +389,14 @@ export function applyKhrSpecsToGltf(ctx: KhrSpecPatchContext): void {
       const vs = typeof item.voxelSize === "number" ? [item.voxelSize, item.voxelSize, item.voxelSize] : item.voxelSize;
       if (!Array.isArray(vs) || vs.length !== 3 || !vs.every(isPosNum)) throw new KhrValidationError(`exportKhrGlb: ${label} invalid voxelSize`);
       geo.extras = { ...(geo.extras as object | undefined), voxelSize: item.voxelSize };
+    }
+    if (item.compound) {
+      if (!item.convexHull) throw new KhrValidationError(`exportKhrGlb: ${label} compound requires convexHull: true`);
+      geo.extras = { ...(geo.extras as object | undefined), compound: true };
+    }
+    if (item.heightfield) {
+      if (item.convexHull) throw new KhrValidationError(`exportKhrGlb: ${label} heightfield requires convexHull: false`);
+      geo.extras = { ...(geo.extras as object | undefined), heightfield: true };
     }
     return geo;
   };

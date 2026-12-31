@@ -14,7 +14,7 @@ export class KhrValidationError extends Error {
 type Round = { height?: number; radiusTop?: number; radiusBottom?: number };
 
 /** khr3 extension carried in glTF `extras` (KHR_implicit_shapes has no rounded shapes). */
-export type KhrShapeExtras = { borderRadius?: number; voxelSize?: number | Vec3Tuple };
+export type KhrShapeExtras = { borderRadius?: number; voxelSize?: number | Vec3Tuple; compound?: boolean; heightfield?: boolean };
 
 export type KhrSchemaShape = (
   | { type: "box"; box?: { size?: Vec3Tuple } }
@@ -160,6 +160,10 @@ export interface KhrExportNodeFields {
     borderRadius?: number;
     /** khr3: POINTS mesh collider as Parry Voxels (voxel centers = points). */
     voxelSize?: number | Vec3Tuple;
+    /** khr3: convexHull mesh collider as a Parry Compound of one hull per primitive. */
+    compound?: boolean;
+    /** khr3: regular XZ grid mesh collider as a Parry HeightField. */
+    heightfield?: boolean;
     friction?: number;
     staticFriction?: number;
     dynamicFriction?: number;
@@ -202,6 +206,21 @@ export interface KhrMeshBuffers {
   indices: Uint32Array;
   /** Primitive kind of a non-hull mesh collider: TRIANGLES (default), LINES/LINE_STRIP/LINE_LOOP as segment pairs, or POINTS. */
   kind?: "triangles" | "lines" | "points";
+  /** `extras.compound` on a convexHull mesh collider: one convex hull per mesh primitive (Parry Compound). */
+  parts?: Float32Array[];
+  /** `extras.heightfield` on a regular XZ grid mesh collider (Parry HeightField). */
+  heightfield?: KhrHeightfield;
+}
+
+export interface KhrHeightfield {
+  /** Cells along Z (rows) and X (columns); heights has (nrows + 1) * (ncols + 1) entries, column-major. */
+  nrows: number;
+  ncols: number;
+  heights: Float32Array;
+  /** Grid extent along X and Z, and the height multiplier (1). */
+  scale: { x: number; y: number; z: number };
+  /** Grid center in the collider frame (Parry heightfields are centered on X/Z). */
+  center: { x: number; y: number; z: number };
 }
 
 export interface KhrParsedCollider {

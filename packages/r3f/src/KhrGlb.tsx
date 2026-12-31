@@ -30,6 +30,7 @@ import {
   useFilterIntersectionPair,
   useRapier,
   type RapierRigidBody,
+  useBeforePhysicsStep,
 } from "@pinkaphant/react-three-rapier";
 import type RAPIER from "@pinkaphant/rapier3d-simd-compat";
 import { Object3D, Quaternion, Skeleton, SkinnedMesh, Vector3 } from "three";
@@ -495,6 +496,68 @@ export function KhrJoint({ link, firstRef, secondRef, mountedScene, warn }: KhrJ
   return null;
 }
 
+const KhrBodyContext = createContext<RefObject<RapierRigidBody | null> | null>(null);
+
+type DescColliderProps = {
+  build: () => RAPIER.ColliderDesc | null;
+  offset?: { x: number; y: number; z: number };
+  ref: (col: RAPIER.Collider | null) => void;
+  position: number[];
+  quaternion: number[];
+  sensor?: boolean;
+  density?: number;
+  friction?: number;
+  restitution?: number;
+  frictionCombineRule?: RAPIER.CoefficientCombineRule;
+  restitutionCombineRule?: RAPIER.CoefficientCombineRule;
+  activeCollisionTypes?: number;
+};
+
+/** Mounts a collider straight from a Rapier ColliderDesc (Compound, HeightField) on the enclosing RigidBody. */
+function KhrDescCollider({ build, offset, ref, position, quaternion, sensor, density, friction, restitution, frictionCombineRule, restitutionCombineRule, activeCollisionTypes }: DescColliderProps) {
+  const { world } = useRapier();
+  const bodyRef = useContext(KhrBodyContext);
+  const refCb = useRef(ref);
+  refCb.current = ref;
+  const buildRef = useRef(build);
+  buildRef.current = build;
+  const key = JSON.stringify([position, quaternion, offset, sensor, density, friction, restitution, frictionCombineRule, restitutionCombineRule, activeCollisionTypes]);
+  // The enclosing RigidBody creates its Rapier body in its own effect, after its children's
+  // effects have run, so the collider is created on the first frame where the body exists.
+  const colRef = useRef<RAPIER.Collider | null>(null);
+  const tryCreate = () => {
+    if (colRef.current) return;
+    const body = bodyRef?.current;
+    if (!body) return;
+    const desc = buildRef.current();
+    if (!desc) return;
+    const q = new Quaternion(quaternion[0], quaternion[1], quaternion[2], quaternion[3]);
+    const off = new Vector3(offset?.x ?? 0, offset?.y ?? 0, offset?.z ?? 0).applyQuaternion(q);
+    desc.setTranslation(position[0]! + off.x, position[1]! + off.y, position[2]! + off.z);
+    desc.setRotation({ x: q.x, y: q.y, z: q.z, w: q.w });
+    if (sensor) desc.setSensor(true);
+    if (density !== undefined) desc.setDensity(density);
+    if (friction !== undefined) desc.setFriction(friction);
+    if (restitution !== undefined) desc.setRestitution(restitution);
+    if (frictionCombineRule !== undefined) desc.setFrictionCombineRule(frictionCombineRule);
+    if (restitutionCombineRule !== undefined) desc.setRestitutionCombineRule(restitutionCombineRule);
+    if (activeCollisionTypes !== undefined) desc.setActiveCollisionTypes(activeCollisionTypes);
+    colRef.current = world.createCollider(desc, body);
+    refCb.current(colRef.current);
+  };
+  useEffect(() => {
+    tryCreate();
+    return () => {
+      const col = colRef.current;
+      colRef.current = null;
+      if (col && world.getCollider(col.handle)) world.removeCollider(col, true);
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [world, bodyRef, key]);
+  useBeforePhysicsStep(tryCreate);
+  return null;
+}
+
 export function KhrCollider({
   item,
   asset,
@@ -666,10 +729,32 @@ export function KhrCollider({
       />
     );
   } else if (buffers)
-    element = hasMeshRef && geo.convexHull && border > 0 ? (
+    element = buffers.parts ? (
+      <KhrDescCollider
+        key={density ?? "khr"}
+        {...props}
+        build={() =>
+          rapier.ColliderDesc.compound(
+            buffers.parts!.map((p) => border > 0 ? new rapier.RoundConvexPolyhedron(p, null, border) : new rapier.ConvexPolyhedron(p, null)),
+            buffers.parts!.map(() => ({ x: 0, y: 0, z: 0 })),
+            buffers.parts!.map(() => ({ x: 0, y: 0, z: 0, w: 1 })),
+          )
+        }
+      />
+    ) : hasMeshRef && geo.convexHull && border > 0 ? (
       <RoundConvexHullCollider key={density ?? "khr"} {...props} args={[buffers.points, border]} />
     ) : hasMeshRef && geo.convexHull ? (
       <ConvexHullCollider key={density ?? "khr"} {...props} args={[buffers.points]} />
+    ) : buffers.heightfield ? (
+      <KhrDescCollider
+        key={density ?? "khr"}
+        {...props}
+        offset={buffers.heightfield.center}
+        build={() => {
+          const hf = buffers.heightfield!;
+          return rapier.ColliderDesc.heightfield(hf.nrows, hf.ncols, hf.heights, hf.scale);
+        }}
+      />
     ) : buffers.kind === "points" ? (
       voxelSize(geo.extras?.voxelSize, x, y, z) ? (
         <VoxelsCollider key={density ?? "khr"} {...props} args={[buffers.points, voxelSize(geo.extras?.voxelSize, x, y, z)!]} />
@@ -919,6 +1004,7 @@ export function KhrScene({
             lockTranslations={!fixed && Boolean(motion && !motion.isKinematic && motion.mass === 0)}
           >
             {motion && <primitive object={object} />}
+            <KhrBodyContext.Provider value={bodyRef as RefObject<RapierRigidBody | null>}>
             {colliders.map((item, i) => (
               <KhrCollider
                 key={`${item.index}:${item.sensor ? "s" : "c"}:${i}`}
@@ -932,6 +1018,7 @@ export function KhrScene({
                 onContactForce={onContactForce}
               />
             ))}
+            </KhrBodyContext.Provider>
           </RigidBody>
         );
       })}

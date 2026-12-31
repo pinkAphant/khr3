@@ -19,6 +19,7 @@ export {
   type KhrJointLimit,
   type KhrLocalFrame,
   type KhrMeshBuffers,
+  type KhrHeightfield,
   type KhrMotion,
   type KhrNodeJoint,
   type KhrNodePhysicsExt,
