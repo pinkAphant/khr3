@@ -13,17 +13,21 @@ export class KhrValidationError extends Error {
 
 type Round = { height?: number; radiusTop?: number; radiusBottom?: number };
 
-export type KhrSchemaShape =
+/** khr3 extension carried in glTF `extras` (KHR_implicit_shapes has no rounded shapes). */
+export type KhrShapeExtras = { borderRadius?: number };
+
+export type KhrSchemaShape = (
   | { type: "box"; box?: { size?: Vec3Tuple } }
   | { type: "sphere"; sphere?: { radius?: number } }
   | { type: "capsule"; capsule?: Round }
   | { type: "cylinder"; cylinder?: Round }
-  | { type: "plane"; plane?: { sizeX?: number; sizeZ?: number; doubleSided?: boolean } };
+  | { type: "plane"; plane?: { sizeX?: number; sizeZ?: number; doubleSided?: boolean } }
+) & { extras?: KhrShapeExtras };
 
 export type KhrImplicitShape =
-  | { type: "box"; size: Vec3Tuple }
+  | { type: "box"; size: Vec3Tuple; borderRadius?: number }
   | { type: "sphere"; radius: number }
-  | { type: "cylinder"; height: number; radiusTop: number; radiusBottom: number }
+  | { type: "cylinder"; height: number; radiusTop: number; radiusBottom: number; borderRadius?: number }
   | { type: "capsule"; height: number; radiusTop: number; radiusBottom: number }
   | { type: "plane"; sizeX: number; sizeZ: number; doubleSided: boolean };
 
@@ -56,6 +60,8 @@ export interface KhrMotion {
 
 export type KhrGeometryDesc = {
   convexHull?: boolean;
+  /** khr3: rounded mesh collider (Rapier roundConvexHull / roundConvexMesh). */
+  extras?: KhrShapeExtras;
   shape?: number;
   node?: number;
   mesh?: number;
@@ -150,6 +156,8 @@ export interface KhrExportNodeFields {
     meshNode?: Object3D;
     meshNodeName?: string;
     convexHull?: boolean;
+    /** khr3 rounded mesh collider; shapes carry `borderRadius` on the shape itself. */
+    borderRadius?: number;
     friction?: number;
     staticFriction?: number;
     dynamicFriction?: number;

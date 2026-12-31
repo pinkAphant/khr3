@@ -1759,3 +1759,58 @@ test("r3f 22: 11 kg mixed-density assembly keeps CoM X -0.4090909 and Iyy 2.7424
 function assertNear3(actual, expected, label, eps = 1e-4) {
   actual.forEach((v, i) => assert.ok(Math.abs(v - expected[i]) <= eps, `${label}: expected ${expected}, got ${actual}`));
 }
+
+test("r3f 23: borderRadius mounts Parry round shapes (RoundCuboid, RoundCylinder, RoundCone, RoundConvexHull/Mesh) with Parry round mass", async () => {
+  const root = new THREE.Scene();
+  const names = ["RBox", "RCyl", "RCone", "RHullBody"];
+  for (const [i, n] of names.entries()) {
+    const o = new THREE.Object3D();
+    o.name = n;
+    o.position.set(i * 3, 0, 0);
+    root.add(o);
+  }
+  const hullMesh = new THREE.Mesh(new THREE.BoxGeometry(1, 1, 1), new THREE.MeshBasicMaterial());
+  hullMesh.name = "RHull";
+  root.getObjectByName("RHullBody").add(hullMesh);
+  const glb = await exportKhrGlb(root, [
+    { nodeName: "RBox", motion: { mass: 1 }, collider: { shape: { type: "box", size: [2, 1, 1], borderRadius: 0.1 } } },
+    { nodeName: "RCyl", motion: { mass: 1 }, collider: { shape: { type: "cylinder", height: 1, radiusTop: 0.5, radiusBottom: 0.5, borderRadius: 0.1 } } },
+    { nodeName: "RCone", motion: { mass: 1 }, collider: { shape: { type: "cylinder", height: 1, radiusTop: 0, radiusBottom: 0.5, borderRadius: 0.05 } } },
+    { nodeName: "RHullBody", motion: { mass: 1 } },
+    { nodeName: "RHull", collider: { meshNodeName: "RHull", convexHull: true, borderRadius: 0.1 } },
+  ]);
+  let asset;
+  let resolve;
+  const ready = new Promise((r) => (resolve = r));
+  const view = await mount(
+    physics([createElement(r3fPkg.KhrGlb, { src: toDataUri(glb), onAsset: (v) => { asset = v; resolve(v); } })], { gravity: [0, 0, 0] }),
+  );
+  await ready;
+  const body = (n) => asset.bodies.find((b) => b.object.name === n).ref.current;
+  const col = (n) => body(n).collider(0);
+  const ST = RAPIER.ShapeType;
+  const rows = names.map((n) => {
+    const c = col(n);
+    return { n, type: ST[c.shape.type], border: c.shape.borderRadius, mass: body(n).mass(), inertia: body(n).principalInertia() };
+  });
+  for (const r of rows) console.log(`${r.n}: ${r.type} borderRadius=${r.border} mass=${r.mass} principalInertia=${JSON.stringify(r.inertia)}`);
+  assert.equal(col("RBox").shape.type, ST.RoundCuboid);
+  assert.deepEqual([col("RBox").shape.halfExtents.x, col("RBox").shape.halfExtents.y, col("RBox").shape.halfExtents.z].map((v) => +v.toFixed(6)), [0.9, 0.4, 0.4]);
+  assert.ok(Math.abs(col("RBox").shape.borderRadius - 0.1) < 1e-7);
+  assert.equal(col("RCyl").shape.type, ST.RoundCylinder);
+  assert.ok(Math.abs(col("RCyl").shape.halfHeight - 0.4) < 1e-6 && Math.abs(col("RCyl").shape.radius - 0.4) < 1e-6);
+  assert.equal(col("RCone").shape.type, ST.RoundCone);
+  assert.equal(col("RHullBody").shape.type, ST.RoundConvexPolyhedron);
+  for (const r of rows) assert.ok(Math.abs(r.mass - 1) < 1e-4, `${r.n} mass ${r.mass}`);
+
+  // Rounded box keeps the authored outer size: its density-1 mass equals Parry's round-cuboid volume,
+  // (core + faces + edges + corners) = 1.8*0.8*0.8 + 2*0.1*(1.8*0.8 + 1.8*0.8 + 0.8*0.8) + pi*0.01*(1.8+0.8+0.8) + 4/3*pi*0.001.
+  const rc = new RAPIER.World({ x: 0, y: 0, z: 0 });
+  const rb = rc.createRigidBody(RAPIER.RigidBodyDesc.dynamic());
+  const probe = rc.createCollider(RAPIER.ColliderDesc.roundCuboid(0.9, 0.4, 0.4, 0.1).setDensity(1), rb);
+  const expectedVol = 1.8 * 0.8 * 0.8 + 2 * 0.1 * (1.8 * 0.8 * 2 + 0.8 * 0.8) + Math.PI * 0.01 * (1.8 + 0.8 + 0.8) + (4 / 3) * Math.PI * 0.001;
+  console.log(`round cuboid density-1 mass ${probe.mass()} vs analytic volume ${expectedVol}`);
+  assert.ok(Math.abs(probe.mass() - expectedVol) < 1e-4, `${probe.mass()} vs ${expectedVol}`);
+  rc.free();
+  await view.unmount();
+});

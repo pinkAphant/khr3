@@ -14,6 +14,11 @@ import {
   CylinderCollider,
   HalfSpaceCollider,
   RigidBody,
+  RoundConeCollider,
+  RoundConvexHullCollider,
+  RoundConvexMeshCollider,
+  RoundCuboidCollider,
+  RoundCylinderCollider,
   TaperedCapsuleCollider,
   TaperedCylinderCollider,
   TrimeshCollider,
@@ -562,6 +567,11 @@ export function KhrCollider({
   const circular = nearEqualScale(x, z);
   const uniform = circular && nearEqualScale(x, y);
   const rScale = 0.5 * (x + z);
+  // khr3 extension: glTF extras.borderRadius on the implicit shape (or on the mesh collider geometry).
+  // Implicit shapes keep their authored outer size (inner core shrinks by the radius); mesh hulls are
+  // inflated by it, as Parry's round convex shapes are. Scaled by the smallest |scale| component.
+  const rawBorder = (geo?.shape !== undefined ? shape?.extras?.borderRadius : geo?.extras?.borderRadius) ?? 0;
+  const border = Number.isFinite(rawBorder) && rawBorder > 0 ? rawBorder * Math.min(x, y, z) : 0;
   const buffers = useMemo(() => extractColliderBuffers(item, asset), [item, asset]);
   const hullPoints = useMemo(() => {
     if (!shape) return undefined;
@@ -628,8 +638,16 @@ export function KhrCollider({
       />
     );
   } else if (buffers)
-    element = hasMeshRef && geo.convexHull ? (
+    element = hasMeshRef && geo.convexHull && border > 0 ? (
+      buffers.indices && buffers.indices.length >= 12 ? (
+        <RoundConvexMeshCollider key={density ?? "khr"} {...props} args={[buffers.points, buffers.indices, border]} />
+      ) : (
+        <RoundConvexHullCollider key={density ?? "khr"} {...props} args={[buffers.points, border]} />
+      )
+    ) : hasMeshRef && geo.convexHull ? (
       <ConvexHullCollider key={density ?? "khr"} {...props} args={[buffers.points]} />
+    ) : border > 0 ? (
+      skip("borderRadius needs convexHull: true on a mesh collider (Parry has no rounded trimesh)")
     ) : (
       <TrimeshCollider
         key={density ?? "khr"}
@@ -638,13 +656,23 @@ export function KhrCollider({
       />
     );
   else if (!shape) return skip("missing shape " + geo.shape);
-  else if (hullPoints) element = <ConvexHullCollider key={density ?? "khr"} {...props} args={[hullPoints]} />;
+  else if (hullPoints)
+    element =
+      border > 0 ? (
+        <RoundConvexHullCollider key={density ?? "khr"} {...props} args={[hullPoints, border]} />
+      ) : (
+        <ConvexHullCollider key={density ?? "khr"} {...props} args={[hullPoints]} />
+      );
   else {
     switch (shape.type) {
       case "box": {
         const [w, h, dep] = shape.box?.size ?? [1, 1, 1];
         if (!(w > 0 && h > 0 && dep > 0)) return skip("invalid box dimensions");
-        element = <CuboidCollider key={density ?? "khr"} {...props} args={[(w * x) / 2, (h * y) / 2, (dep * z) / 2]} />;
+        const [hx, hy, hz] = [(w * x) / 2, (h * y) / 2, (dep * z) / 2];
+        if (border > 0) {
+          if (!(border < Math.min(hx, hy, hz))) return skip("borderRadius must be smaller than every box half-extent");
+          element = <RoundCuboidCollider key={density ?? "khr"} {...props} args={[hx - border, hy - border, hz - border, border]} />;
+        } else element = <CuboidCollider key={density ?? "khr"} {...props} args={[hx, hy, hz]} />;
         break;
       }
       case "sphere": {
@@ -681,7 +709,19 @@ export function KhrCollider({
         const flipY = scale.y < 0;
         const effTop = flipY ? radiusBottom : radiusTop;
         const effBottom = flipY ? radiusTop : radiusBottom;
-        if (effTop === 0) {
+        if (border > 0 && effTop !== 0 && effTop !== effBottom) {
+          return skip("borderRadius on a tapered cylinder is not supported (Parry has no round tapered cylinder)");
+        }
+        if (border > 0) {
+          const rad = Math.max(effTop, effBottom) * rScale;
+          if (!(border < half && border < rad)) return skip("borderRadius must be smaller than the half-height and radius");
+          element =
+            effTop === 0 ? (
+              <RoundConeCollider key={density ?? "khr"} {...props} args={[half - border, rad - border, border]} />
+            ) : (
+              <RoundCylinderCollider key={density ?? "khr"} {...props} args={[half - border, rad - border, border]} />
+            );
+        } else if (effTop === 0) {
           element = <ConeCollider key={density ?? "khr"} {...props} args={[half, effBottom * rScale]} />;
         } else if (effTop === effBottom) {
           element = <CylinderCollider key={density ?? "khr"} {...props} args={[half, effTop * rScale]} />;

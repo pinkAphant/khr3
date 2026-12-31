@@ -63,7 +63,7 @@ function encodeShape(shape: KhrImplicitShape, nodeName: string): KhrSchemaShape 
     if (!Array.isArray(shape.size) || shape.size.length !== 3 || !shape.size.every(isPosNum)) {
       throw new KhrValidationError(`Invalid box.size on "${nodeName}"`);
     }
-    return { type: "box", box: { size: shape.size } };
+    return withBorder({ type: "box", box: { size: shape.size } }, shape.borderRadius, nodeName);
   }
   if (shape.type === "sphere") {
     if (!isPosNum(shape.radius)) throw new KhrValidationError(`Invalid sphere.radius on "${nodeName}"`);
@@ -79,7 +79,15 @@ function encodeShape(shape: KhrImplicitShape, nodeName: string): KhrSchemaShape 
     throw new KhrValidationError(`Invalid ${shape.type} on "${nodeName}"`);
   }
   const round = { height: shape.height, radiusTop: shape.radiusTop, radiusBottom: shape.radiusBottom };
-  return shape.type === "capsule" ? { type: "capsule", capsule: round } : { type: "cylinder", cylinder: round };
+  return shape.type === "capsule"
+    ? { type: "capsule", capsule: round }
+    : withBorder({ type: "cylinder", cylinder: round }, shape.borderRadius, nodeName);
+}
+
+function withBorder<T extends KhrSchemaShape>(out: T, borderRadius: number | undefined, nodeName: string): T {
+  if (borderRadius === undefined || borderRadius === 0) return out;
+  if (!isPosNum(borderRadius)) throw new KhrValidationError(`Invalid borderRadius on "${nodeName}"`);
+  return { ...out, extras: { borderRadius } };
 }
 
 function encodeMotion(m: KhrMotion, name: string): Record<string, unknown> {
@@ -363,7 +371,7 @@ export function applyKhrSpecsToGltf(ctx: KhrSpecPatchContext): void {
   let hasPhysics = false;
 
   const encodeGeoRef = (
-    item: { shape?: KhrImplicitShape; meshNode?: THREE.Object3D; meshNodeName?: string; convexHull?: boolean },
+    item: { shape?: KhrImplicitShape; meshNode?: THREE.Object3D; meshNodeName?: string; convexHull?: boolean; borderRadius?: number },
     label: string,
   ): Record<string, unknown> => {
     const hasMesh = item.meshNode !== undefined || item.meshNodeName !== undefined;
@@ -372,7 +380,12 @@ export function applyKhrSpecsToGltf(ctx: KhrSpecPatchContext): void {
     }
     if (item.shape) return { shape: intern(shapes, shapeMap, encodeShape(item.shape, label)) };
     if (typeof item.convexHull !== "boolean") throw new KhrValidationError(`exportKhrGlb: ${label} requires boolean convexHull`);
-    return { node: resolveTarget(item.meshNode, item.meshNodeName, label).idx, convexHull: item.convexHull };
+    const geo: Record<string, unknown> = { node: resolveTarget(item.meshNode, item.meshNodeName, label).idx, convexHull: item.convexHull };
+    if (item.borderRadius !== undefined && item.borderRadius !== 0) {
+      if (!isPosNum(item.borderRadius)) throw new KhrValidationError(`exportKhrGlb: ${label} invalid borderRadius`);
+      geo.extras = { borderRadius: item.borderRadius };
+    }
+    return geo;
   };
 
   for (const spec of specs) {
