@@ -128,3 +128,24 @@ name or null to omit the face. Otherwise it merges adjacent convex prisms.
 `@khr3/cad/fabrication` provides machining profiles, lathe, spring and strut
 builders, joint-local bounds, mesh clipping and triangle counts.
 `@khr3/cad/finish` provides flat-normal baking and material preparation for GLB.
+
+### Declarative recipes
+
+`@khr3/cad/declarative` accepts schema and recipe objects, JSON or the
+browser-safe YAML subset. Use `compileDeclarative(schema, recipe)` for
+a canonical editable document and its compiled instance. Use
+`lowerDeclarative(schema, recipe, archetype, library)` for document-only
+authoring. A library may supply a material palette, resolve base archetypes
+and instantiate external recipes.
+
+Numeric parameters use their declared unit. Overrides accept a number,
+a measurement such as `{value: 85, unit: "cm"}`, or a formula such as
+`"length / 2"`. A parameter's optional `expression` follows edits to its
+dependencies. Its optional `displayUnit` affects presentation only.
+Use the embedded `khrCad.document` and `khrCad.overrides` to recompile
+a GLB with dependencies intact. The resolved `values` field is a snapshot.
+
+`@khr3/cad/mechanics` provides collider volume, assembly centre of mass,
+wheel mass and suspension load calculations. The chassis design budget
+reports minimum-mass clamps. Use physical collider mass properties for
+the simulation itself.

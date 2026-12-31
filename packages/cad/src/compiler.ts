@@ -33,7 +33,7 @@ import type {
 import { faceDirVector, type FaceDir, type KhrCadColliderMaterial, type KhrCadSolidPayload, type Quat, type Vec2, type Vec3 } from "./types.js";
 
 import { cadEnvironment, measure, resolveCadMeasurements, resolveCadExtras, type CadEnv } from "./expressions.js";
-import { cadUnit, radiansPerDegree } from "./units.js";
+import { cadUnit, same, radiansPerDegree } from "./units.js";
 import type { CadParamUnit } from "./authoring.js";
 import type { KhrCadMotion } from "./schema.js";
 import type { KhrMotion } from "@khr3/core";
@@ -127,10 +127,12 @@ export function resolveCadParams(
   for (const p of document.params ?? []) {
     if (!p.id || seen.has(p.id)) throw new RangeError(`Duplicate or empty CAD param id "${p.id}"`);
     seen.add(p.id);
-    cadUnit(p.unit);
+    const unit = cadUnit(p.unit);
+    if (p.displayUnit !== undefined && !same(unit.dim, cadUnit(p.displayUnit).dim))
+      throw new RangeError(`Incompatible display unit for ${p.id}`);
   }
   const measurements = resolveCadMeasurements(Object.fromEntries((document.params ?? []).map(p => [
-    p.id, { unit: p.unit, input: Object.hasOwn(overrides, p.id) ? overrides[p.id] : p.default },
+    p.id, { unit: p.unit, input: Object.hasOwn(overrides, p.id) ? overrides[p.id] : p.expression ?? p.default },
   ])));
   for (const p of document.params ?? []) {
     const step = p.step ?? (p.unit === "count" ? 1 : (p.max - p.min) / 100 || 0.01);
@@ -1203,7 +1205,8 @@ export function compileCadDocument(
     if (!embedDocument && !document.extras) return undefined;
     return {
       ...(document.extras && resolveCadExtras(document.extras, env)),
-      ...(embedDocument ? { khrCad: { document: structuredClone(document), values: { ...values } } } : {}),
+      ...(embedDocument ? { khrCad: { document: structuredClone(document), values: { ...values },
+        ...(Object.keys(overrides).length ? { overrides: structuredClone(overrides) } : {}) } } : {}),
     };
   };
 

@@ -13,7 +13,7 @@ if sys.version_info >= (3, 11):
 else:
     NotRequired = Any  # type: ignore[assignment,misc]
 
-SCHEMA_VERSION: str = "0.36.0"
+SCHEMA_VERSION: str = "0.37.0"
 
 COMBINE_MODES: tuple[str, ...] = ("average", "minimum", "maximum", "multiply")
 SHAPE_TYPES: tuple[str, ...] = ("box", "sphere", "capsule", "cylinder", "plane")
@@ -126,6 +126,8 @@ class KhrCadColliderMaterial(TypedDict):
     notCollideWithSystems: NotRequired[list[str]]
 
 class KhrCadParam(TypedDict):
+    expression: NotRequired[KhrCadExpr]
+    displayUnit: NotRequired[CadParamUnit]
     id: str
     label: str
     unit: CadParamUnit

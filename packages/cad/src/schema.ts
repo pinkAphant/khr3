@@ -29,6 +29,10 @@ export type KhrCadVec2Expr = [KhrCadExpr, KhrCadExpr];
 export type KhrCadVec3Expr = [KhrCadExpr, KhrCadExpr, KhrCadExpr];
 
 export interface KhrCadParam {
+  /** Derived default. Explicit overrides detach this dependency for one evaluation. */
+  expression?: KhrCadExpr;
+  /** Preferred display unit, independent of the parameter's numeric domain. */
+  displayUnit?: CadParamUnit;
   id: string;
   label: string;
   unit: CadParamUnit;
