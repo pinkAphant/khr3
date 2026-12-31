@@ -502,8 +502,36 @@ export function extractColliderBuffers<TBody, TJoint>(
   const vertices: number[] = [];
   const indices: number[] = [];
   const v = new Vector3();
+  let kind: "triangles" | "lines" | "points" | undefined;
   function collect(part: Object3D, transform: Matrix4): string | undefined {
-    if ((part as Mesh).isMesh || (geo.convexHull && ((part as Line).isLine || (part as Points).isPoints))) {
+    const isLine = Boolean((part as Line).isLine);
+    const isPoints = Boolean((part as Points).isPoints);
+    if (!geo.convexHull && (isLine || isPoints)) {
+      const partKind = isLine ? "lines" : "points";
+      if (kind && kind !== partKind) return "collider mesh mixes triangle, line and point primitives";
+      kind = partKind;
+      const { index, attributes } = (part as Line | Points).geometry;
+      if (!attributes.position) return "mesh primitive has no POSITION";
+      const offset = vertices.length / 3;
+      for (let i = 0; i < attributes.position.count; i++) {
+        v.fromBufferAttribute(attributes.position, i).applyMatrix4(transform);
+        vertices.push(v.x, v.y, v.z);
+      }
+      if (isLine) {
+        const count = index?.count ?? attributes.position.count;
+        const at = (i: number) => offset + (index ? index.getX(i) : i);
+        const lp = part as Line & { isLineSegments?: boolean; isLineLoop?: boolean };
+        if (lp.isLineSegments) for (let i = 0; i + 1 < count; i += 2) indices.push(at(i), at(i + 1));
+        else {
+          for (let i = 0; i + 1 < count; i++) indices.push(at(i), at(i + 1));
+          if (lp.isLineLoop && count > 2) indices.push(at(count - 1), at(0));
+        }
+      }
+    } else if ((part as Mesh).isMesh || (geo.convexHull && (isLine || isPoints))) {
+      if (!geo.convexHull && (part as Mesh).isMesh) {
+        if (kind && kind !== "triangles") return "collider mesh mixes triangle, line and point primitives";
+        kind = "triangles";
+      }
       const { geometry } = part as Mesh | Line | Points;
       const { index, attributes } = geometry;
       if (!attributes.position) return "mesh primitive has no POSITION";
@@ -539,6 +567,11 @@ export function extractColliderBuffers<TBody, TJoint>(
   const error = collect(target, new Matrix4().makeScale(scale.x, scale.y, scale.z));
   if (error) return error;
   if (!vertices.length) return "empty collider mesh";
+  if (kind === "lines") {
+    if (indices.length < 2) return "empty collider polyline";
+    return { points: new Float32Array(vertices), indices: new Uint32Array(indices), kind };
+  }
+  if (kind === "points") return { points: new Float32Array(vertices), indices: new Uint32Array(0), kind };
   if (!geo.convexHull && indices.length < 3) return "empty collider trimesh";
   return { points: new Float32Array(vertices), indices: new Uint32Array(indices) };
 }

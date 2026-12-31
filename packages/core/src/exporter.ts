@@ -371,7 +371,7 @@ export function applyKhrSpecsToGltf(ctx: KhrSpecPatchContext): void {
   let hasPhysics = false;
 
   const encodeGeoRef = (
-    item: { shape?: KhrImplicitShape; meshNode?: THREE.Object3D; meshNodeName?: string; convexHull?: boolean; borderRadius?: number },
+    item: { shape?: KhrImplicitShape; meshNode?: THREE.Object3D; meshNodeName?: string; convexHull?: boolean; borderRadius?: number; voxelSize?: number | Vec3Tuple },
     label: string,
   ): Record<string, unknown> => {
     const hasMesh = item.meshNode !== undefined || item.meshNodeName !== undefined;
@@ -384,6 +384,11 @@ export function applyKhrSpecsToGltf(ctx: KhrSpecPatchContext): void {
     if (item.borderRadius !== undefined && item.borderRadius !== 0) {
       if (!isPosNum(item.borderRadius)) throw new KhrValidationError(`exportKhrGlb: ${label} invalid borderRadius`);
       geo.extras = { borderRadius: item.borderRadius };
+    }
+    if (item.voxelSize !== undefined) {
+      const vs = typeof item.voxelSize === "number" ? [item.voxelSize, item.voxelSize, item.voxelSize] : item.voxelSize;
+      if (!Array.isArray(vs) || vs.length !== 3 || !vs.every(isPosNum)) throw new KhrValidationError(`exportKhrGlb: ${label} invalid voxelSize`);
+      geo.extras = { ...(geo.extras as object | undefined), voxelSize: item.voxelSize };
     }
     return geo;
   };

@@ -14,7 +14,7 @@ export class KhrValidationError extends Error {
 type Round = { height?: number; radiusTop?: number; radiusBottom?: number };
 
 /** khr3 extension carried in glTF `extras` (KHR_implicit_shapes has no rounded shapes). */
-export type KhrShapeExtras = { borderRadius?: number };
+export type KhrShapeExtras = { borderRadius?: number; voxelSize?: number | Vec3Tuple };
 
 export type KhrSchemaShape = (
   | { type: "box"; box?: { size?: Vec3Tuple } }
@@ -158,6 +158,8 @@ export interface KhrExportNodeFields {
     convexHull?: boolean;
     /** khr3 rounded mesh collider; shapes carry `borderRadius` on the shape itself. */
     borderRadius?: number;
+    /** khr3: POINTS mesh collider as Parry Voxels (voxel centers = points). */
+    voxelSize?: number | Vec3Tuple;
     friction?: number;
     staticFriction?: number;
     dynamicFriction?: number;
@@ -198,6 +200,8 @@ export type KhrExportNodeSpec = KhrExportNodeTarget & KhrExportNodeFields;
 export interface KhrMeshBuffers {
   points: Float32Array;
   indices: Uint32Array;
+  /** Primitive kind of a non-hull mesh collider: TRIANGLES (default), LINES/LINE_STRIP/LINE_LOOP as segment pairs, or POINTS. */
+  kind?: "triangles" | "lines" | "points";
 }
 
 export interface KhrParsedCollider {

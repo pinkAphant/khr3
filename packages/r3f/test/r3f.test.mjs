@@ -1814,3 +1814,66 @@ test("r3f 23: borderRadius mounts Parry round shapes (RoundCuboid, RoundCylinder
   rc.free();
   await view.unmount();
 });
+
+test("r3f 24: glTF LINES / LINE_STRIP / single-triangle / POINTS mesh colliders mount Parry Segment, Polyline, Triangle, RoundTriangle, Voxels", async () => {
+  const root = new THREE.Scene();
+  const mk = (name, obj, x) => {
+    const holder = new THREE.Object3D();
+    holder.name = name;
+    holder.position.set(x, 0, 0);
+    obj.name = name + "Geo";
+    holder.add(obj);
+    root.add(holder);
+  };
+  const g = (arr) => new THREE.BufferGeometry().setAttribute("position", new THREE.Float32BufferAttribute(arr, 3));
+  const mat = new THREE.LineBasicMaterial();
+  mk("Seg", new THREE.LineSegments(g([0, 0, 0, 1, 0, 0]), mat), 0);
+  mk("Poly", new THREE.Line(g([0, 0, 0, 1, 0, 0, 1, 1, 0, 2, 1, 0]), mat), 3);
+  mk("Tri", new THREE.Mesh(g([0, 0, 0, 1, 0, 0, 0, 0, 1]), new THREE.MeshBasicMaterial()), 6);
+  mk("RTri", new THREE.Mesh(g([0, 0, 0, 1, 0, 0, 0, 0, 1]), new THREE.MeshBasicMaterial()), 9);
+  mk("Vox", new THREE.Points(g([0, 0, 0, 0.5, 0, 0, 0, 0.5, 0]), new THREE.PointsMaterial()), 12);
+  const glb = await exportKhrGlb(root, [
+    { nodeName: "Seg", collider: { meshNodeName: "SegGeo", convexHull: false } },
+    { nodeName: "Poly", collider: { meshNodeName: "PolyGeo", convexHull: false } },
+    { nodeName: "Tri", collider: { meshNodeName: "TriGeo", convexHull: false } },
+    { nodeName: "RTri", collider: { meshNodeName: "RTriGeo", convexHull: false, borderRadius: 0.05 } },
+    { nodeName: "Vox", collider: { meshNodeName: "VoxGeo", convexHull: false, voxelSize: 0.5 } },
+  ]);
+  let worldRef;
+  function GrabWorld() {
+    worldRef = useRapier().world;
+    return null;
+  }
+  let resolve;
+  const ready = new Promise((r) => (resolve = r));
+  const view = await mount(
+    physics([createElement(Stepper), createElement(GrabWorld), createElement(r3fPkg.KhrGlb, { src: toDataUri(glb), onAsset: (v) => resolve(v) })], { gravity: [0, 0, 0] }),
+  );
+  await ready;
+  await view.advance(1);
+  const ST = RAPIER.ShapeType;
+  const byName = new Map();
+  worldRef.forEachCollider((c) => {
+    const p = c.translation();
+    byName.set(Math.round(p.x / 3), c);
+  });
+  const got = [0, 1, 2, 3, 4].map((k) => byName.get(k));
+  const names = ["Seg", "Poly", "Tri", "RTri", "Vox"];
+  got.forEach((c, k) => console.log(`${names[k]}: ${c ? ST[c.shape.type] : "MISSING"}${c?.shape.borderRadius ? ` borderRadius=${c.shape.borderRadius}` : ""}`));
+  assert.equal(got[0]?.shape.type, ST.Segment);
+  assert.equal(got[1]?.shape.type, ST.Polyline);
+  assert.equal(got[2]?.shape.type, ST.Triangle);
+  assert.equal(got[3]?.shape.type, ST.RoundTriangle);
+  assert.ok(Math.abs(got[3].shape.borderRadius - 0.05) < 1e-7);
+  assert.equal(got[4]?.shape.type, ST.Voxels);
+  // Segment endpoints in the collider frame and a downward ray hitting the polyline's raised run.
+  const sa = got[0].shape.a, sb = got[0].shape.b;
+  console.log(`segment a=${JSON.stringify(sa)} b=${JSON.stringify(sb)}`);
+  assert.deepEqual([sa.x, sb.x], [0, 1]);
+  const hit = worldRef.castRay(new RAPIER.Ray({ x: 12, y: 2, z: 0 }, { x: 0, y: -1, z: 0 }), 5, true);
+  console.log(`ray onto voxels: toi=${hit?.timeOfImpact}`);
+  // Parry Voxels quantize each point to the grid cell [k*s, (k+1)*s): point (0, 0.5, 0) with s = 0.5 fills y in [0.5, 1.0],
+  // so a ray from y = 2 straight down at the collider origin hits the top face y = 1.0 at toi 1.
+  assert.ok(hit && Math.abs(hit.timeOfImpact - 1) < 1e-5, `voxel top face at y=1.0 -> toi 1, got ${hit?.timeOfImpact}`);
+  await view.unmount();
+});

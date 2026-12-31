@@ -13,15 +13,19 @@ import {
   CuboidCollider,
   CylinderCollider,
   HalfSpaceCollider,
+  PolylineCollider,
   RigidBody,
   RoundConeCollider,
   RoundConvexHullCollider,
-  RoundConvexMeshCollider,
   RoundCuboidCollider,
   RoundCylinderCollider,
+  RoundTriangleCollider,
+  SegmentCollider,
   TaperedCapsuleCollider,
   TaperedCylinderCollider,
   TrimeshCollider,
+  TriangleCollider,
+  VoxelsCollider,
   useFilterContactPair,
   useFilterIntersectionPair,
   useRapier,
@@ -56,6 +60,30 @@ const SCALE_UNIFORM_TOL = 1e-6;
 const IDENTITY_QUAT = { x: 0, y: 0, z: 0, w: 1 } as const;
 const ZERO_VEC = { x: 0, y: 0, z: 0 } as const;
 const _vec = new Vector3();
+
+type Vec3Like = { x: number; y: number; z: number };
+function triangleVerts(b: { points: Float32Array; indices: Uint32Array }): [Vec3Like, Vec3Like, Vec3Like] {
+  const at = (k: number) => {
+    const i = b.indices[k]! * 3;
+    return { x: b.points[i]!, y: b.points[i + 1]!, z: b.points[i + 2]! };
+  };
+  return [at(0), at(1), at(2)];
+}
+
+function segmentVerts(b: { points: Float32Array; indices: Uint32Array }): [Vec3Like, Vec3Like] {
+  const at = (k: number) => {
+    const i = b.indices[k]! * 3;
+    return { x: b.points[i]!, y: b.points[i + 1]!, z: b.points[i + 2]! };
+  };
+  return [at(0), at(1)];
+}
+
+// Voxel size authored in the node's local space, scaled by |node scale| (centers are already scaled).
+function voxelSize(raw: unknown, x: number, y: number, z: number): Vec3Like | undefined {
+  const s = typeof raw === "number" ? [raw, raw, raw] : Array.isArray(raw) && raw.length === 3 ? raw : undefined;
+  if (!s || !s.every((n) => typeof n === "number" && Number.isFinite(n) && n > 0)) return undefined;
+  return { x: s[0] * x, y: s[1] * y, z: s[2] * z };
+}
 
 function nearEqualScale(a: number, b: number): boolean {
   return Math.abs(a - b) <= SCALE_UNIFORM_TOL * Math.max(a, b);
@@ -639,15 +667,30 @@ export function KhrCollider({
     );
   } else if (buffers)
     element = hasMeshRef && geo.convexHull && border > 0 ? (
-      buffers.indices && buffers.indices.length >= 12 ? (
-        <RoundConvexMeshCollider key={density ?? "khr"} {...props} args={[buffers.points, buffers.indices, border]} />
-      ) : (
-        <RoundConvexHullCollider key={density ?? "khr"} {...props} args={[buffers.points, border]} />
-      )
+      <RoundConvexHullCollider key={density ?? "khr"} {...props} args={[buffers.points, border]} />
     ) : hasMeshRef && geo.convexHull ? (
       <ConvexHullCollider key={density ?? "khr"} {...props} args={[buffers.points]} />
+    ) : buffers.kind === "points" ? (
+      voxelSize(geo.extras?.voxelSize, x, y, z) ? (
+        <VoxelsCollider key={density ?? "khr"} {...props} args={[buffers.points, voxelSize(geo.extras?.voxelSize, x, y, z)!]} />
+      ) : (
+        skip("POINTS mesh collider needs extras.voxelSize (Parry Voxels)")
+      )
+    ) : buffers.kind === "lines" ? (
+      buffers.indices.length === 2 ? (
+        <SegmentCollider key={density ?? "khr"} {...props} args={segmentVerts(buffers)} />
+      ) : (
+        <PolylineCollider key={density ?? "khr"} {...props} args={[buffers.points, buffers.indices]} />
+      )
+    ) : buffers.indices.length === 3 ? (
+      // A single-triangle mesh collider is a native Parry Triangle / RoundTriangle.
+      border > 0 ? (
+        <RoundTriangleCollider key={density ?? "khr"} {...props} args={[...triangleVerts(buffers), border]} />
+      ) : (
+        <TriangleCollider key={density ?? "khr"} {...props} args={triangleVerts(buffers)} />
+      )
     ) : border > 0 ? (
-      skip("borderRadius needs convexHull: true on a mesh collider (Parry has no rounded trimesh)")
+      skip("borderRadius needs convexHull: true or a single triangle on a mesh collider (Parry has no rounded trimesh)")
     ) : (
       <TrimeshCollider
         key={density ?? "khr"}
