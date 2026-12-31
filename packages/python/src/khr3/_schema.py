@@ -19,7 +19,6 @@ JOINT_KINDS: tuple[str, ...] = ("revolute", "prismatic", "fixed", "spherical")
 Vec3Tuple: TypeAlias = list[float]
 QuatTuple: TypeAlias = list[float]
 KhrCombineMode: TypeAlias = Literal["average", "minimum", "maximum", "multiply"]
-KhrSchemaShape: TypeAlias = dict[str, Any]
 Vec2: TypeAlias = list[float]
 Vec3: TypeAlias = Vec3Tuple
 Quat: TypeAlias = QuatTuple
@@ -32,10 +31,6 @@ SweepFrameMode: TypeAlias = Literal["rmf", "frenet"]
 KhrCadExpr: TypeAlias = float | str | dict[str, Any]
 KhrCadVec2Expr: TypeAlias = list[KhrCadExpr]
 KhrCadVec3Expr: TypeAlias = list[KhrCadExpr]
-SolidProfileExpr: TypeAlias = dict[str, Any]
-KhrCadSolid: TypeAlias = dict[str, Any]
-KhrCadSweepSectionExpr: TypeAlias = dict[str, Any]
-KhrCadSweepPathExpr: TypeAlias = dict[str, Any]
 KhrCadJointAnchor: TypeAlias = dict[str, Any]
 
 class KhrPhysicsMaterial(TypedDict):
@@ -111,7 +106,7 @@ class KhrRootPhysicsExt(TypedDict):
     physicsJoints: NotRequired[list[KhrJointDesc]]
 
 class KhrRootShapesExt(TypedDict):
-    shapes: NotRequired[list[KhrSchemaShape]]
+    shapes: NotRequired["list[KhrSchemaShape]"]
 
 class KhrCadColliderMaterial(TypedDict):
     friction: NotRequired[float]
@@ -207,7 +202,7 @@ class KhrCadBodySpec(KhrCadVisualStyle):
     motion: NotRequired[Literal["fixed", "dynamic", "kinematic"] | KhrCadMotion]
     density: NotRequired[KhrCadExpr]
     colliderMaterial: NotRequired[KhrCadColliderMaterial]
-    solids: list[KhrCadSolid]
+    solids: "list[KhrCadSolid]"
     sockets: NotRequired[list[KhrCadSocketSpec]]
     triggers: NotRequired[list[KhrCadTriggerSpec]]
     joint: NotRequired[KhrCadJointSpec]
@@ -228,3 +223,258 @@ class KhrCadDocument(TypedDict):
     sockets: NotRequired[list[KhrCadSocketSpec]]
     triggers: NotRequired[list[KhrCadTriggerSpec]]
     extras: NotRequired[dict[str, Any]]
+
+class KhrSchemaShapeBox(TypedDict):
+    type: Literal["box"]
+    box: NotRequired[dict[str, Any]]
+    extras: NotRequired[Any]
+
+class KhrSchemaShapeSphere(TypedDict):
+    type: Literal["sphere"]
+    sphere: NotRequired[dict[str, Any]]
+    extras: NotRequired[Any]
+
+class KhrSchemaShapeCapsule(TypedDict):
+    type: Literal["capsule"]
+    capsule: NotRequired[Any]
+    extras: NotRequired[Any]
+
+class KhrSchemaShapeCylinder(TypedDict):
+    type: Literal["cylinder"]
+    cylinder: NotRequired[Any]
+    extras: NotRequired[Any]
+
+class KhrSchemaShapePlane(TypedDict):
+    type: Literal["plane"]
+    plane: NotRequired[dict[str, Any]]
+    extras: NotRequired[Any]
+
+class SolidProfileExprAnnulus(TypedDict):
+    kind: Literal["annulus"]
+    diameterM: KhrCadExpr
+    boreM: KhrCadExpr
+    segments: KhrCadExpr
+
+class SolidProfileExprArch(TypedDict):
+    kind: Literal["arch"]
+    diameterM: KhrCadExpr
+    boreM: KhrCadExpr
+    segments: KhrCadExpr
+
+class SolidProfileExprDoor(TypedDict):
+    kind: Literal["door"]
+    widthM: KhrCadExpr
+    heightM: KhrCadExpr
+    openingWidthM: KhrCadExpr
+    openingHeightM: KhrCadExpr
+
+class SolidProfileExprPolygon(TypedDict):
+    kind: Literal["polygon"]
+    outline: list[KhrCadVec2Expr]
+
+class SolidProfileExprPerforated(TypedDict):
+    kind: Literal["perforated"]
+    outline: list[KhrCadVec2Expr]
+    holes: list[list[KhrCadVec2Expr]]
+
+class SolidProfileExprGear(TypedDict):
+    kind: Literal["gear"]
+    teeth: KhrCadExpr
+    moduleM: KhrCadExpr
+    boreM: NotRequired[KhrCadExpr]
+    pressureAngleDeg: NotRequired[KhrCadExpr]
+
+class KhrCadSolidBox(KhrCadVisualStyle):
+    kind: Literal["box"]
+    borderRadius: NotRequired[KhrCadExpr]
+    name: NotRequired[str]
+    size: KhrCadVec3Expr
+    at: NotRequired[KhrCadVec3Expr]
+    quat: NotRequired[Quat]
+    collider: NotRequired[bool]
+    colliderMaterial: NotRequired[KhrCadColliderMaterial]
+
+class KhrCadSolidSphere(KhrCadVisualStyle):
+    kind: Literal["sphere"]
+    name: NotRequired[str]
+    radius: KhrCadExpr
+    segments: NotRequired[float]
+    capSegments: NotRequired[float]
+    at: NotRequired[KhrCadVec3Expr]
+    quat: NotRequired[Quat]
+    collider: NotRequired[bool]
+    colliderMaterial: NotRequired[KhrCadColliderMaterial]
+
+class KhrCadSolidCylinder(KhrCadVisualStyle):
+    kind: Literal["cylinder"]
+    borderRadius: NotRequired[KhrCadExpr]
+    name: NotRequired[str]
+    height: KhrCadExpr
+    radiusBottom: KhrCadExpr
+    radiusTop: NotRequired[KhrCadExpr]
+    segments: NotRequired[float]
+    at: NotRequired[KhrCadVec3Expr]
+    quat: NotRequired[Quat]
+    collider: NotRequired[bool]
+    colliderMaterial: NotRequired[KhrCadColliderMaterial]
+
+class KhrCadSolidCapsule(KhrCadVisualStyle):
+    kind: Literal["capsule"]
+    name: NotRequired[str]
+    height: KhrCadExpr
+    radiusBottom: KhrCadExpr
+    radiusTop: NotRequired[KhrCadExpr]
+    segments: NotRequired[float]
+    capSegments: NotRequired[float]
+    at: NotRequired[KhrCadVec3Expr]
+    quat: NotRequired[Quat]
+    collider: NotRequired[bool]
+    colliderMaterial: NotRequired[KhrCadColliderMaterial]
+
+class KhrCadSolidHollowBox(KhrCadVisualStyle):
+    kind: Literal["hollowBox"]
+    name: NotRequired[str]
+    size: KhrCadVec3Expr
+    thickness: KhrCadExpr
+    open: FaceDir
+    at: NotRequired[KhrCadVec3Expr]
+    quat: NotRequired[Quat]
+    density: NotRequired[KhrCadExpr]
+    colliderMaterial: NotRequired[KhrCadColliderMaterial]
+
+class KhrCadSolidProfile(KhrCadVisualStyle):
+    kind: Literal["profile"]
+    name: NotRequired[str]
+    depth: KhrCadExpr
+    profile: "SolidProfileExpr"
+    at: NotRequired[KhrCadVec3Expr]
+    quat: NotRequired[Quat]
+    density: NotRequired[KhrCadExpr]
+    deform: NotRequired[KhrCadDeformExpr]
+    colliderMaterial: NotRequired[KhrCadColliderMaterial]
+
+class KhrCadSolidPanel(KhrCadVisualStyle):
+    kind: Literal["panel"]
+    name: NotRequired[str]
+    surface: str
+    tag: str
+    thickness: KhrCadExpr
+    density: NotRequired[KhrCadExpr]
+    colliderMaterial: NotRequired[KhrCadColliderMaterial]
+
+class KhrCadSolidLoft(KhrCadVisualStyle):
+    kind: Literal["loft"]
+    name: NotRequired[str]
+    rings: list[list[KhrCadVec3Expr]]
+    at: NotRequired[KhrCadVec3Expr]
+    quat: NotRequired[Quat]
+    density: NotRequired[KhrCadExpr]
+    deform: NotRequired[KhrCadDeformExpr]
+    colliderMode: NotRequired[Literal["convexHull", "trimesh"]]
+    colliderMaterial: NotRequired[KhrCadColliderMaterial]
+
+class KhrCadSolidRevolve(KhrCadVisualStyle):
+    kind: Literal["revolve"]
+    name: NotRequired[str]
+    profile: list[KhrCadVec2Expr]
+    segments: NotRequired[KhrCadExpr]
+    angleDeg: NotRequired[KhrCadExpr]
+    at: NotRequired[KhrCadVec3Expr]
+    quat: NotRequired[Quat]
+    density: NotRequired[KhrCadExpr]
+    deform: NotRequired[KhrCadDeformExpr]
+    colliderMode: NotRequired[SolidMeshColliderMode]
+    colliderMaterial: NotRequired[KhrCadColliderMaterial]
+
+class KhrCadSolidSweep(KhrCadVisualStyle):
+    kind: Literal["sweep"]
+    name: NotRequired[str]
+    section: "KhrCadSweepSectionExpr"
+    path: "KhrCadSweepPathExpr"
+    frame: NotRequired[SweepFrameMode]
+    twistDeg: NotRequired[KhrCadExpr]
+    closed: NotRequired[bool]
+    at: NotRequired[KhrCadVec3Expr]
+    quat: NotRequired[Quat]
+    density: NotRequired[KhrCadExpr]
+    deform: NotRequired[KhrCadDeformExpr]
+    colliderMode: NotRequired[SolidMeshColliderMode]
+    colliderMaterial: NotRequired[KhrCadColliderMaterial]
+
+class KhrCadSolidRepeat(TypedDict):
+    kind: Literal["repeat"]
+    name: NotRequired[str]
+    mode: Literal["linear", "radial", "phyllotaxis"]
+    count: KhrCadExpr
+    solid: "KhrCadSolid"
+    step: NotRequired[KhrCadVec3Expr]
+    start: NotRequired[KhrCadVec3Expr]
+    rotateStepDeg: NotRequired[KhrCadVec3Expr]
+    radius: NotRequired[KhrCadExpr]
+    axis: NotRequired[Literal["x", "y", "z"]]
+    at: NotRequired[KhrCadVec3Expr]
+    startAngleDeg: NotRequired[KhrCadExpr]
+    sweepAngleDeg: NotRequired[KhrCadExpr]
+    alignToAngle: NotRequired[bool]
+    angleDeg: NotRequired[KhrCadExpr]
+
+class KhrCadSolidMirror(TypedDict):
+    kind: Literal["mirror"]
+    name: NotRequired[str]
+    axis: Literal["x", "y", "z"]
+    keepOriginal: NotRequired[bool]
+    solid: "KhrCadSolid"
+
+class KhrCadSweepSectionExprCircle(TypedDict):
+    kind: Literal["circle"]
+    radius: KhrCadExpr
+    segments: NotRequired[KhrCadExpr]
+
+class KhrCadSweepSectionExprRect(TypedDict):
+    kind: Literal["rect"]
+    width: KhrCadExpr
+    height: KhrCadExpr
+    cornerRadius: NotRequired[KhrCadExpr]
+    cornerSegments: NotRequired[KhrCadExpr]
+
+class KhrCadSweepSectionExprSuperellipse(TypedDict):
+    kind: Literal["superellipse"]
+    width: KhrCadExpr
+    height: KhrCadExpr
+    exponent: NotRequired[KhrCadExpr]
+    segments: NotRequired[KhrCadExpr]
+
+class KhrCadSweepSectionExprPolygon(TypedDict):
+    kind: Literal["polygon"]
+    points: list[KhrCadVec2Expr]
+
+class KhrCadSweepPathExprPoints(TypedDict):
+    kind: Literal["points"]
+    points: list[KhrCadVec3Expr]
+    closed: NotRequired[bool]
+
+class KhrCadSweepPathExprSpline(TypedDict):
+    kind: Literal["spline"]
+    controlPoints: list[KhrCadVec3Expr]
+    segments: NotRequired[KhrCadExpr]
+    closed: NotRequired[bool]
+
+class KhrCadSweepPathExprCircle(TypedDict):
+    kind: Literal["circle"]
+    radius: KhrCadExpr
+    segments: NotRequired[KhrCadExpr]
+    axis: NotRequired[Literal["x", "y", "z"]]
+
+class KhrCadSweepPathExprTorusKnot(TypedDict):
+    kind: Literal["torusKnot"]
+    p: NotRequired[KhrCadExpr]
+    q: NotRequired[KhrCadExpr]
+    majorRadius: KhrCadExpr
+    minorRadius: KhrCadExpr
+    segments: NotRequired[KhrCadExpr]
+
+KhrSchemaShape: TypeAlias = KhrSchemaShapeBox | KhrSchemaShapeSphere | KhrSchemaShapeCapsule | KhrSchemaShapeCylinder | KhrSchemaShapePlane
+SolidProfileExpr: TypeAlias = SolidProfileExprAnnulus | SolidProfileExprArch | SolidProfileExprDoor | SolidProfileExprPolygon | SolidProfileExprPerforated | SolidProfileExprGear
+KhrCadSolid: TypeAlias = KhrCadSolidBox | KhrCadSolidSphere | KhrCadSolidCylinder | KhrCadSolidCapsule | KhrCadSolidHollowBox | KhrCadSolidProfile | KhrCadSolidPanel | KhrCadSolidLoft | KhrCadSolidRevolve | KhrCadSolidSweep | KhrCadSolidRepeat | KhrCadSolidMirror
+KhrCadSweepSectionExpr: TypeAlias = KhrCadSweepSectionExprCircle | KhrCadSweepSectionExprRect | KhrCadSweepSectionExprSuperellipse | KhrCadSweepSectionExprPolygon
+KhrCadSweepPathExpr: TypeAlias = KhrCadSweepPathExprPoints | KhrCadSweepPathExprSpline | KhrCadSweepPathExprCircle | KhrCadSweepPathExprTorusKnot

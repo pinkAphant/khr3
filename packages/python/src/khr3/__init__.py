@@ -19,6 +19,8 @@ from ._schema import (
     KhrCadExpr,
     KhrCadParam,
     KhrCadSolid,
+    KhrCadSolidBox,
+    KhrCadSolidCapsule,
 )
 
 __version__ = SCHEMA_VERSION
@@ -34,19 +36,19 @@ def solid(kind: str, **fields: Any) -> KhrCadSolid:
     """Pass through the fields of any solid supported by this schema version."""
     if kind not in SOLID_KINDS:
         raise ValueError(f"Unknown CAD solid {kind!r}")
-    return dict(kind=kind, **fields)
+    return cast(KhrCadSolid, dict(kind=kind, **fields))
 
 
-def box(x: KhrCadExpr, y: KhrCadExpr, z: KhrCadExpr, **fields: Any) -> KhrCadSolid:
-    return solid("box", size=[x, y, z], **fields)
+def box(x: KhrCadExpr, y: KhrCadExpr, z: KhrCadExpr, **fields: Any) -> KhrCadSolidBox:
+    return cast(KhrCadSolidBox, solid("box", size=[x, y, z], **fields))
 
 
 def capsule(height: KhrCadExpr, radius_bottom: KhrCadExpr, radius_top: KhrCadExpr | None = None,
-            **fields: Any) -> KhrCadSolid:
+            **fields: Any) -> KhrCadSolidCapsule:
     """Height is the distance between sphere centres. The bottom cap is on -Y."""
     if radius_top is not None:
         fields["radiusTop"] = radius_top
-    return solid("capsule", height=height, radiusBottom=radius_bottom, **fields)
+    return cast(KhrCadSolidCapsule, solid("capsule", height=height, radiusBottom=radius_bottom, **fields))
 
 
 def body(id: str, *solids: KhrCadSolid, **fields: Any) -> KhrCadBodySpec:
@@ -88,7 +90,7 @@ def _check(doc: KhrCadDocument) -> None:
     if not doc.get("bodies"):
         raise ValueError("CAD document has no bodies")
     for b in doc["bodies"]:
-        for part in b["solids"]:
+        for part in cast(list[dict[str, Any]], b["solids"]):
             while True:
                 kind = part.get("kind")
                 if kind not in SOLID_KINDS:
