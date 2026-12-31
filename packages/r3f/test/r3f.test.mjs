@@ -1714,22 +1714,31 @@ test("r3f 21: explicit inertiaDiagonal under non-uniform / reflected scale goes 
     await view.unmount();
   }
 
-  // 2. inertia [0,2,4] scaled [1,2,1]: inertia from the real 1x2x1 box, X locked Rapier-style.
+  // 2. inertia [0,2,4] scaled [1,2,1], X locked: authored values kept, lock in the body frame.
+  //    Iyy' = 1^2 C_x + 1^2 C_z = Iyy exactly (the unknown C_x cancels) -> 2.
+  //    Izz' = 1^2 C_x + 2^2 C_y depends on the unknown C_x -> authored 4 kept, warned.
   {
+    const warns = [];
+    const origWarn = console.warn;
+    console.warn = (...a) => { warns.push(a.join(" ")); };
     const { view, body } = await mountScaledInertia([1, 2, 1], { mass: 1, inertiaDiagonal: [0, 2, 4] });
+    console.warn = origWarn;
     const diag = tensorDiagonal(body);
     body.applyTorqueImpulse({ x: 1, y: 0, z: 0 }, true);
     const wx = body.angvel();
     body.setAngvel({ x: 0, y: 0, z: 0 }, true);
+    body.applyTorqueImpulse({ x: 0, y: 1, z: 0 }, true);
+    const wy = body.angvel();
+    body.setAngvel({ x: 0, y: 0, z: 0 }, true);
     body.applyTorqueImpulse({ x: 0, y: 0, z: 1 }, true);
     const wz = body.angvel();
-    console.log(`[0,2,4] scale [1,2,1]: principal ${JSON.stringify(body.principalInertia())}, tensor diag ${JSON.stringify(diag)}, angvel after X torque impulse ${JSON.stringify(wx)}, after Z ${JSON.stringify(wz)}`);
+    console.log(`[0,2,4] scale [1,2,1]: principal ${JSON.stringify(body.principalInertia())}, tensor diag ${JSON.stringify(diag)}, angvel after X/Y/Z torque ${JSON.stringify([wx, wy, wz])}, warnings ${JSON.stringify(warns)}`);
     assert.equal(wx.x, 0, `locked X axis rotated: ${wx.x}`);
     assert.ok(Math.abs(wx.y) < 1e-7 && Math.abs(wx.z) < 1e-7, `X torque leaked: ${JSON.stringify(wx)}`);
-    // Real shape: unit box scaled [1,2,1] = 1x2x1 box at mass 1 -> Iyy = (1+1)/12, Izz = (1+4)/12.
-    assert.ok(Math.abs(diag[1] - 2 / 12) < 1e-5, `Iyy ${diag[1]} vs 1/6 from the 1x2x1 box`);
-    assert.ok(Math.abs(diag[2] - 5 / 12) < 1e-5, `Izz ${diag[2]} vs 5/12 from the 1x2x1 box`);
-    assert.ok(Math.abs(wz.z - 12 / 5) < 1e-4, `Z angvel ${wz.z} vs 1/Izz = 2.4`);
+    assert.ok(Math.abs(diag[1] - 2) < 1e-5, `Iyy ${diag[1]} vs exact 2`);
+    assert.ok(Math.abs(diag[2] - 4) < 1e-5, `Izz ${diag[2]} vs authored 4`);
+    assert.ok(Math.abs(wy.y - 0.5) < 1e-5 && Math.abs(wz.z - 0.25) < 1e-5, `free axes: ${JSON.stringify([wy, wz])}`);
+    assert.ok(warns.some((w) => w.includes("axis z")), `expected a warning for the inexact Z axis: ${JSON.stringify(warns)}`);
     // The lock is in the body frame: turn the body 90 deg about Y, so body X points along world -Z.
     body.setAngvel({ x: 0, y: 0, z: 0 }, true);
     body.setRotation({ x: 0, y: Math.SQRT1_2, z: 0, w: Math.SQRT1_2 }, true);
@@ -1740,8 +1749,15 @@ test("r3f 21: explicit inertiaDiagonal under non-uniform / reflected scale goes 
     const wBodyZ = body.angvel();
     console.log(`rotated 90 deg about Y: angvel after world-Z (body X) torque ${JSON.stringify(wBodyX)}, after world-X (body Z) torque ${JSON.stringify(wBodyZ)}`);
     assert.ok(Math.hypot(wBodyX.x, wBodyX.y, wBodyX.z) < 1e-6, `locked body X rotated after turning: ${JSON.stringify(wBodyX)}`);
-    assert.ok(Math.abs(wBodyZ.x - 12 / 5) < 1e-4, `body Z free after turning: ${JSON.stringify(wBodyZ)}`);
-    assert.ok(wz.z > 0, "Z axis is not locked");
+    assert.ok(Math.abs(wBodyZ.x - 0.25) < 1e-5, `body Z free after turning (1/4): ${JSON.stringify(wBodyZ)}`);
+  }
+
+  // 3. inertia [0,2,4] under uniform scale [2,2,2], X locked: every free axis is exact, 4x each.
+  {
+    const { view, body } = await mountScaledInertia([2, 2, 2], { mass: 1, inertiaDiagonal: [0, 2, 4] });
+    const diag = tensorDiagonal(body);
+    console.log(`[0,2,4] uniform scale [2,2,2]: tensor diag ${JSON.stringify(diag)}`);
+    assert.ok(Math.abs(diag[0]) < 1e-6 && Math.abs(diag[1] - 8) < 1e-4 && Math.abs(diag[2] - 16) < 1e-4, `uniform scale x4: ${JSON.stringify(diag)}`);
     await view.unmount();
   }
 });

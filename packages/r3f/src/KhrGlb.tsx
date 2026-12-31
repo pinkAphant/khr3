@@ -282,24 +282,33 @@ function applyBodyMotion(
     const [ix, iy, iz] = motion.inertiaDiagonal;
     const lockedAxes = [ix === 0, iy === 0, iz === 0];
     if (lockedAxes.some(Boolean)) {
-      // A locked (zero) axis carries no moment, so the authored tensor has no exact scaled form.
-      // Take the mass properties of the real (scaled) collider shapes at this mass, then lock: a zero
-      // principal inertia is infinite inertia in the body's local principal frame, so the lock turns
-      // with the body (Rapier's setEnabledRotations would lock a world axis instead).
-      const bi = body.principalInertia();
-      const bf = body.principalInertiaLocalFrame();
-      const realFrame = new Quaternion(bf.x, bf.y, bf.z, bf.w);
-      const principal = [bi.x * ratio, bi.y * ratio, bi.z * ratio];
-      const axes = [0, 1, 2].map((k) => new Vector3(k === 0 ? 1 : 0, k === 1 ? 1 : 0, k === 2 ? 1 : 0).applyQuaternion(realFrame));
-      for (let i = 0; i < 3; i++) {
-        if (!lockedAxes[i]) continue;
-        _vec.set(i === 0 ? 1 : 0, i === 1 ? 1 : 0, i === 2 ? 1 : 0).applyQuaternion(_frame);
-        const k = axes.findIndex((ax) => Math.abs(ax.dot(_vec)) > 1 - 1e-6);
-        if (k < 0) console.warn("[@khr3/r3f] locked inertia axis is not a principal axis of the collider shapes; left unlocked");
-        else principal[k] = 0;
+      // Authored values, locked axes kept in the body frame. A locked axis carries no moment, so the
+      // second moments are known only up to one unknown: with C_a = integral of a^2 dm, I_j = C_a + C_b
+      // for the other two axes a, b of j. Under scale S, I_j' = s_a^2 C_a + s_b^2 C_b, which is exact
+      // (= s^2 I_j) only when |s_a| = |s_b|. Where it is not exact, the authored I_j is kept unscaled
+      // and a warning is logged; no moment is made up. A zero principal inertia is infinite inertia in
+      // the body's local principal frame, so the lock turns with the body.
+      const authored = [ix, iy, iz];
+      // Scale along each authored principal axis: exact only when the authored frame is axis-aligned.
+      const axisScale: number[] = [];
+      const sv = [scale.x, scale.y, scale.z];
+      for (let k = 0; k < 3; k++) {
+        _vec.set(k === 0 ? 1 : 0, k === 1 ? 1 : 0, k === 2 ? 1 : 0).applyQuaternion(_frame);
+        const c = [Math.abs(_vec.x), Math.abs(_vec.y), Math.abs(_vec.z)].findIndex((v) => v > 1 - 1e-6);
+        if (c >= 0) axisScale.push(Math.abs(sv[c]!));
+      }
+      const principal = [...authored];
+      if (axisScale.length === 3) {
+        for (let j = 0; j < 3; j++) {
+          if (lockedAxes[j]) continue;
+          const [a2, b2] = [axisScale[(j + 1) % 3]! ** 2, axisScale[(j + 2) % 3]! ** 2];
+          if (Math.abs(a2 - b2) <= 1e-9 * Math.max(1, a2, b2)) principal[j] = authored[j]! * a2;
+          else console.warn(`[@khr3/r3f] locked inertia: axis ${"xyz"[j]} under non-uniform scale has no exact value; authored ${authored[j]} kept`);
+        }
+      } else {
+        console.warn("[@khr3/r3f] locked inertia in a rotated authored frame: authored values kept unscaled");
       }
       _inertia.set(principal[0]!, principal[1]!, principal[2]!);
-      _frame.copy(realFrame);
     } else if (Number.isFinite(scale.x) && Number.isFinite(scale.y) && Number.isFinite(scale.z)) {
       const scaled = rapier.scaleMassProperties(
         {
