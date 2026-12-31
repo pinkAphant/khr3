@@ -3,15 +3,7 @@
 Do not edit by hand — regenerate with `npm run codegen`.
 """
 
-from __future__ import annotations
-
-import sys
-from typing import Any, Literal, TypeAlias, TypedDict
-
-if sys.version_info >= (3, 11):
-    from typing import NotRequired
-else:
-    NotRequired = Any  # type: ignore[assignment,misc]
+from typing import Any, Literal, NotRequired, TypeAlias, TypedDict
 
 SCHEMA_VERSION: str = "0.43.0"
 
@@ -68,10 +60,17 @@ class KhrMotion(TypedDict):
     angularVelocity: NotRequired[Vec3Tuple]
     gravityFactor: NotRequired[float]
 
+class KhrGeometryDesc(TypedDict):
+    convexHull: NotRequired[bool]
+    extras: NotRequired[Any]
+    shape: NotRequired[int]
+    node: NotRequired[int]
+    mesh: NotRequired[int]
+
 class KhrColliderDesc(TypedDict):
     geometry: KhrGeometryDesc
-    physicsMaterial: NotRequired[float]
-    collisionFilter: NotRequired[float]
+    physicsMaterial: NotRequired[int]
+    collisionFilter: NotRequired[int]
 
 class KhrJointLimit(TypedDict):
     linearAxes: NotRequired[list[float]]
@@ -96,8 +95,8 @@ class KhrJointDesc(TypedDict):
     drives: NotRequired[list[KhrJointDrive]]
 
 class KhrNodeJoint(TypedDict):
-    connectedNode: float
-    joint: float
+    connectedNode: int
+    joint: int
     enableCollision: NotRequired[bool]
 
 class KhrNodePhysicsExt(TypedDict):
@@ -205,7 +204,7 @@ class KhrCadBodySpec(KhrCadVisualStyle):
     id: str
     at: NotRequired[KhrCadVec3Expr]
     quat: NotRequired[Quat]
-    motion: NotRequired[Literal["fixed"] | Literal["dynamic"] | Literal["kinematic"] | KhrCadMotion]
+    motion: NotRequired[Literal["fixed", "dynamic", "kinematic"] | KhrCadMotion]
     density: NotRequired[KhrCadExpr]
     colliderMaterial: NotRequired[KhrCadColliderMaterial]
     solids: list[KhrCadSolid]

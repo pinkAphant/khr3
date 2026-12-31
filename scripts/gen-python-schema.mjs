@@ -183,6 +183,11 @@ function tsTypeToPy(node) {
       const py = tsTypeToPy(t);
       if (!parts.includes(py)) parts.push(py);
     }
+    const literals = parts.filter(p => p.startsWith("Literal["));
+    if (literals.length > 1) {
+      return [`Literal[${literals.map(p => p.slice(8,-1)).join(", ")}]`,
+        ...parts.filter(p => !literals.includes(p))].join(" | ");
+    }
     return parts.join(" | ");
   }
   if (ts.isTypeLiteralNode(node) || ts.isIntersectionTypeNode(node)) return "dict[str, Any]";
@@ -200,7 +205,7 @@ for (const rel of SOURCES) {
   for (const stmt of sf.statements) {
     const isExported = stmt.modifiers?.some((m) => m.kind === ts.SyntaxKind.ExportKeyword);
     if (!isExported) continue;
-    if (ts.isTypeAliasDeclaration(stmt)) {
+    if (ts.isTypeAliasDeclaration(stmt) && !WANTED_INTERFACES.has(stmt.name.text)) {
       const name = stmt.name.text;
       if (!WANTED_ALIASES.has(name)) continue;
       aliases.set(name, stmt.type);
@@ -211,7 +216,7 @@ for (const rel of SOURCES) {
       if (name === "KhrSchemaShape") constants.set("SHAPE_TYPES", [...collectDiscriminants(stmt.type, "type")]);
       if (name === "FaceDir") constants.set("FACE_DIRS", collectStringLiterals(stmt.type) ?? []);
       if (name === "KhrCombineMode") constants.set("COMBINE_MODES", collectStringLiterals(stmt.type) ?? []);
-    } else if (ts.isInterfaceDeclaration(stmt)) {
+    } else if (ts.isInterfaceDeclaration(stmt) || (ts.isTypeAliasDeclaration(stmt) && ts.isTypeLiteralNode(stmt.type))) {
       const name = stmt.name.text;
       if (!WANTED_INTERFACES.has(name)) continue;
       const bases = [];
@@ -224,11 +229,14 @@ for (const rel of SOURCES) {
         }
       }
       const fields = [];
-      for (const m of stmt.members) {
+      for (const m of (stmt.members ?? stmt.type.members)) {
         if (!ts.isPropertySignature(m) || !m.name) continue;
         const fieldName = m.name.getText().replace(/^["']|["']$/g, "");
         const optional = Boolean(m.questionToken);
-        const pyType = tsTypeToPy(m.type);
+        // glTFid references are indices even though TypeScript spells them number.
+        const index = ["KhrGeometryDesc", "KhrColliderDesc", "KhrNodeJoint"].includes(name)
+          && m.type?.kind === ts.SyntaxKind.NumberKeyword;
+        const pyType = index ? "int" : tsTypeToPy(m.type);
         fields.push({ name: fieldName, optional, pyType });
         if (name === "KhrCadJointSpec" && fieldName === "kind" && m.type) {
           const kinds = collectStringLiterals(m.type);
@@ -246,15 +254,7 @@ const out = [
   "Do not edit by hand — regenerate with `npm run codegen`.",
   '"""',
   "",
-  "from __future__ import annotations",
-  "",
-  "import sys",
-  "from typing import Any, Literal, TypeAlias, TypedDict",
-  "",
-  "if sys.version_info >= (3, 11):",
-  "    from typing import NotRequired",
-  "else:",
-  "    NotRequired = Any  # type: ignore[assignment,misc]",
+  "from typing import Any, Literal, NotRequired, TypeAlias, TypedDict",
   "",
   `SCHEMA_VERSION: str = ${JSON.stringify(rootPkg.version)}`,
   "",

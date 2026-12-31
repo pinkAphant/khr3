@@ -1,0 +1,27 @@
+[build-system]
+requires = ["setuptools>=77"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "khr3"
+dynamic = ["version"]
+description = "Parametric KHR3 CAD documents and editable glTF rigid-body assets"
+requires-python = ">=3.11"
+readme = "README.md"
+license = "MIT"
+license-files = ["LICENSE", "THREE-LICENSE"]
+keywords = ["glTF", "GLB", "CAD", "physics"]
+
+[project.optional-dependencies]
+node = ["nodejs-wheel-binaries>=24,<25"]
+
+[project.urls]
+Documentation = "https://github.com/pinkAphant/khr3/tree/main/packages/python"
+Issues = "https://github.com/pinkAphant/khr3/issues"
+Repository = "https://github.com/pinkAphant/khr3"
+
+[tool.setuptools.dynamic]
+version = {attr = "khr3._schema.SCHEMA_VERSION"}
+
+[tool.setuptools.package-data]
+khr3 = ["_compiler.mjs", "py.typed"]

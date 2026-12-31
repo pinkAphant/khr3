@@ -178,6 +178,7 @@ test("r3f 4: tapered capsule mounts a single native Parry TaperedCapsuleCollider
 
   const body = asset.bodies[0].ref.current;
   assert.equal(body.numColliders(), 1);
+  assert.equal(body.collider(0).shapeType(), RAPIER.ShapeType.TaperedCapsule);
   assert.ok(Math.abs(body.mass() - 0.34655557) < 1e-5, `exact WobbyToy mass=${body.mass()}`);
   assert.ok(Math.abs(body.localCom().y - -0.13553770) < 1e-5, `exact WobbyToy CoM.y=${body.localCom().y}`);
   await scene.unmount();
