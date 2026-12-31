@@ -171,6 +171,7 @@ function hasFullMotionOverride(motion: KhrMotion | undefined, fixed: boolean, de
 }
 
 function applyBodyMotion(
+  rapier: typeof RAPIER,
   body: RapierRigidBody,
   motion: KhrMotion,
   scale: Vector3,
@@ -241,9 +242,27 @@ function applyBodyMotion(
   }
 
   if (motion.inertiaDiagonal) {
-    const avgScaleSq = (scale.x * scale.x + scale.y * scale.y + scale.z * scale.z) / 3;
-    const s2 = Number.isFinite(avgScaleSq) && avgScaleSq > 0 ? avgScaleSq : 1;
-    _inertia.set(motion.inertiaDiagonal[0] * s2, motion.inertiaDiagonal[1] * s2, motion.inertiaDiagonal[2] * s2);
+    // inertiaDiagonal/inertiaOrientation are authored in the node's unscaled local space. Parry maps them through
+    // the node scale at fixed mass (second-moment tensor S·C·Sᵀ, glamx eigensolver): non-uniform and reflected
+    // scales give the exact tensor and its new principal frame; zero (locked) axes stay locked.
+    const [ix, iy, iz] = motion.inertiaDiagonal;
+    if (Number.isFinite(scale.x) && Number.isFinite(scale.y) && Number.isFinite(scale.z)) {
+      const scaled = rapier.scaleMassProperties(
+        {
+          mass,
+          centerOfMass: ZERO_VEC,
+          principalAngularInertia: { x: ix, y: iy, z: iz },
+          angularInertiaLocalFrame: _frame,
+        },
+        scale,
+      );
+      const pi = scaled.principalAngularInertia;
+      const pf = scaled.angularInertiaLocalFrame;
+      _inertia.set(pi.x, pi.y, pi.z);
+      _frame.set(pf.x, pf.y, pf.z, pf.w);
+    } else {
+      _inertia.set(ix, iy, iz);
+    }
   } else {
     const bi = body.principalInertia();
     _inertia.set(bi.x * ratio, bi.y * ratio, bi.z * ratio);
@@ -704,6 +723,7 @@ export function KhrScene({
   onContactForce,
   ...props
 }: KhrSceneProps) {
+  const { rapier } = useRapier();
   const instance = useMemo(() => cloneParsedAsset(asset), [asset]);
   const initializedVelocitiesRef = useRef<WeakSet<RapierRigidBody>>(new WeakSet());
 
@@ -750,7 +770,7 @@ export function KhrScene({
         const fullOverride = hasFullMotionOverride(motion, fixed, density);
         const applyInitialVelocity = !initialized.has(bodyRef.current);
         if (applyInitialVelocity) initialized.add(bodyRef.current);
-        applyBodyMotion(bodyRef.current, motion, scale.clone().multiplyScalar(size), hasDensityOverride, fullOverride, applyInitialVelocity);
+        applyBodyMotion(rapier, bodyRef.current, motion, scale.clone().multiplyScalar(size), hasDensityOverride, fullOverride, applyInitialVelocity);
       }
     }
     if (mountedInstances.get(asset)?.size === 1) {
@@ -761,7 +781,7 @@ export function KhrScene({
         asset.joints[i]!.ref.current = instance.joints[i]!.ref.current;
       }
     }
-  }, [asset, instance, fixed, density]);
+  }, [asset, instance, fixed, density, rapier]);
 
   useEffect(() => {
     onAsset?.(instance);

@@ -41,7 +41,7 @@
     "@khr3/core": "^0.31.0"
   },
   "peerDependencies": {
-    "@pinkaphant/rapier3d-simd-compat": ">=0.21.4",
+    "@pinkaphant/rapier3d-simd-compat": ">=0.21.5",
     "@react-three/fiber": ">=9.0.0 || ^10.0.0-alpha.0 || ^10.0.0-beta.0",
     "@pinkaphant/react-three-rapier": ">=2.2.5",
     "react": "^19.0.0",

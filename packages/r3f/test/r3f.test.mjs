@@ -1668,3 +1668,94 @@ test("r3f 20: inverted cone uses native TaperedCylinderCollider without frame fl
   await filterSim.unmount();
   assert.equal(nullCalls.length, 2, "onCollider(null) fired exactly once on final unmount");
 });
+
+async function mountScaledInertia(scale, motion) {
+  const root = new THREE.Scene();
+  const node = new THREE.Object3D();
+  node.name = "ScaledInertiaBody";
+  node.scale.set(...scale);
+  root.add(node);
+  const glb = await exportKhrGlb(root, [
+    { nodeName: "ScaledInertiaBody", motion, collider: { shape: { type: "box", size: [1, 1, 1] } } },
+  ]);
+  let asset;
+  let resolve;
+  const ready = new Promise((r) => (resolve = r));
+  const view = await mount(
+    physics(
+      [createElement(r3fPkg.KhrGlb, { src: toDataUri(glb), onAsset: (v) => { asset = v; resolve(v); } })],
+      { gravity: [0, 0, 0] },
+    ),
+  );
+  await ready;
+  return { view, body: asset.bodies[0].ref.current };
+}
+
+// Local-space inertia tensor diagonal from Rapier's principal inertia + principal frame.
+function tensorDiagonal(body) {
+  const p = body.principalInertia();
+  const f = body.principalInertiaLocalFrame();
+  const m = new THREE.Matrix3().setFromMatrix4(new THREE.Matrix4().makeRotationFromQuaternion(new THREE.Quaternion(f.x, f.y, f.z, f.w))).elements;
+  const pv = [p.x, p.y, p.z];
+  // three.js Matrix3.elements is column-major: R[i][k] = m[k * 3 + i]
+  return [0, 1, 2].map((i) => [0, 1, 2].reduce((acc, k) => acc + m[k * 3 + i] ** 2 * pv[k], 0));
+}
+
+test("r3f 21: explicit inertiaDiagonal under non-uniform / reflected scale goes through Parry scaled_fixed_mass in Rapier WASM", async () => {
+  assert.equal(typeof RAPIER.scaleMassProperties, "function", "rapier3d-simd-compat exports scaleMassProperties");
+
+  // 1. Fixed-mass cube [1,1,1] scaled [2,1,1] -> [1, 2.5, 2.5]; reflected [-2,1,1] gives the same tensor.
+  for (const scale of [[2, 1, 1], [-2, 1, 1]]) {
+    const { view, body } = await mountScaledInertia(scale, { mass: 1, inertiaDiagonal: [1, 1, 1] });
+    const diag = tensorDiagonal(body);
+    console.log(`cube [1,1,1] scale ${JSON.stringify(scale)}: mass ${body.mass()}, inertia tensor diag ${JSON.stringify(diag)}`);
+    assert.ok(Math.abs(body.mass() - 1) < 1e-6, `mass ${body.mass()}`);
+    assertNear3(diag, [1, 2.5, 2.5], `scaled cube inertia ${JSON.stringify(scale)}`);
+    await view.unmount();
+  }
+
+  // 2. inertia [0,2,4] scaled [1,2,1] keeps X locked under torque.
+  {
+    const { view, body } = await mountScaledInertia([1, 2, 1], { mass: 1, inertiaDiagonal: [0, 2, 4] });
+    const diag = tensorDiagonal(body);
+    body.applyTorqueImpulse({ x: 1, y: 0, z: 0 }, true);
+    const wx = body.angvel();
+    body.setAngvel({ x: 0, y: 0, z: 0 }, true);
+    body.applyTorqueImpulse({ x: 0, y: 0, z: 1 }, true);
+    const wz = body.angvel();
+    console.log(`[0,2,4] scale [1,2,1]: principal ${JSON.stringify(body.principalInertia())}, tensor diag ${JSON.stringify(diag)}, angvel after X torque impulse ${JSON.stringify(wx)}, after Z ${JSON.stringify(wz)}`);
+    assert.equal(wx.x, 0, `locked X axis rotated: ${wx.x}`);
+    assert.ok(Math.abs(wx.y) < 1e-7 && Math.abs(wx.z) < 1e-7, `X torque leaked: ${JSON.stringify(wx)}`);
+    assert.ok(Math.abs(diag[1] - 2) < 1e-4, `Iyy ${diag[1]} (Y scale leaves Iyy alone)`);
+    assert.ok(wz.z > 0, "Z axis is not locked");
+    await view.unmount();
+  }
+});
+
+test("r3f 22: 11 kg mixed-density assembly keeps CoM X -0.4090909 and Iyy 2.7424242 when mounted", async () => {
+  const cadPkg = await import("../../cad/dist/index.js");
+  const b = cadPkg.createKhrAsset("MixedMassTest", { rapier: RAPIER });
+  b.addBody("Core", {
+    motion: { mass: 11 },
+    density: 1000,
+    parts: [{ shape: { type: "box", size: [1, 1, 1] }, position: [-0.5, 0, 0] }],
+    colliders: [{ shape: { type: "box", size: [1, 1, 1] }, localPosition: [0.5, 0, 0], density: 100 }],
+  });
+  const asset = b.compile();
+  const motion = asset.bodies.find((x) => x.object.name === "Core").motion;
+  console.log(`compiled motion: ${JSON.stringify(motion)}`);
+  let live;
+  const view = await mount(physics([createElement(r3fPkg.KhrScene, { asset, onAsset: (v) => { live = v; } })], { gravity: [0, 0, 0] }));
+  const body = live.bodies.find((x) => x.object.name === "Core").ref.current;
+  const com = body.localCom();
+  const diag = tensorDiagonal(body);
+  console.log(`mounted: mass ${body.mass()}, localCom ${JSON.stringify(com)}, tensor diag ${JSON.stringify(diag)}`);
+  assert.ok(Math.abs(body.mass() - 11) < 1e-4, `mass ${body.mass()}`);
+  assert.ok(Math.abs(com.x - -0.4090909) < 1e-6, `CoM X ${com.x}`);
+  assert.ok(Math.abs(diag[1] - 2.7424242) < 1e-5, `Iyy ${diag[1]}`);
+  await view.unmount();
+});
+
+function assertNear3(actual, expected, label, eps = 1e-4) {
+  actual.forEach((v, i) => assert.ok(Math.abs(v - expected[i]) <= eps, `${label}: expected ${expected}, got ${actual}`));
+}
