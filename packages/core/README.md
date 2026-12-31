@@ -50,3 +50,11 @@ Use `compileKhrScene(scene, specs, sceneExtras)` when you want the same `KhrPars
 | `readScene(gltf, src?)` | Extract bodies, colliders, triggers, 6-DOF joints (`lockedAxes`, `axisBounds`, `drives`, independent local `SE(3)` frames `a` and `b`), and animations from a loaded `GLTF`. |
 | `compileKhrScene(root, specs?, sceneExtras?)` | Build a `KhrParsedAsset` in memory matching export + reload (clones the source scene once up front and once inside `readScene` to keep node/mesh snapshots immutable). |
 | `compileKhrJointLimits(limits)` | Compile `KHR_physics_rigid_bodies` `limits[]` into a 6-bit `lockedAxes` mask and 6-slot per-axis `axisBounds` tuple. |
+
+### GLB inspection
+
+Use `@khr3/core/glb` for binary inspection without mounting a Three.js scene.
+`validateKhrGlb(bytes)` returns a report with `valid`, `issues` and `gltf`.
+Malformed headers throw `KhrValidationError`. `parseGlbJson(bytes)` reads the JSON
+chunk and `patchGlbJsonChunk(bytes, edit)` returns a fresh GLB while preserving
+subsequent chunks. These functions accept array buffers and typed array views.

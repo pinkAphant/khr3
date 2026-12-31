@@ -1,3 +1,4 @@
+export { resolveCadMeasurements } from "./expressions.js";
 export {
   faceDirVector,
   faceNormal,

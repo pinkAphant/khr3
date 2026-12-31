@@ -101,3 +101,18 @@ For direct geometry work, `@khr3/cad/mesh` exposes Three.js mesh operations
 including section lofts, profile extrusion, mitered shells and swept tubes.
 These accept metres. Pass `snapToLattice: false` to keep unsnapped coordinates
 when using grid-based builders. Document lofts disable snapping automatically.
+
+### Measured overrides
+
+Parameter overrides can use expressions referencing other parameters, including
+forward references. For example, `{ diameter: { value: 800, unit: "mm" }, radius: "diameter / 2" }`
+sets two length parameters. Cyclic references, unknown names and incompatible
+dimensions throw. For independent authoring tools, `resolveCadMeasurements`
+takes a record of `{ unit, input }` entries and returns values in the declared
+units. Bare numbers inherit the field unit.
+
+Use `@khr3/cad/mass` for analytical box, sphere, tapered cylinder and capsule
+moments, and mesh integration. Round hull moments assume unit density.
+`integrateObjectMassProperties(object, root, options)` integrates visible solids by
+volume and open surfaces by area times shell thickness, in the frame of root.
+Supply `densityKgPerM3` and `shellThicknessM` for the material being measured.

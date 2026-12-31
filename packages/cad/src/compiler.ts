@@ -32,8 +32,8 @@ import type {
 } from "./schema.js";
 import { faceDirVector, type FaceDir, type KhrCadColliderMaterial, type KhrCadSolidPayload, type Quat, type Vec2, type Vec3 } from "./types.js";
 
-import { cadEnvironment, measure, resolveCadExtras, type CadEnv } from "./expressions.js";
-import { cadUnit, convertCadValue, radiansPerDegree } from "./units.js";
+import { cadEnvironment, measure, resolveCadMeasurements, resolveCadExtras, type CadEnv } from "./expressions.js";
+import { cadUnit, radiansPerDegree } from "./units.js";
 import type { CadParamUnit } from "./authoring.js";
 import type { KhrCadMotion } from "./schema.js";
 import type { KhrMotion } from "@khr3/core";
@@ -110,7 +110,7 @@ export interface CompiledCadDocument {
   toGlb(embedDocument?: boolean): Promise<ArrayBuffer>;
 }
 
-export type CadOverrides = Readonly<Record<string, number | { value: number; unit: CadParamUnit }>>;
+export type CadOverrides = Readonly<Record<string, KhrCadExpr>>;
 
 /** Evaluate a document expression with the same units and overrides as compilation. */
 export function evalCadMeasurement(document: KhrCadDocument, expr: KhrCadExpr, unit: CadParamUnit, overrides: CadOverrides = {}): number {
@@ -128,10 +128,13 @@ export function resolveCadParams(
     if (!p.id || seen.has(p.id)) throw new RangeError(`Duplicate or empty CAD param id "${p.id}"`);
     seen.add(p.id);
     cadUnit(p.unit);
+  }
+  const measurements = resolveCadMeasurements(Object.fromEntries((document.params ?? []).map(p => [
+    p.id, { unit: p.unit, input: Object.hasOwn(overrides, p.id) ? overrides[p.id] : p.default },
+  ])));
+  for (const p of document.params ?? []) {
     const step = p.step ?? (p.unit === "count" ? 1 : (p.max - p.min) / 100 || 0.01);
-    const raw = Object.hasOwn(overrides, p.id) ? overrides[p.id] : p.default;
-    const value = raw && typeof raw === "object" ? convertCadValue(raw.value,raw.unit,p.unit) : raw;
-    out[p.id] = cadValue({ id: p.id, unit: p.unit, min: p.min, max: p.max, step }, value);
+    out[p.id] = cadValue({ id: p.id, unit: p.unit, min: p.min, max: p.max, step }, measurements[p.id]);
   }
   for (const key of Object.keys(overrides)) {
     if (!seen.has(key)) throw new RangeError(`Unknown CAD parameter override "${key}"`);

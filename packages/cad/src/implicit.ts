@@ -1,3 +1,4 @@
+import { roundHullMassProperties } from "./mass.js";
 import type { KhrImplicitShape } from "@khr3/core";
 import {
   Box3,
@@ -66,18 +67,6 @@ export function validateImplicitShape(shape: KhrImplicitShape): void {
   }
 }
 
-function polySlabVolumeAndMomentY(yA: number, yB: number, c0: number, c1: number, c2: number): [number, number] {
-  const ym = 0.5 * (yA + yB);
-  const d = 0.5 * (yB - yA);
-  if (d <= 0) return [0, 0];
-  const a0 = c0 + c1 * ym + c2 * ym * ym;
-  const a1 = c1 + 2 * c2 * ym;
-  const d2 = d * d;
-  const iR2 = 2 * d * (a0 + (c2 * d2) / 3);
-  const iYR2 = ym * iR2 + (2 * a1 * d2 * d) / 3;
-  return [iR2, iYR2];
-}
-
 /** Volume (`m^3`) and local Y center of mass (`m`) of any `KhrImplicitShape`. */
 export function implicitShapeMetrics(shape: KhrImplicitShape, rapier?: KhrCadRapier): { volume: number; centerY: number } {
   validateImplicitShape(shape);
@@ -91,45 +80,10 @@ export function implicitShapeMetrics(shape: KhrImplicitShape, rapier?: KhrCadRap
     case "box":
       return { volume: shape.size[0] * shape.size[1] * shape.size[2], centerY: 0 };
     case "sphere":
-      return { volume: (4 / 3) * Math.PI * shape.radius ** 3, centerY: 0 };
-    case "cylinder": {
-      const rb = shape.radiusBottom;
-      const rt = shape.radiusTop;
-      const s2 = rb * rb + rb * rt + rt * rt;
-      const volume = ((Math.PI * shape.height) / 3) * s2;
-      const centerY = s2 > 0 ? ((shape.height * 0.5) * (rt * rt - rb * rb)) / (2 * s2) : 0;
-      return { volume, centerY };
-    }
+    case "cylinder":
     case "capsule": {
-      const h = shape.height * 0.5;
-      const H = shape.height;
-      const rb = shape.radiusBottom;
-      const rt = shape.radiusTop;
-      const dr = rb - rt;
-      if (H <= Math.abs(dr)) {
-        const r = Math.max(rb, rt);
-        return { volume: (4 / 3) * Math.PI * r ** 3, centerY: rb >= rt ? -h : h };
-      }
-      const sinT = dr / H;
-      const cosT = Math.sqrt(Math.max(0, 1 - sinT * sinT));
-      const y1 = -h + rb * sinT;
-      const y2 = h + rt * sinT;
-      const r1 = rb * cosT;
-      const r2 = rt * cosT;
-      const [v1, m1] = polySlabVolumeAndMomentY(-h - rb, y1, rb * rb - h * h, -2 * h, -1);
-      let v2 = 0,
-        m2 = 0;
-      if (y2 > y1) {
-        const slope = (r2 - r1) / (y2 - y1);
-        const r0 = r1 - slope * y1;
-        [v2, m2] = polySlabVolumeAndMomentY(y1, y2, r0 * r0, 2 * r0 * slope, slope * slope);
-      }
-      const [v3, m3] = polySlabVolumeAndMomentY(y2, h + rt, rt * rt - h * h, 2 * h, -1);
-      const iR2 = v1 + v2 + v3;
-      return {
-        volume: Math.PI * iR2,
-        centerY: iR2 > 0 ? (m1 + m2 + m3) / iR2 : 0,
-      };
+      const { volume, centerY } = roundHullMassProperties(shape);
+      return { volume, centerY };
     }
   }
 }

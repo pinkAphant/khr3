@@ -1,6 +1,6 @@
 import type { CadParamUnit } from "./authoring.js";
 import type { KhrCadDocument, KhrCadExpr } from "./schema.js";
-import { cadLengthFactor, cadUnit, same, type Dimension, type Unit } from "./units.js";
+import { cadLengthFactor, cadUnit, convertCadValue, same, type Dimension, type Unit } from "./units.js";
 
 type Quantity = { n: number; dim?: Dimension };
 const scalar = cadUnit("ratio").dim;
@@ -19,6 +19,7 @@ export interface CadEnv {
   params: Map<string, Quantity>;
   lengthFactor: number;
   strict: boolean;
+  resolve?: (key: string) => Quantity;
 }
 
 export function cadEnvironment(document: KhrCadDocument, values: Record<string, number>): CadEnv {
@@ -32,9 +33,42 @@ export function cadEnvironment(document: KhrCadDocument, values: Record<string, 
 }
 
 function reference(env: CadEnv, key: string): Quantity {
-  const q = env.params.get(key);
+  const q = env.params.get(key) ?? env.resolve?.(key);
   if (!q) throw new RangeError(`Unknown CAD parameter "${key}"`);
   return q;
+}
+
+/** Resolve named measurements in dependency order, returning each in its declared unit.
+ * The expression evaluator retains SI values for references, including forward references.
+ */
+export function resolveCadMeasurements(
+  fields: Readonly<Record<string, { unit: CadParamUnit; input: KhrCadExpr }>>,
+): Record<string, number> {
+  const active = new Set<string>();
+  const values: Record<string, number> = Object.create(null);
+  const env: CadEnv = { params: new Map(), lengthFactor: 1, strict: true, resolve };
+
+  function resolve(id: string): Quantity {
+    if (!Object.hasOwn(fields, id)) throw new RangeError(`Unknown CAD parameter "${id}"`);
+    if (active.has(id)) throw new RangeError(`Circular CAD reference: ${[...active, id].join(" -> ")}`);
+    active.add(id);
+    const { unit, input } = fields[id]!;
+    const field = cadUnit(unit);
+    const result = evaluate(input, env, field);
+    check(result, field.dim, id);
+    const si = result.dim ? result : typed(result.n, field);
+    const value = typeof input === "object" && "value" in input
+      ? convertCadValue(input.value, input.unit, unit)
+      : result.dim ? result.n / field.factor : result.n;
+    if (!Number.isFinite(value) || !Number.isFinite(si.n)) throw new RangeError(`Non-finite CAD parameter "${id}"`);
+    env.params.set(id, si);
+    values[id] = value;
+    active.delete(id);
+    return si;
+  }
+
+  for (const id of Object.keys(fields)) if (!env.params.has(id)) resolve(id);
+  return { ...values };
 }
 
 // Bare literals inherit the field's units in sums. Multipliers are pure numbers.
