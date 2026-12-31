@@ -20,8 +20,8 @@
     "test": "npm run test --workspaces"
   },
   "devDependencies": {
-    "@pinkaphant/rapier3d-simd-compat": "^0.21.3",
-    "@pinkaphant/react-three-rapier": "^2.2.4",
+    "@pinkaphant/rapier3d-simd-compat": "^0.21.4",
+    "@pinkaphant/react-three-rapier": "^2.2.5",
     "@react-three/drei": "11.0.0-alpha.8",
     "@react-three/fiber": "10.0.0-beta.1",
     "@react-three/test-renderer": "10.0.0-beta.1",
