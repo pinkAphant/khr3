@@ -21,6 +21,7 @@ import {
   type KhrExportNodeSpec,
   type KhrLocalFrame,
   type KhrMeshBuffers,
+  type KhrHeightfield,
   type KhrMotion,
   type KhrNodeJoint,
   type KhrNodePhysicsExt,
@@ -502,8 +503,48 @@ export function extractColliderBuffers<TBody, TJoint>(
   const vertices: number[] = [];
   const indices: number[] = [];
   const v = new Vector3();
+  let kind: "triangles" | "lines" | "points" | undefined;
+  const options = geo.extras?.khr3 ?? geo.extras;
+  const compound = Boolean(options?.compound);
+  const mode = options?.meshMode;
+  if (mode !== undefined && (compound || options?.heightfield || options?.voxelSize !== undefined ||
+      (mode !== "convexMesh" && mode !== "convexDecomposition") || !!geo.convexHull !== (mode === "convexMesh"))) {
+    return "incompatible collider meshMode";
+  }
+  const indexed = mode !== undefined;
+  const keepFaces = !geo.convexHull || indexed;
+  const parts: Float32Array[] = [];
   function collect(part: Object3D, transform: Matrix4): string | undefined {
-    if ((part as Mesh).isMesh || (geo.convexHull && ((part as Line).isLine || (part as Points).isPoints))) {
+    const isLine = Boolean((part as Line).isLine);
+    const isPoints = Boolean((part as Points).isPoints);
+    if (indexed && (isLine || isPoints)) return "meshMode requires indexed triangles";
+    if (!geo.convexHull && (isLine || isPoints)) {
+      const partKind = isLine ? "lines" : "points";
+      if (kind && kind !== partKind) return "collider mesh mixes triangle, line and point primitives";
+      kind = partKind;
+      const { index, attributes } = (part as Line | Points).geometry;
+      if (!attributes.position) return "mesh primitive has no POSITION";
+      const offset = vertices.length / 3;
+      for (let i = 0; i < attributes.position.count; i++) {
+        v.fromBufferAttribute(attributes.position, i).applyMatrix4(transform);
+        vertices.push(v.x, v.y, v.z);
+      }
+      if (isLine) {
+        const count = index?.count ?? attributes.position.count;
+        const at = (i: number) => offset + (index ? index.getX(i) : i);
+        const lp = part as Line & { isLineSegments?: boolean; isLineLoop?: boolean };
+        if (lp.isLineSegments) for (let i = 0; i + 1 < count; i += 2) indices.push(at(i), at(i + 1));
+        else {
+          for (let i = 0; i + 1 < count; i++) indices.push(at(i), at(i + 1));
+          if (lp.isLineLoop && count > 2) indices.push(at(count - 1), at(0));
+        }
+      }
+    } else if ((part as Mesh).isMesh || (geo.convexHull && (isLine || isPoints))) {
+      const partStart = vertices.length;
+      if (keepFaces && (part as Mesh).isMesh) {
+        if (kind && kind !== "triangles") return "collider mesh mixes triangle, line and point primitives";
+        kind = "triangles";
+      }
       const { geometry } = part as Mesh | Line | Points;
       const { index, attributes } = geometry;
       if (!attributes.position) return "mesh primitive has no POSITION";
@@ -514,7 +555,14 @@ export function extractColliderBuffers<TBody, TJoint>(
         v.applyMatrix4(transform);
         vertices.push(v.x, v.y, v.z);
       }
-      if (!geo.convexHull) {
+      if (indexed) {
+        if (!index || !index.count || index.count % 3 !== 0) return "meshMode requires indexed triangles";
+        for (let i = 0; i < index.count; i++) {
+          const k = index.getX(i);
+          if (!Number.isInteger(k) || k < 0 || k >= attributes.position.count) return "invalid mesh collider index";
+        }
+      }
+      if (keepFaces) {
         const count = index?.count ?? attributes.position.count;
         if (transform.determinant() < 0 && count % 3 === 0) {
           for (let i = 0; i < count; i += 3) {
@@ -528,6 +576,18 @@ export function extractColliderBuffers<TBody, TJoint>(
           for (let i = 0; i < count; i++) indices.push(offset + (index ? index.getX(i) : i));
         }
       }
+      if (geo.convexHull && compound) {
+        // glTF primitives of one mesh may share a POSITION accessor; a part's hull is only the vertices its own indices use.
+        const all = vertices.slice(partStart);
+        if (!index) parts.push(new Float32Array(all));
+        else {
+          const used = new Set<number>();
+          for (let i = 0; i < index.count; i++) used.add(index.getX(i));
+          const pts: number[] = [];
+          for (const k of [...used].sort((a, b) => a - b)) pts.push(all[3 * k]!, all[3 * k + 1]!, all[3 * k + 2]!);
+          parts.push(new Float32Array(pts));
+        }
+      }
     }
     for (const child of part.children) {
       if (asset.parser.associations.get(child)?.nodes !== undefined) continue;
@@ -539,8 +599,53 @@ export function extractColliderBuffers<TBody, TJoint>(
   const error = collect(target, new Matrix4().makeScale(scale.x, scale.y, scale.z));
   if (error) return error;
   if (!vertices.length) return "empty collider mesh";
-  if (!geo.convexHull && indices.length < 3) return "empty collider trimesh";
+  if (kind === "lines") {
+    if (indices.length < 2) return "empty collider polyline";
+    return { points: new Float32Array(vertices), indices: new Uint32Array(indices), kind };
+  }
+  if (kind === "points") return { points: new Float32Array(vertices), indices: new Uint32Array(0), kind };
+  if (geo.convexHull && compound) {
+    if (parts.length < 2) return "compound collider needs at least two mesh primitives";
+    return { points: new Float32Array(vertices), indices: new Uint32Array(0), parts };
+  }
+  if (!geo.convexHull && options?.heightfield) {
+    const hf = gridHeightfield(vertices);
+    if (typeof hf === "string") return hf;
+    return { points: new Float32Array(vertices), indices: new Uint32Array(indices), heightfield: hf };
+  }
+  if (keepFaces && indices.length < 3) return "empty collider trimesh";
   return { points: new Float32Array(vertices), indices: new Uint32Array(indices) };
+}
+
+// Reads a regular X/Z grid (any vertex order, shared or duplicated vertices) into a Parry heightfield.
+function gridHeightfield(vertices: number[]): KhrHeightfield | string {
+  const key = (n: number) => Math.round(n * 1e6) / 1e6;
+  const xs = [...new Set(vertices.filter((_, i) => i % 3 === 0).map(key))].sort((a, b) => a - b);
+  const zs = [...new Set(vertices.filter((_, i) => i % 3 === 2).map(key))].sort((a, b) => a - b);
+  if (xs.length < 2 || zs.length < 2) return "heightfield mesh needs at least a 2 x 2 vertex grid";
+  const step = (v: number[]) => (v[v.length - 1]! - v[0]!) / (v.length - 1);
+  const dx = step(xs), dz = step(zs);
+  const regular = (v: number[], d: number) => v.every((n, i) => Math.abs(n - (v[0]! + i * d)) <= 1e-5 * Math.max(1, Math.abs(d)));
+  if (!regular(xs, dx) || !regular(zs, dz)) return "heightfield mesh vertices are not on a regular X/Z grid";
+  const nrows = zs.length - 1, ncols = xs.length - 1;
+  const heights = new Float32Array((nrows + 1) * (ncols + 1)).fill(Number.NaN);
+  for (let i = 0; i < vertices.length; i += 3) {
+    const c = Math.round((vertices[i]! - xs[0]!) / dx), r = Math.round((vertices[i + 2]! - zs[0]!) / dz);
+    const index = c * (nrows + 1) + r;
+    const height = Math.fround(vertices[i + 1]!);
+    if (!Number.isFinite(height) || (!Number.isNaN(heights[index]!) && heights[index] !== height)) {
+      return "heightfield needs one finite height per grid point";
+    }
+    heights[index] = height;
+  }
+  if (heights.some(Number.isNaN)) return "heightfield mesh grid has missing vertices";
+  return {
+    nrows,
+    ncols,
+    heights,
+    scale: { x: xs[xs.length - 1]! - xs[0]!, y: 1, z: zs[zs.length - 1]! - zs[0]! },
+    center: { x: 0.5 * (xs[0]! + xs[xs.length - 1]!), y: 0, z: 0.5 * (zs[0]! + zs[zs.length - 1]!) },
+  };
 }
 
 type DisposableSceneInput = Object3D | Pick<KhrParsedAsset, "scene" | "bodies">;

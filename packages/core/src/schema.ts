@@ -13,17 +13,31 @@ export class KhrValidationError extends Error {
 
 type Round = { height?: number; radiusTop?: number; radiusBottom?: number };
 
-export type KhrSchemaShape =
+/** Native collider options emitted under extras.khr3. */
+export interface KhrShapeExtras {
+  borderRadius?: number;
+  voxelSize?: number | Vec3Tuple;
+  compound?: boolean;
+  heightfield?: boolean;
+  /** Preserve indexed convex faces, or run native VHACD on a triangle mesh. */
+  meshMode?: "convexMesh" | "convexDecomposition";
+}
+
+// Also read the unnamespaced fields used by early khr3 assets.
+type ShapeMetadata = KhrShapeExtras & { khr3?: KhrShapeExtras };
+
+export type KhrSchemaShape = (
   | { type: "box"; box?: { size?: Vec3Tuple } }
   | { type: "sphere"; sphere?: { radius?: number } }
   | { type: "capsule"; capsule?: Round }
   | { type: "cylinder"; cylinder?: Round }
-  | { type: "plane"; plane?: { sizeX?: number; sizeZ?: number; doubleSided?: boolean } };
+  | { type: "plane"; plane?: { sizeX?: number; sizeZ?: number; doubleSided?: boolean } }
+) & { extras?: ShapeMetadata };
 
 export type KhrImplicitShape =
-  | { type: "box"; size: Vec3Tuple }
+  | { type: "box"; size: Vec3Tuple; borderRadius?: number }
   | { type: "sphere"; radius: number }
-  | { type: "cylinder"; height: number; radiusTop: number; radiusBottom: number }
+  | { type: "cylinder"; height: number; radiusTop: number; radiusBottom: number; borderRadius?: number }
   | { type: "capsule"; height: number; radiusTop: number; radiusBottom: number }
   | { type: "plane"; sizeX: number; sizeZ: number; doubleSided: boolean };
 
@@ -56,6 +70,8 @@ export interface KhrMotion {
 
 export type KhrGeometryDesc = {
   convexHull?: boolean;
+  /** khr3: rounded mesh collider (Rapier roundConvexHull / roundConvexMesh). */
+  extras?: ShapeMetadata;
   shape?: number;
   node?: number;
   mesh?: number;
@@ -145,7 +161,7 @@ export type KhrExportJointTarget =
 
 export interface KhrExportNodeFields {
   motion?: KhrMotion;
-  collider?: {
+  collider?: KhrShapeExtras & {
     shape?: KhrImplicitShape;
     meshNode?: Object3D;
     meshNodeName?: string;
@@ -160,7 +176,7 @@ export interface KhrExportNodeFields {
     collideWithSystems?: string[];
     notCollideWithSystems?: string[];
   };
-  trigger?: {
+  trigger?: KhrShapeExtras & {
     collisionSystems?: string[];
     collideWithSystems?: string[];
     notCollideWithSystems?: string[];
@@ -190,6 +206,23 @@ export type KhrExportNodeSpec = KhrExportNodeTarget & KhrExportNodeFields;
 export interface KhrMeshBuffers {
   points: Float32Array;
   indices: Uint32Array;
+  /** Primitive kind of a non-hull mesh collider: TRIANGLES (default), LINES/LINE_STRIP/LINE_LOOP as segment pairs, or POINTS. */
+  kind?: "triangles" | "lines" | "points";
+  /** `extras.khr3.compound` on a convexHull mesh collider: one convex hull per mesh primitive (Parry Compound). */
+  parts?: Float32Array[];
+  /** `extras.khr3.heightfield` on a regular XZ grid mesh collider (Parry HeightField). */
+  heightfield?: KhrHeightfield;
+}
+
+export interface KhrHeightfield {
+  /** Cells along Z (rows) and X (columns); heights has (nrows + 1) * (ncols + 1) entries, column-major. */
+  nrows: number;
+  ncols: number;
+  heights: Float32Array;
+  /** Grid extent along X and Z, and the height multiplier (1). */
+  scale: { x: number; y: number; z: number };
+  /** Grid center in the collider frame (Parry heightfields are centered on X/Z). */
+  center: { x: number; y: number; z: number };
 }
 
 export interface KhrParsedCollider {

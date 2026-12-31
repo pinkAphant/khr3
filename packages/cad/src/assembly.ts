@@ -22,6 +22,7 @@ import {
   Vector3,
 } from "three";
 import type RAPIER from "@pinkaphant/rapier3d-simd-compat";
+import { needsNativeMass, nativeMass, validateCollider, type MassPart } from "./nativeMass.js";
 import { implicitMesh, implicitShapeMetrics, implicitVolume, validateImplicitShape } from "./implicit.js";
 import type {
   KhrCadColliderMaterial,
@@ -42,37 +43,6 @@ function isIdentityPose(pos?: Vec3, quat?: Quat): boolean {
 
 /** An initialized `@pinkaphant/rapier3d-simd-compat` module (after `await RAPIER.init()`). */
 export type KhrCadRapier = typeof RAPIER;
-
-type RapierColliderDesc = InstanceType<KhrCadRapier["ColliderDesc"]>;
-
-function rapierDescForShape(rapier: KhrCadRapier, shape: KhrCadColliderShape): RapierColliderDesc | null {
-  const D = rapier.ColliderDesc;
-  switch (shape.type) {
-    case "box":
-      return D.cuboid(shape.size[0] / 2, shape.size[1] / 2, shape.size[2] / 2);
-    case "sphere":
-      return D.ball(shape.radius);
-    case "capsule": {
-      const half = shape.height / 2;
-      return shape.radiusTop === shape.radiusBottom
-        ? D.capsule(half, shape.radiusTop)
-        : D.taperedCapsule(half, shape.radiusBottom, shape.radiusTop);
-    }
-    case "cylinder": {
-      const half = shape.height / 2;
-      if (shape.radiusTop === 0) return D.cone(half, shape.radiusBottom);
-      return shape.radiusTop === shape.radiusBottom
-        ? D.cylinder(half, shape.radiusTop)
-        : D.taperedCylinder(half, shape.radiusBottom, shape.radiusTop);
-    }
-    case "plane":
-      return null;
-    case "convexHull":
-      return D.convexHull(shape.vertices);
-    case "trimesh":
-      return D.trimesh(shape.vertices, shape.indices);
-  }
-}
 
 function geometryTrimesh(geometry: BufferGeometry): { vertices: Float32Array; indices: Uint32Array } {
   const pos = geometry.getAttribute("position");
@@ -214,15 +184,24 @@ function ensureMaterialForGeometry(mat: Material, geometry: BufferGeometry): Mat
   return cached;
 }
 
+function meshOptions(shape: Extract<KhrCadColliderShape, { vertices: Float32Array }>) {
+  validateCollider(shape);
+  return {
+    convexHull: shape.type === "convexHull" || shape.type === "convexMesh",
+    meshMode: shape.type === "convexMesh" || shape.type === "convexDecomposition" ? shape.type : undefined,
+    borderRadius: "borderRadius" in shape ? shape.borderRadius : undefined,
+  };
+}
+
 function makeMeshColliderNode(
   nodeName: string,
-  shape: Extract<KhrCadColliderShape, { type: "convexHull" | "trimesh" }>,
+  shape: Extract<KhrCadColliderShape, { vertices: Float32Array }>,
   pos?: Vec3,
   quat?: Quat,
 ): Mesh | Points {
   const geometry = new BufferGeometry();
   geometry.setAttribute("position", new BufferAttribute(new Float32Array(shape.vertices), 3));
-  if (shape.type === "trimesh") {
+  if ("indices" in shape) {
     geometry.setIndex(new BufferAttribute(new Uint32Array(shape.indices), 1));
     const mesh = new Mesh(geometry, getColliderOnlyMaterial());
     mesh.name = nodeName;
@@ -258,8 +237,7 @@ export function attachColliders(
   if (colliders.length === 1) {
     const only = colliders[0]!;
     if (
-      only.shape.type !== "convexHull" &&
-      only.shape.type !== "trimesh" &&
+      !("vertices" in only.shape) &&
       isIdentityPose(only.localPosition, only.localQuaternion)
     ) {
       return {
@@ -275,7 +253,7 @@ export function attachColliders(
   for (let i = 0; i < colliders.length; i++) {
     const col = colliders[i]!;
     const matFields = colliderMaterialFields(col, options.defaults);
-    if (col.shape.type === "convexHull" || col.shape.type === "trimesh") {
+    if ("vertices" in col.shape) {
       const desired = col.shape.meshNodeName || `${bodyNode.name}_Hull_${i}`;
       const nodeName = claimUniqueName(desired, used);
       const mesh = makeMeshColliderNode(nodeName, col.shape, col.localPosition, col.localQuaternion);
@@ -286,7 +264,7 @@ export function attachColliders(
         collider: {
           meshNode: mesh,
           meshNodeName: nodeName,
-          convexHull: col.shape.type === "convexHull",
+          ...meshOptions(col.shape),
           ...matFields,
         },
       });
@@ -423,11 +401,13 @@ export function createKhrAsset(name = "Asset", assetOptions: KhrAssetOptions = {
         : [];
       for (const v of visuals) validateSubtreeNames(v, stagedNames);
 
+      const useNative = parts.some((p) => p.collider !== false && needsNativeMass(p.shape)) ||
+        extraColliders.some((c) => needsNativeMass(c.shape));
       let partsVolume = 0;
       for (const p of parts) {
         validatePose(p.position, p.quaternion);
         validateImplicitShape(p.shape);
-        if (p.collider !== false) partsVolume += implicitVolume(p.shape);
+        if (!useNative && p.collider !== false) partsVolume += implicitVolume(p.shape);
       }
 
       let extraImplicitVolume = 0;
@@ -442,13 +422,13 @@ export function createKhrAsset(name = "Asset", assetOptions: KhrAssetOptions = {
         }
       }
       for (const col of rawExtraColliders) {
-        if (col.shape.type === "convexHull" || col.shape.type === "trimesh") hasUncoveredMeshCollider = true;
-        else extraImplicitVolume += implicitVolume(col.shape);
+        if ("vertices" in col.shape) hasUncoveredMeshCollider = true;
+        else if (!useNative) extraImplicitVolume += implicitVolume(col.shape);
       }
       if (!allSolidsHaveMass) {
         for (const col of solidColliders) {
-          if (col.shape.type === "convexHull" || col.shape.type === "trimesh") hasUncoveredMeshCollider = true;
-          else extraImplicitVolume += implicitVolume(col.shape);
+          if ("vertices" in col.shape) hasUncoveredMeshCollider = true;
+          else if (!useNative) extraImplicitVolume += implicitVolume(col.shape);
         }
       }
 
@@ -460,7 +440,40 @@ export function createKhrAsset(name = "Asset", assetOptions: KhrAssetOptions = {
         (typeof options.motion === "object" && options.motion !== null)
       ) {
         const base: KhrMotion = typeof options.motion === "object" ? { ...options.motion } : {};
-        if (!base.isKinematic) {
+        if (!base.isKinematic && useNative) {
+          // Bake the same native shapes used for collision, including all density and pose contributions.
+          const masses: MassPart[] = [];
+          for (const p of parts) {
+            if (p.collider === false) continue;
+            masses.push({ shape: p.shape, position: p.position, quaternion: p.quaternion, density: options.density ?? 1 });
+          }
+          for (const s of solids) {
+            if (s.mass !== undefined && s.volume > 0) {
+              masses.push({ shape: { type: "trimesh", ...geometryTrimesh(s.geometry) }, density: s.mass / s.volume });
+            } else {
+              for (const c of s.colliders) {
+                masses.push({ shape: c.shape, position: c.localPosition, quaternion: c.localQuaternion, density: c.density ?? options.density ?? 1 });
+              }
+            }
+          }
+          for (const c of rawExtraColliders) {
+            masses.push({ shape: c.shape, position: c.localPosition, quaternion: c.localQuaternion, density: c.density ?? options.density ?? 1 });
+          }
+          const mixed = masses.some((m) => m.density !== masses[0]?.density);
+          if (base.mass === undefined || mixed) {
+            const result = nativeMass(assetOptions.rapier, masses);
+            const targetMass = base.mass ?? result.mass;
+            base.mass = targetMass;
+            if (mixed) {
+              base.centerOfMass ??= result.center;
+              if (!base.inertiaDiagonal && !base.inertiaOrientation) {
+                const ratio = targetMass > 0 ? targetMass / result.mass : 1;
+                base.inertiaDiagonal = result.inertia.map((v) => v * ratio) as Vec3;
+                base.inertiaOrientation = result.frame;
+              }
+            }
+          }
+        } else if (!base.isKinematic) {
           if (base.mass === undefined && options.density !== undefined && hasUncoveredMeshCollider) {
             throw new RangeError(
               `Body "${trimmed}" specifies density with mesh colliders lacking solid.mass; pass solid.mass or motion.mass instead`,
@@ -496,12 +509,7 @@ export function createKhrAsset(name = "Asset", assetOptions: KhrAssetOptions = {
             let wx = 0,
               wy = 0,
               wz = 0;
-            const massColliders: Array<{
-              shape: KhrCadColliderShape;
-              density: number;
-              position?: Vec3;
-              quaternion?: Quat;
-            }> = [];
+            const massColliders: MassPart[] = [];
             let canDeriveInertia = true;
             const addWeighted = (m: number, c: Vec3, collider?: (typeof massColliders)[number]) => {
               if (!(m > 0)) return;
@@ -541,7 +549,7 @@ export function createKhrAsset(name = "Asset", assetOptions: KhrAssetOptions = {
               }
             }
             for (const col of rawExtraColliders) {
-              if (col.shape.type === "convexHull" || col.shape.type === "trimesh") {
+              if ("vertices" in col.shape) {
                 if (!base.centerOfMass) {
                   throw new RangeError(`Body "${trimmed}" mixes raw mesh colliders across densities without centerOfMass`);
                 }
@@ -574,32 +582,9 @@ export function createKhrAsset(name = "Asset", assetOptions: KhrAssetOptions = {
                     `Body "${trimmed}" mixes densities; pass { rapier } (an initialized @pinkaphant/rapier3d-simd-compat) so Rapier computes its exact inertia`,
                   );
                 }
-                // Rapier (parry mass properties + glamx eigen) builds the compound tensor and its principal frame.
-                const world = new rapier.World({ x: 0, y: 0, z: 0 });
-                try {
-                  const body = world.createRigidBody(rapier.RigidBodyDesc.dynamic());
-                  for (const mc of massColliders) {
-                    const desc = rapierDescForShape(rapier, mc.shape);
-                    if (!desc) continue;
-                    const [px, py, pz] = mc.position ?? [0, 0, 0];
-                    const [qx, qy, qz, qw] = mc.quaternion ?? [0, 0, 0, 1];
-                    world.createCollider(
-                      desc.setTranslation(px, py, pz).setRotation({ x: qx, y: qy, z: qz, w: qw }).setDensity(mc.density),
-                      body,
-                    );
-                  }
-                  body.recomputeMassPropertiesFromColliders();
-                  const pi = body.principalInertia();
-                  const q = body.principalInertiaLocalFrame();
-                  base.inertiaDiagonal = [
-                    Math.max(0, pi.x * massScale),
-                    Math.max(0, pi.y * massScale),
-                    Math.max(0, pi.z * massScale),
-                  ];
-                  base.inertiaOrientation = q.w < 0 ? [-q.x, -q.y, -q.z, -q.w] : [q.x, q.y, q.z, q.w];
-                } finally {
-                  world.free();
-                }
+                const result = nativeMass(rapier, massColliders);
+                base.inertiaDiagonal = result.inertia.map((v) => v * massScale) as Vec3;
+                base.inertiaOrientation = result.frame;
               }
             }
           } else if (base.mass === undefined) {
@@ -735,7 +720,7 @@ export function createKhrAsset(name = "Asset", assetOptions: KhrAssetOptions = {
         ...(options.collideWithSystems ? { collideWithSystems: options.collideWithSystems } : {}),
         ...(options.notCollideWithSystems ? { notCollideWithSystems: options.notCollideWithSystems } : {}),
       };
-      if (options.shape.type === "convexHull" || options.shape.type === "trimesh") {
+      if ("vertices" in options.shape) {
         if (!options.shape.vertices || options.shape.vertices.length < 9 || options.shape.vertices.length % 3 !== 0) {
           throw new RangeError("Mesh trigger requires at least 3 finite 3D vertices");
         }
@@ -753,7 +738,7 @@ export function createKhrAsset(name = "Asset", assetOptions: KhrAssetOptions = {
           trigger: {
             meshNode: mesh,
             meshNodeName: trimmed,
-            convexHull: options.shape.type === "convexHull",
+            ...meshOptions(options.shape),
             ...filterFields,
           },
           ...(options.extras ? { extras: options.extras } : {}),

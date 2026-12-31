@@ -10,13 +10,24 @@ import {
   CoefficientCombineRule as Rule,
   ConeCollider,
   ConvexHullCollider,
+  ConvexMeshCollider,
   CuboidCollider,
   CylinderCollider,
   HalfSpaceCollider,
+  PolylineCollider,
   RigidBody,
+  RoundConeCollider,
+  RoundConvexHullCollider,
+  RoundConvexMeshCollider,
+  RoundCuboidCollider,
+  RoundCylinderCollider,
+  RoundTriangleCollider,
+  SegmentCollider,
   TaperedCapsuleCollider,
   TaperedCylinderCollider,
   TrimeshCollider,
+  TriangleCollider,
+  VoxelsCollider,
   useFilterContactPair,
   useFilterIntersectionPair,
   useRapier,
@@ -34,6 +45,7 @@ import {
 import type {
   KhrColliderProps,
   KhrCollisionFilter,
+  KhrGlbHandlers,
   KhrGlbLoaderOptions,
   KhrGlbPreloadOptions,
   KhrGlbProps,
@@ -51,6 +63,30 @@ const SCALE_UNIFORM_TOL = 1e-6;
 const IDENTITY_QUAT = { x: 0, y: 0, z: 0, w: 1 } as const;
 const ZERO_VEC = { x: 0, y: 0, z: 0 } as const;
 const _vec = new Vector3();
+
+type Vec3Like = { x: number; y: number; z: number };
+function triangleVerts(b: { points: Float32Array; indices: Uint32Array }): [Vec3Like, Vec3Like, Vec3Like] {
+  const at = (k: number) => {
+    const i = b.indices[k]! * 3;
+    return { x: b.points[i]!, y: b.points[i + 1]!, z: b.points[i + 2]! };
+  };
+  return [at(0), at(1), at(2)];
+}
+
+function segmentVerts(b: { points: Float32Array; indices: Uint32Array }): [Vec3Like, Vec3Like] {
+  const at = (k: number) => {
+    const i = b.indices[k]! * 3;
+    return { x: b.points[i]!, y: b.points[i + 1]!, z: b.points[i + 2]! };
+  };
+  return [at(0), at(1)];
+}
+
+// Voxel size authored in the node's local space, scaled by |node scale| (centers are already scaled).
+function voxelSize(raw: unknown, x: number, y: number, z: number): Vec3Like | undefined {
+  const s = typeof raw === "number" ? [raw, raw, raw] : Array.isArray(raw) && raw.length === 3 ? raw : undefined;
+  if (!s || !s.every((n) => typeof n === "number" && Number.isFinite(n) && n > 0)) return undefined;
+  return { x: s[0] * x, y: s[1] * y, z: s[2] * z };
+}
 
 function nearEqualScale(a: number, b: number): boolean {
   return Math.abs(a - b) <= SCALE_UNIFORM_TOL * Math.max(a, b);
@@ -171,6 +207,7 @@ function hasFullMotionOverride(motion: KhrMotion | undefined, fixed: boolean, de
 }
 
 function applyBodyMotion(
+  rapier: typeof RAPIER,
   body: RapierRigidBody,
   motion: KhrMotion,
   scale: Vector3,
@@ -241,9 +278,52 @@ function applyBodyMotion(
   }
 
   if (motion.inertiaDiagonal) {
-    const avgScaleSq = (scale.x * scale.x + scale.y * scale.y + scale.z * scale.z) / 3;
-    const s2 = Number.isFinite(avgScaleSq) && avgScaleSq > 0 ? avgScaleSq : 1;
-    _inertia.set(motion.inertiaDiagonal[0] * s2, motion.inertiaDiagonal[1] * s2, motion.inertiaDiagonal[2] * s2);
+    const [ix, iy, iz] = motion.inertiaDiagonal;
+    const [sx, sy, sz] = scale.toArray().map(Math.abs);
+    const uniform = nearEqualScale(sx, sy) && nearEqualScale(sx, sz);
+    const locked = ix === 0 || iy === 0 || iz === 0;
+    if (uniform || locked) {
+      // For the diagonal sign matrix D, D R D is a proper rotation even for a reflection.
+      // The second D only reverses principal axis directions, leaving the tensor unchanged.
+      const [a, b, c] = scale.toArray().map(Math.sign);
+      _frame.set(_frame.x * b * c, _frame.y * a * c, _frame.z * a * b, _frame.w);
+      _inertia.set(ix, iy, iz);
+      if (uniform) {
+        _inertia.multiplyScalar(sx * sx);
+      } else {
+        // A lock replaces a physical moment with zero. A free moment is still exact
+        // when the scale in its perpendicular plane is isotropic. Keep the authored
+        // value otherwise, since the two contributing moments cannot be recovered.
+        for (let j = 0; j < 3; j++) {
+          const value = _inertia.getComponent(j);
+          if (value === 0) continue;
+          _vec.set(0, 0, 0).setComponent(j, 1).applyQuaternion(_frame);
+          const axis = _vec.toArray().findIndex(v => Math.abs(v) > 1 - 1e-6);
+          const u = Math.abs(scale.getComponent((axis + 1) % 3));
+          const v = Math.abs(scale.getComponent((axis + 2) % 3));
+          if (axis >= 0 && Math.abs(u * u - v * v) <= 1e-9 * Math.max(1, u * u, v * v)) _inertia.setComponent(j, value * u * u);
+          else console.warn(`[@khr3/r3f] locked inertia: axis ${"xyz"[j]} under non-uniform scale has no exact value; authored ${value} kept`);
+        }
+      }
+    } else {
+      // Only Parry has the native second-moment transform and glamx diagonalization.
+      if (typeof rapier.scaleMassProperties !== "function") {
+        throw new Error("[@khr3/r3f] Non-uniform authored inertia requires Rapier WASM with scaleMassProperties (0.21.5+)");
+      }
+      const scaled = rapier.scaleMassProperties(
+        {
+          mass,
+          centerOfMass: ZERO_VEC,
+          principalAngularInertia: { x: ix, y: iy, z: iz },
+          angularInertiaLocalFrame: _frame,
+        },
+        scale,
+      );
+      const pi = scaled.principalAngularInertia;
+      const pf = scaled.angularInertiaLocalFrame;
+      _inertia.set(pi.x, pi.y, pi.z);
+      _frame.set(pf.x, pf.y, pf.z, pf.w);
+    }
   } else {
     const bi = body.principalInertia();
     _inertia.set(bi.x * ratio, bi.y * ratio, bi.z * ratio);
@@ -443,6 +523,91 @@ export function KhrJoint({ link, firstRef, secondRef, mountedScene, warn }: KhrJ
   return null;
 }
 
+const KhrBodyContext = createContext<{
+  bodyRef: RefObject<RapierRigidBody | null>;
+  pending: Set<() => void>;
+} | null>(null);
+
+type DescColliderProps = KhrGlbHandlers & {
+  build: (scale: number) => RAPIER.ColliderDesc | null;
+  geometry: object;
+  ref: (col: RAPIER.Collider | null) => void;
+  position: number[];
+  quaternion: number[];
+  name: string;
+  sensor?: boolean;
+  density?: number;
+  friction?: number;
+  restitution?: number;
+  frictionCombineRule?: RAPIER.CoefficientCombineRule;
+  restitutionCombineRule?: RAPIER.CoefficientCombineRule;
+  activeCollisionTypes?: number;
+};
+
+function scaledVertices(points: Float32Array, scale: number) {
+  return scale === 1 ? points : points.map(value => value * scale);
+}
+
+/** The React wrapper has no Compound component. Register the native collider before applying body motion. */
+function KhrDescCollider(props: DescColliderProps) {
+  const { world, rapier, colliderEvents, colliderStates } = useRapier();
+  const { bodyRef, pending } = useContext(KhrBodyContext) ?? {};
+  const object = useRef<Object3D>(null);
+  const current = useRef<RAPIER.Collider | null>(null);
+  const { geometry, position, quaternion, sensor, density, friction, restitution, frictionCombineRule, restitutionCombineRule, activeCollisionTypes } = props;
+  const latest = useRef(props);
+  latest.current = props;
+  const key = JSON.stringify([position, quaternion, sensor, density, friction, restitution, frictionCombineRule, restitutionCombineRule, activeCollisionTypes]);
+
+  function updateEvents(col: RAPIER.Collider) {
+    const { onCollisionEnter, onCollisionExit, onIntersectionEnter, onIntersectionExit, onContactForce } = latest.current;
+    const collision = onCollisionEnter || onCollisionExit || onIntersectionEnter || onIntersectionExit;
+    col.setActiveEvents((collision ? rapier.ActiveEvents.COLLISION_EVENTS : 0) |
+      (onContactForce ? rapier.ActiveEvents.CONTACT_FORCE_EVENTS : 0));
+    colliderEvents.set(col.handle, { onCollisionEnter, onCollisionExit, onIntersectionEnter, onIntersectionExit, onContactForce });
+  }
+
+  useEffect(() => {
+    function attach() {
+      const body = bodyRef?.current;
+      if (!body || !object.current) return;
+      const size = mountScale(object.current);
+      const desc = latest.current.build(size);
+      if (!desc) throw new RangeError(`Rapier could not construct collider "${latest.current.name}"`);
+      desc.setTranslation(position[0]! * size, position[1]! * size, position[2]! * size);
+      desc.setRotation(new Quaternion().fromArray(quaternion));
+      if (sensor) desc.setSensor(true);
+      if (density !== undefined) desc.setDensity(density);
+      if (friction !== undefined) desc.setFriction(friction);
+      if (restitution !== undefined) desc.setRestitution(restitution);
+      if (frictionCombineRule !== undefined) desc.setFrictionCombineRule(frictionCombineRule);
+      if (restitutionCombineRule !== undefined) desc.setRestitutionCombineRule(restitutionCombineRule);
+      if (activeCollisionTypes !== undefined) desc.setActiveCollisionTypes(activeCollisionTypes);
+      const col = world.createCollider(desc, body);
+      current.current = col;
+      colliderStates.set(col.handle, { collider: col, object: object.current });
+      updateEvents(col);
+      latest.current.ref(col);
+    }
+    // Child effects run before RigidBody's own creation effect.
+    if (bodyRef?.current) attach();
+    else pending?.add(attach);
+    return () => {
+      pending?.delete(attach);
+      const col = current.current;
+      if (!col) return;
+      current.current = null;
+      colliderEvents.delete(col.handle);
+      colliderStates.delete(col.handle);
+      latest.current.ref(null);
+      if (world.getCollider(col.handle)) world.removeCollider(col, true);
+    };
+  }, [world, bodyRef, pending, geometry, key]);
+
+  useEffect(() => { if (current.current) updateEvents(current.current); });
+  return <object3D ref={object} name={props.name} position={position as [number, number, number]} quaternion={quaternion as [number, number, number, number]} />;
+}
+
 export function KhrCollider({
   item,
   asset,
@@ -543,9 +708,13 @@ export function KhrCollider({
   const circular = nearEqualScale(x, z);
   const uniform = circular && nearEqualScale(x, y);
   const rScale = 0.5 * (x + z);
+  const extras = geo?.shape !== undefined ? shape?.extras : geo?.extras;
+  const options = extras?.khr3 ?? extras;
+  const rawBorder = options?.borderRadius ?? 0;
+  const border = rawBorder * x;
   const buffers = useMemo(() => extractColliderBuffers(item, asset), [item, asset]);
   const hullPoints = useMemo(() => {
-    if (!shape) return undefined;
+    if (!shape || rawBorder) return undefined;
     if (shape.type === "sphere") {
       const radius = shape.sphere?.radius ?? 0.5;
       return radius > 0 && !uniform ? roundHull({ type: "sphere", radius }, scale) : undefined;
@@ -560,10 +729,16 @@ export function KhrCollider({
       }
     }
     return undefined;
-  }, [shape, scale, circular, uniform]);
+  }, [shape, scale, circular, uniform, rawBorder]);
 
   const hasMeshRef = geo?.node !== undefined || geo?.mesh !== undefined;
   if (hasZeroScale) return skip("degenerate zero-component scale");
+  if (!Number.isFinite(rawBorder) || rawBorder < 0) return skip("invalid borderRadius");
+  if (border && !uniform) return skip("borderRadius requires uniform absolute scale");
+  if (border && ((shape && shape.type !== "box" && shape.type !== "cylinder") || options?.heightfield ||
+      options?.meshMode === "convexDecomposition" || (typeof buffers === "object" && (buffers?.kind === "lines" || buffers?.kind === "points")))) {
+    return skip("borderRadius unsupported for this geometry");
+  }
   if (!geo || (geo.shape !== undefined) === hasMeshRef)
     return skip("expected either a shape reference or a node/mesh reference");
   if (typeof buffers === "string" && buffers !== "infinite plane") return skip(buffers);
@@ -609,8 +784,68 @@ export function KhrCollider({
       />
     );
   } else if (buffers)
-    element = hasMeshRef && geo.convexHull ? (
+    element = buffers.parts ? (
+      <KhrDescCollider
+        key={density ?? "khr"}
+        {...props}
+        geometry={buffers}
+        build={(size) =>
+          rapier.ColliderDesc.compound(
+            buffers.parts!.map((p) => border > 0 ? new rapier.RoundConvexPolyhedron(scaledVertices(p, size), null, border * size) : new rapier.ConvexPolyhedron(scaledVertices(p, size), null)),
+            buffers.parts!.map(() => ({ x: 0, y: 0, z: 0 })),
+            buffers.parts!.map(() => ({ x: 0, y: 0, z: 0, w: 1 })),
+          )
+        }
+      />
+    ) : options?.meshMode === "convexMesh" ? (
+      border > 0 ? (
+        <RoundConvexMeshCollider key={density ?? "khr"} {...props} args={[buffers.points, buffers.indices, border]} />
+      ) : (
+        <ConvexMeshCollider key={density ?? "khr"} {...props} args={[buffers.points, buffers.indices]} />
+      )
+    ) : options?.meshMode === "convexDecomposition" ? (
+      <KhrDescCollider
+        key={density ?? "khr"}
+        {...props}
+        geometry={buffers}
+        build={(size) => rapier.ColliderDesc.convexDecomposition(scaledVertices(buffers.points, size), buffers.indices)}
+      />
+    ) : hasMeshRef && geo.convexHull && border > 0 ? (
+      <RoundConvexHullCollider key={density ?? "khr"} {...props} args={[buffers.points, border]} />
+    ) : hasMeshRef && geo.convexHull ? (
       <ConvexHullCollider key={density ?? "khr"} {...props} args={[buffers.points]} />
+    ) : buffers.heightfield ? (
+      <KhrDescCollider
+        key={density ?? "khr"}
+        {...props}
+        position={new Vector3().copy(buffers.heightfield.center).applyQuaternion(quaternion).add(position).toArray()}
+        geometry={buffers}
+        build={(size) => {
+          const hf = buffers.heightfield!;
+          return rapier.ColliderDesc.heightfield(hf.nrows, hf.ncols, hf.heights, new Vector3().copy(hf.scale).multiplyScalar(size));
+        }}
+      />
+    ) : buffers.kind === "points" ? (
+      voxelSize(options?.voxelSize, x, y, z) ? (
+        <VoxelsCollider key={density ?? "khr"} {...props} args={[buffers.points, voxelSize(options?.voxelSize, x, y, z)!]} />
+      ) : (
+        skip("POINTS mesh collider needs extras.khr3.voxelSize (Parry Voxels)")
+      )
+    ) : buffers.kind === "lines" ? (
+      buffers.indices.length === 2 ? (
+        <SegmentCollider key={density ?? "khr"} {...props} args={segmentVerts(buffers)} />
+      ) : (
+        <PolylineCollider key={density ?? "khr"} {...props} args={[buffers.points, buffers.indices]} />
+      )
+    ) : buffers.indices.length === 3 ? (
+      // A single-triangle mesh collider is a native Parry Triangle / RoundTriangle.
+      border > 0 ? (
+        <RoundTriangleCollider key={density ?? "khr"} {...props} args={[...triangleVerts(buffers), border]} />
+      ) : (
+        <TriangleCollider key={density ?? "khr"} {...props} args={triangleVerts(buffers)} />
+      )
+    ) : border > 0 ? (
+      skip("borderRadius needs convexHull: true or a single triangle on a mesh collider (Parry has no rounded trimesh)")
     ) : (
       <TrimeshCollider
         key={density ?? "khr"}
@@ -619,13 +854,18 @@ export function KhrCollider({
       />
     );
   else if (!shape) return skip("missing shape " + geo.shape);
-  else if (hullPoints) element = <ConvexHullCollider key={density ?? "khr"} {...props} args={[hullPoints]} />;
+  else if (hullPoints)
+    element = <ConvexHullCollider key={density ?? "khr"} {...props} args={[hullPoints]} />;
   else {
     switch (shape.type) {
       case "box": {
         const [w, h, dep] = shape.box?.size ?? [1, 1, 1];
         if (!(w > 0 && h > 0 && dep > 0)) return skip("invalid box dimensions");
-        element = <CuboidCollider key={density ?? "khr"} {...props} args={[(w * x) / 2, (h * y) / 2, (dep * z) / 2]} />;
+        const [hx, hy, hz] = [(w * x) / 2, (h * y) / 2, (dep * z) / 2];
+        if (border > 0) {
+          if (!(border < Math.min(hx, hy, hz))) return skip("borderRadius must be smaller than every box half-extent");
+          element = <RoundCuboidCollider key={density ?? "khr"} {...props} args={[hx - border, hy - border, hz - border, border]} />;
+        } else element = <CuboidCollider key={density ?? "khr"} {...props} args={[hx, hy, hz]} />;
         break;
       }
       case "sphere": {
@@ -662,7 +902,24 @@ export function KhrCollider({
         const flipY = scale.y < 0;
         const effTop = flipY ? radiusBottom : radiusTop;
         const effBottom = flipY ? radiusTop : radiusBottom;
-        if (effTop === 0) {
+        if (border > 0 && effTop !== 0 && effBottom !== 0 && effTop !== effBottom) {
+          return skip("borderRadius on a tapered cylinder is not supported (Parry has no round tapered cylinder)");
+        }
+        if (border > 0) {
+          const rad = Math.max(effTop, effBottom) * rScale;
+          if (!(border < half && border < rad)) return skip("borderRadius must be smaller than the half-height and radius");
+          element =
+            effTop === 0 || effBottom === 0 ? (
+              <RoundConeCollider
+                key={density ?? "khr"}
+                {...props}
+                quaternion={effBottom === 0 ? quaternion.clone().multiply(new Quaternion(1, 0, 0, 0)).toArray() : props.quaternion}
+                args={[half - border, rad - border, border]}
+              />
+            ) : (
+              <RoundCylinderCollider key={density ?? "khr"} {...props} args={[half - border, rad - border, border]} />
+            );
+        } else if (effTop === 0) {
           element = <ConeCollider key={density ?? "khr"} {...props} args={[half, effBottom * rScale]} />;
         } else if (effTop === effBottom) {
           element = <CylinderCollider key={density ?? "khr"} {...props} args={[half, effTop * rScale]} />;
@@ -704,7 +961,9 @@ export function KhrScene({
   onContactForce,
   ...props
 }: KhrSceneProps) {
+  const { rapier } = useRapier();
   const instance = useMemo(() => cloneParsedAsset(asset), [asset]);
+  const pending = useMemo(() => new Set<() => void>(), [instance]);
   const initializedVelocitiesRef = useRef<WeakSet<RapierRigidBody>>(new WeakSet());
 
   useEffect(() => {
@@ -741,6 +1000,8 @@ export function KhrScene({
   }, [asset, instance]);
 
   useEffect(() => {
+    for (const attach of pending) attach();
+    pending.clear();
     if (!fixed) {
       const hasDensityOverride = density !== undefined;
       const initialized = initializedVelocitiesRef.current;
@@ -750,7 +1011,7 @@ export function KhrScene({
         const fullOverride = hasFullMotionOverride(motion, fixed, density);
         const applyInitialVelocity = !initialized.has(bodyRef.current);
         if (applyInitialVelocity) initialized.add(bodyRef.current);
-        applyBodyMotion(bodyRef.current, motion, scale.clone().multiplyScalar(size), hasDensityOverride, fullOverride, applyInitialVelocity);
+        applyBodyMotion(rapier, bodyRef.current, motion, scale.clone().multiplyScalar(size), hasDensityOverride, fullOverride, applyInitialVelocity);
       }
     }
     if (mountedInstances.get(asset)?.size === 1) {
@@ -761,7 +1022,7 @@ export function KhrScene({
         asset.joints[i]!.ref.current = instance.joints[i]!.ref.current;
       }
     }
-  }, [asset, instance, fixed, density]);
+  }, [asset, instance, fixed, density, rapier, pending]);
 
   useEffect(() => {
     onAsset?.(instance);
@@ -816,19 +1077,21 @@ export function KhrScene({
             lockTranslations={!fixed && Boolean(motion && !motion.isKinematic && motion.mass === 0)}
           >
             {motion && <primitive object={object} />}
-            {colliders.map((item, i) => (
-              <KhrCollider
-                key={`${item.index}:${item.sensor ? "s" : "c"}:${i}`}
-                item={item}
-                asset={instance}
-                density={colliderDensity}
-                onIntersectionEnter={onIntersectionEnter}
-                onIntersectionExit={onIntersectionExit}
-                onCollisionEnter={onCollisionEnter}
-                onCollisionExit={onCollisionExit}
-                onContactForce={onContactForce}
-              />
-            ))}
+            <KhrBodyContext.Provider value={{ bodyRef, pending }}>
+              {colliders.map((item, i) => (
+                <KhrCollider
+                  key={`${item.index}:${item.sensor ? "s" : "c"}:${i}`}
+                  item={item}
+                  asset={instance}
+                  density={colliderDensity}
+                  onIntersectionEnter={onIntersectionEnter}
+                  onIntersectionExit={onIntersectionExit}
+                  onCollisionEnter={onCollisionEnter}
+                  onCollisionExit={onCollisionExit}
+                  onContactForce={onContactForce}
+                />
+              ))}
+            </KhrBodyContext.Provider>
           </RigidBody>
         );
       })}

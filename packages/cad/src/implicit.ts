@@ -14,6 +14,8 @@ import {
   SphereGeometry,
   Vector3,
 } from "three";
+import type { KhrCadRapier } from "./assembly.js";
+import { nativeMass, needsNativeMass, validateCollider } from "./nativeMass.js";
 import { ensureOutwardWinding } from "./diagnostics.js";
 import type { KhrCadColliderSpec, Quat, Vec3 } from "./types.js";
 
@@ -31,6 +33,7 @@ function assertNonNegativeFinite(value: number, label: string): void {
 
 /** Validates a `KhrImplicitShape` descriptor in SI meters. */
 export function validateImplicitShape(shape: KhrImplicitShape): void {
+  if ("borderRadius" in shape) validateCollider(shape);
   switch (shape.type) {
     case "box":
       if (!Array.isArray(shape.size) || shape.size.length !== 3) {
@@ -75,9 +78,13 @@ function polySlabVolumeAndMomentY(yA: number, yB: number, c0: number, c1: number
   return [iR2, iYR2];
 }
 
-/** Exact closed-form volume (`m^3`) and local Y center of mass (`m`) of any `KhrImplicitShape`. */
-export function implicitShapeMetrics(shape: KhrImplicitShape): { volume: number; centerY: number } {
+/** Volume (`m^3`) and local Y center of mass (`m`) of any `KhrImplicitShape`. */
+export function implicitShapeMetrics(shape: KhrImplicitShape, rapier?: KhrCadRapier): { volume: number; centerY: number } {
   validateImplicitShape(shape);
+  if (needsNativeMass(shape)) {
+    const native = nativeMass(rapier, [{ shape, density: 1 }]);
+    return { volume: native.mass, centerY: native.center[1] };
+  }
   switch (shape.type) {
     case "plane":
       return { volume: 0, centerY: 0 };
@@ -127,9 +134,9 @@ export function implicitShapeMetrics(shape: KhrImplicitShape): { volume: number;
   }
 }
 
-/** Exact analytical volume (`m^3`) of a `KhrImplicitShape` (`0` for `plane`). */
-export function implicitVolume(shape: KhrImplicitShape): number {
-  return implicitShapeMetrics(shape).volume;
+/** Volume (`m^3`) of a `KhrImplicitShape` (`0` for `plane`). */
+export function implicitVolume(shape: KhrImplicitShape, rapier?: KhrCadRapier): number {
+  return implicitShapeMetrics(shape, rapier).volume;
 }
 
 function buildTaperedCapsuleGeometry(
@@ -336,7 +343,7 @@ export function implicitMesh(
 
 /** Promote local convex hull colliders to analytical `KhrImplicitShape` primitives when exact. */
 export function implicitCollider(input: KhrCadColliderSpec): KhrCadColliderSpec {
-  if (input.shape.type !== "convexHull") return input;
+  if (input.shape.type !== "convexHull" || input.shape.borderRadius) return input;
   const points = input.shape.vertices;
   if (points.length < 24 || points.length % 3 !== 0) return input;
   const bounds = new Box3().setFromArray(points);

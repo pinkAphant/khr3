@@ -696,7 +696,18 @@ test("cad 6: rank-2 curved-crease miters, Steiner mixed-density inertia tensor, 
   assert.ok(compoundMotion.mass > hollowSteel.mass);
   assert.ok(Array.isArray(compoundMotion.inertiaDiagonal) && compoundMotion.inertiaDiagonal.length === 3);
   assert.ok(Array.isArray(compoundMotion.inertiaOrientation) && compoundMotion.inertiaOrientation.length === 4);
-  // Compare against two separate single-density bodies summed analytically via Steiner theorem
+  // Compare all six independent tensor components in the body frame. Principal axis order
+  // and quaternion sign can change without altering the physical result.
+  assert.ok(Math.abs(compoundMotion.mass - 171.198320574) < 1e-6);
+  const expectedCenter = [-0.254430852, -0.006277397, -0.010663610];
+  compoundMotion.centerOfMass.forEach((v, i) => assert.ok(Math.abs(v - expectedCenter[i]) < 1e-6));
+  const rotation = new THREE.Matrix4().makeRotationFromQuaternion(new THREE.Quaternion(...compoundMotion.inertiaOrientation));
+  const diagonal = new THREE.Matrix4().makeScale(...compoundMotion.inertiaDiagonal);
+  const tensor = rotation.clone().multiply(diagonal).multiply(rotation.transpose()).elements;
+  const expected = [7.204573013, -3.374961754, 1.461657480, 21.964479507, 0.376578378, 19.382944732];
+  [0, 1, 2, 5, 6, 10].forEach((k, i) => {
+    assert.ok(Math.abs(tensor[k] - expected[i]) < 1e-5, `tensor[${k}] = ${tensor[k]}, expected ${expected[i]}`);
+  });
   const [ix, iy, iz] = compoundMotion.inertiaDiagonal;
   assert.ok(ix > 0 && iy > 0 && iz > 0, `positive principal moments [${ix}, ${iy}, ${iz}]`);
   // Triangle inequality for any physical 3D rigid body: Ix + Iy >= Iz (all permutations)
@@ -1550,4 +1561,32 @@ test("cad: implicit primitive segments and capSegments control mesh tessellation
   assert.equal(shapes[2].type, "capsule");
   assert.equal(shapes[2].radiusBottom, 0.35);
   assert.equal(shapes[2].radiusTop, 0.2);
+});
+
+test("cad 18: rounded JSON parts and mixed densities use the native outer dimensions", async () => {
+  const rounded = { type: "box", size: [2, 1, 1], borderRadius: 0.1 };
+  const mass = 1.9670029878616333;
+  assert.ok(Math.abs(cadPkg.implicitVolume(rounded, RAPIER) - mass) < 1e-6);
+  assert.throws(() => cadPkg.implicitVolume(rounded), /rapier/);
+  assert.throws(() => cadPkg.implicitVolume({ ...rounded, borderRadius: 0.5 }, RAPIER), /borderRadius/);
+  const built = compileCadDocument({
+    name: "Rounded",
+    bodies: [{ id: "Core", motion: "dynamic", density: 1, solids: [
+      { kind: "box", size: [2, 1, 1], borderRadius: { expr: "1 / 10" } },
+    ] }],
+  }, {}, { rapier: RAPIER });
+  const asset = await parseKhrGlb(await built.toGlb());
+  assert.equal(asset.shapes[0].extras.khr3.borderRadius, 0.1);
+  assert.ok(Math.abs(asset.bodies[0].motion.mass - mass) < 1e-6);
+
+  const builder = cadPkg.createKhrAsset("Mixed", { rapier: RAPIER });
+  builder.addBody("MixedBody", {
+    motion: "dynamic", density: 1,
+    parts: [{ shape: rounded, position: [-1, 0, 0] }],
+    colliders: [{ shape: { type: "box", size: [1, 1, 1] }, density: 2, localPosition: [1, 0, 0] }],
+  });
+  const { motion } = builder.compile().bodies[0];
+  assert.ok(Math.abs(motion.mass - (mass + 2)) < 1e-6);
+  assert.ok(Math.abs(motion.centerOfMass[0] - (2 - mass) / (mass + 2)) < 1e-6);
+  assert.ok(motion.inertiaDiagonal.every((i) => i > 0));
 });

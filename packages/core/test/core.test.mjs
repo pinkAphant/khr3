@@ -1268,3 +1268,27 @@ test("core 22: compileKhrJointLimits treats stiffness: Infinity as hard lock and
   }
   assert.ok(warnings.some((w) => w.includes("soft limits")), `expected soft limits warning, got ${JSON.stringify(warnings)}`);
 });
+
+test("core 23: indexed convex GLB preserves triangle order and reverses winding on reflection", async () => {
+  const root = new THREE.Scene();
+  const geometry = new THREE.BufferGeometry();
+  geometry.setAttribute("position", new THREE.Float32BufferAttribute([0,0,0, 1,0,0, 0,1,0, 0,0,1], 3));
+  geometry.setIndex([0,2,1, 0,1,3, 0,3,2, 1,2,3]);
+  const mesh = new THREE.Mesh(geometry, new THREE.MeshBasicMaterial());
+  mesh.name = "Tetra";
+  mesh.scale.set(-2, 1, 1);
+  root.add(mesh);
+  const collider = { meshNode: mesh, meshMode: "convexMesh", convexHull: true };
+  const asset = await loadKhrGlb(await exportKhrGlb(root, [{ node: mesh, collider }]));
+  const item = asset.bodies[0].colliders[0];
+  assert.deepEqual(item.data.geometry.extras, { khr3: { meshMode: "convexMesh" } });
+  const buffers = extractColliderBuffers(item, asset);
+  assert.deepEqual(Array.from(buffers.indices), [0,1,2, 0,3,1, 0,2,3, 1,3,2]);
+  assert.equal(buffers.points[3], -2);
+  for (const bad of [{ compound: true }, { convexHull: false }, { meshMode: "convexDecomposition" }]) {
+    assert.throws(() => compileKhrScene(root, [{ node: mesh, collider: { ...collider, ...bad } }]), /incompatible/);
+  }
+  mesh.geometry = geometry.toNonIndexed();
+  const unindexed = compileKhrScene(root, [{ node: mesh, collider }]);
+  assert.match(extractColliderBuffers(unindexed.bodies[0].colliders[0], unindexed), /indexed triangles/);
+});

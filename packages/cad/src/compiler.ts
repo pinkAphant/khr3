@@ -651,7 +651,7 @@ function placeSolid(
     const { shape } = col;
     // Solid builders bake mesh colliders into the solid's own frame; analytic boxes and cylinders carry a pose.
     if (shape.type === "convexHull") return { ...col, shape: { ...shape, vertices: placeVertices(shape.vertices) } };
-    if (shape.type === "trimesh") {
+    if ("indices" in shape) {
       return { ...col, shape: { ...shape, vertices: placeVertices(shape.vertices), indices: placeIndices(shape.indices) } };
     }
     const q = rot.clone().multiply(new Quaternion(...mirrorQuat(col.localQuaternion ?? [0, 0, 0, 1], sign))).normalize();
@@ -1060,6 +1060,9 @@ export function compileCadDocument(
             : { type: "capsule", height: h, radiusBottom: rb, radiusTop: rt };
           const rm = Math.max(rb, rt);
           halfExt = new Vector3(rm, h * 0.5 + rm, rm);
+        }
+        if ((shape.type === "box" || shape.type === "cylinder") && "borderRadius" in s && s.borderRadius !== undefined) {
+          shape.borderRadius = evalCadExpr(s.borderRadius, values);
         }
         const radialSegments =
           s.kind !== "box" && s.segments !== undefined && Number.isFinite(s.segments)
@@ -1515,13 +1518,16 @@ function evalTriggerShape(
 ): KhrImplicitShape {
   switch (shape.kind) {
     case "box":
-      return { type: "box", size: evalVec3(shape.size, env) };
+      return { type: "box", size: evalVec3(shape.size, env), borderRadius: shape.borderRadius === undefined ? undefined : evalCadExpr(shape.borderRadius, env) };
     case "sphere":
       return { type: "sphere", radius: evalCadExpr(shape.radius, env) };
     case "cylinder": {
       const rb = evalCadExpr(shape.radiusBottom, env);
       const rt = shape.radiusTop !== undefined ? evalCadExpr(shape.radiusTop, env) : rb;
-      return { type: "cylinder", height: evalCadExpr(shape.height, env), radiusBottom: rb, radiusTop: rt };
+      return {
+        type: "cylinder", height: evalCadExpr(shape.height, env), radiusBottom: rb, radiusTop: rt,
+        borderRadius: shape.borderRadius === undefined ? undefined : evalCadExpr(shape.borderRadius, env),
+      };
     }
     case "capsule": {
       const rb = evalCadExpr(shape.radiusBottom, env);

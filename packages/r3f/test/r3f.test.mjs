@@ -2,6 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
+import { createRequire } from "node:module";
 import { fileURLToPath } from "node:url";
 import { createRef } from "react";
 import * as THREE from "three";
@@ -1667,4 +1668,497 @@ test("r3f 20: inverted cone uses native TaperedCylinderCollider without frame fl
 
   await filterSim.unmount();
   assert.equal(nullCalls.length, 2, "onCollider(null) fired exactly once on final unmount");
+});
+
+async function mountGlb(glb, props = {}) {
+  let resolve;
+  const ready = new Promise((r) => (resolve = r));
+  const view = await mount(
+    physics([
+      createElement(Stepper),
+      createElement(r3fPkg.KhrGlb, { ...props, src: toDataUri(glb), onAsset: resolve }),
+    ], { gravity: [0, 0, 0] }),
+  );
+  return { view, asset: await ready };
+}
+
+async function mountScaledInertia(scale, motion) {
+  const root = new THREE.Scene();
+  const node = new THREE.Object3D();
+  node.name = "ScaledInertiaBody";
+  node.scale.set(...scale);
+  root.add(node);
+  const glb = await exportKhrGlb(root, [
+    { nodeName: node.name, motion, collider: { shape: { type: "box", size: [1, 1, 1] } } },
+  ]);
+  const { view, asset } = await mountGlb(glb);
+  return { view, body: asset.bodies[0].ref.current };
+}
+
+// Local-space inertia tensor diagonal from Rapier's principal inertia + principal frame.
+function tensorDiagonal(body) {
+  const p = body.principalInertia();
+  const f = body.principalInertiaLocalFrame();
+  const m = new THREE.Matrix3().setFromMatrix4(new THREE.Matrix4().makeRotationFromQuaternion(new THREE.Quaternion(f.x, f.y, f.z, f.w))).elements;
+  const pv = [p.x, p.y, p.z];
+  // three.js Matrix3.elements is column-major: R[i][k] = m[k * 3 + i]
+  return [0, 1, 2].map((i) => [0, 1, 2].reduce((acc, k) => acc + m[k * 3 + i] ** 2 * pv[k], 0));
+}
+
+const peerName = "@pinkaphant/rapier3d-simd-compat";
+const rapierPath = fs.realpathSync(createRequire(import.meta.url).resolve(peerName));
+const peerVersion = JSON.parse(fs.readFileSync(path.resolve(path.dirname(rapierPath), "../package.json"), "utf8")).version;
+
+test("r3f 20b: CAD, R3F and the React wrapper resolve one Rapier build", () => {
+  for (const consumer of ["@khr3/cad", "@khr3/r3f", "@pinkaphant/react-three-rapier"]) {
+    const resolved = createRequire(import.meta.resolve(consumer)).resolve(peerName);
+    assert.equal(fs.realpathSync(resolved), rapierPath, consumer);
+  }
+  if (peerVersion === "0.21.5") assert.equal(RAPIER.version(), "0.21.5");
+});
+
+if (peerVersion === "0.21.4" && typeof RAPIER.scaleMassProperties !== "function") {
+  test("r3f 21: 0.21.4 rejects non-uniform authored inertia with the missing capability named", async () => {
+    // The published 0.21.4 peer must reject this operation explicitly. Never substitute averaged inertia.
+    const root = new THREE.Scene();
+    const node = new THREE.Object3D();
+    node.name = "UnsupportedScale";
+    node.scale.set(2, 1, 1);
+    root.add(node);
+    const asset = compileKhrScene(root, [{
+      node, motion: { mass: 1, inertiaDiagonal: [1, 1, 1] }, collider: { shape: { type: "box", size: [1, 1, 1] } },
+    }]);
+    await assert.rejects(mount(physics([createElement(r3fPkg.KhrScene, { asset })])), /requires Rapier WASM with scaleMassProperties/);
+  });
+} else {
+  test("r3f 21: non-uniform and reflected fixed-mass scaling uses the native Rapier API", async () => {
+    assert.equal(typeof RAPIER.scaleMassProperties, "function");
+    // 1. Fixed-mass cube [1,1,1] scaled [2,1,1] -> [1, 2.5, 2.5]; reflected [-2,1,1] gives the same tensor.
+    for (const scale of [[2, 1, 1], [-2, 1, 1]]) {
+      const { view, body } = await mountScaledInertia(scale, { mass: 1, inertiaDiagonal: [1, 1, 1] });
+      const diag = tensorDiagonal(body);
+      console.log(`cube [1,1,1] scale ${JSON.stringify(scale)}: mass ${body.mass()}, inertia tensor diag ${JSON.stringify(diag)}`);
+      assert.ok(Math.abs(body.mass() - 1) < 1e-6, `mass ${body.mass()}`);
+      assertNear3(diag, [1, 2.5, 2.5], `scaled cube inertia ${JSON.stringify(scale)}`);
+      await view.unmount();
+    }
+    // Rz(45°) with moments [3,5,6] has Cxx=Cyy=3, Cxy=1, Czz=1.
+    // Scaling X by ±2 gives Ixx=4, Iyy=13, Ixy=∓2. Probe the first column of inverse inertia.
+    for (const sign of [1, -1]) {
+      const { view, body } = await mountScaledInertia([sign * 2, 1, 1], {
+        mass: 1, inertiaDiagonal: [3, 5, 6], inertiaOrientation: [0, 0, Math.sin(Math.PI / 8), Math.cos(Math.PI / 8)],
+      });
+      try {
+        assertNear3(tensorDiagonal(body), [4, 13, 15], "rotated asymmetric body");
+        body.applyTorqueImpulse({ x: 1, y: 0, z: 0 }, true);
+        const w = body.angvel();
+        assertNear3([w.x, w.y, w.z], [13 / 48, sign * 2 / 48, 0], "off-diagonal response", 1e-5);
+      } finally {
+        await view.unmount();
+      }
+    }
+  });
+}
+
+test("r3f 21b: locked principal axes turn with the body and scale exact free moments", async (t) => {
+  // 2. inertia [0,2,4] scaled [1,2,1], X locked: authored values kept, lock in the body frame.
+  //    Iyy' = 1^2 C_x + 1^2 C_z = Iyy exactly (the unknown C_x cancels) -> 2.
+  //    Izz' = 1^2 C_x + 2^2 C_y depends on the unknown C_x -> authored 4 kept, warned.
+  {
+    const warns = [];
+    const warn = t.mock.method(console, "warn", (...a) => { warns.push(a.join(" ")); });
+    const { view, body } = await mountScaledInertia([1, 2, 1], { mass: 1, inertiaDiagonal: [0, 2, 4] });
+    warn.mock.restore();
+    const diag = tensorDiagonal(body);
+    body.applyTorqueImpulse({ x: 1, y: 0, z: 0 }, true);
+    const wx = body.angvel();
+    body.setAngvel({ x: 0, y: 0, z: 0 }, true);
+    body.applyTorqueImpulse({ x: 0, y: 1, z: 0 }, true);
+    const wy = body.angvel();
+    body.setAngvel({ x: 0, y: 0, z: 0 }, true);
+    body.applyTorqueImpulse({ x: 0, y: 0, z: 1 }, true);
+    const wz = body.angvel();
+    console.log(`[0,2,4] scale [1,2,1]: principal ${JSON.stringify(body.principalInertia())}, tensor diag ${JSON.stringify(diag)}, angvel after X/Y/Z torque ${JSON.stringify([wx, wy, wz])}, warnings ${JSON.stringify(warns)}`);
+    assert.equal(wx.x, 0, `locked X axis rotated: ${wx.x}`);
+    assert.ok(Math.abs(wx.y) < 1e-7 && Math.abs(wx.z) < 1e-7, `X torque leaked: ${JSON.stringify(wx)}`);
+    assert.ok(Math.abs(diag[1] - 2) < 1e-5, `Iyy ${diag[1]} vs exact 2`);
+    assert.ok(Math.abs(diag[2] - 4) < 1e-5, `Izz ${diag[2]} vs authored 4`);
+    assert.ok(Math.abs(wy.y - 0.5) < 1e-5 && Math.abs(wz.z - 0.25) < 1e-5, `free axes: ${JSON.stringify([wy, wz])}`);
+    assert.ok(warns.some((w) => w.includes("axis z")), `expected a warning for the inexact Z axis: ${JSON.stringify(warns)}`);
+    // The lock is in the body frame: turn the body 90 deg about Y, so body X points along world -Z.
+    body.setAngvel({ x: 0, y: 0, z: 0 }, true);
+    body.setRotation({ x: 0, y: Math.SQRT1_2, z: 0, w: Math.SQRT1_2 }, true);
+    body.applyTorqueImpulse({ x: 0, y: 0, z: 1 }, true);
+    const wBodyX = body.angvel();
+    body.setAngvel({ x: 0, y: 0, z: 0 }, true);
+    body.applyTorqueImpulse({ x: 1, y: 0, z: 0 }, true);
+    const wBodyZ = body.angvel();
+    console.log(`rotated 90 deg about Y: angvel after world-Z (body X) torque ${JSON.stringify(wBodyX)}, after world-X (body Z) torque ${JSON.stringify(wBodyZ)}`);
+    assert.ok(Math.hypot(wBodyX.x, wBodyX.y, wBodyX.z) < 1e-6, `locked body X rotated after turning: ${JSON.stringify(wBodyX)}`);
+    assert.ok(Math.abs(wBodyZ.x - 0.25) < 1e-5, `body Z free after turning (1/4): ${JSON.stringify(wBodyZ)}`);
+  }
+
+  // 3. inertia [0,2,4] under uniform scale [2,2,2], X locked: every free axis is exact, 4x each.
+  {
+    const { view, body } = await mountScaledInertia([2, 2, 2], { mass: 1, inertiaDiagonal: [0, 2, 4] });
+    const diag = tensorDiagonal(body);
+    console.log(`[0,2,4] uniform scale [2,2,2]: tensor diag ${JSON.stringify(diag)}`);
+    assert.ok(Math.abs(diag[0]) < 1e-6 && Math.abs(diag[1] - 8) < 1e-4 && Math.abs(diag[2] - 16) < 1e-4, `uniform scale x4: ${JSON.stringify(diag)}`);
+    await view.unmount();
+  }
+});
+
+test("r3f 22: 11 kg mixed-density assembly keeps CoM X -0.4090909 and Iyy 2.7424242 when mounted", async () => {
+  const cadPkg = await import("../../cad/dist/index.js");
+  const b = cadPkg.createKhrAsset("MixedMassTest", { rapier: RAPIER });
+  b.addBody("Core", {
+    motion: { mass: 11 },
+    density: 1000,
+    parts: [{ shape: { type: "box", size: [1, 1, 1] }, position: [-0.5, 0, 0] }],
+    colliders: [{ shape: { type: "box", size: [1, 1, 1] }, localPosition: [0.5, 0, 0], density: 100 }],
+  });
+  const { view, asset: live } = await mountGlb(await b.toGlb());
+  const body = live.bodies.find((x) => x.object.name === "Core").ref.current;
+  const com = body.localCom();
+  const diag = tensorDiagonal(body);
+  console.log(`mounted: mass ${body.mass()}, localCom ${JSON.stringify(com)}, tensor diag ${JSON.stringify(diag)}`);
+  assert.ok(Math.abs(body.mass() - 11) < 1e-4, `mass ${body.mass()}`);
+  assert.ok(Math.abs(com.x - -0.4090909) < 1e-6, `CoM X ${com.x}`);
+  assert.ok(Math.abs(diag[1] - 2.7424242) < 1e-5, `Iyy ${diag[1]}`);
+  body.applyTorqueImpulse({ x: 0, y: 1, z: 0 }, true);
+  assert.ok(Math.abs(body.angvel().y - 1 / 2.7424242) < 1e-5);
+  await view.unmount();
+});
+
+function assertNear3(actual, expected, label, eps = 1e-4) {
+  actual.forEach((v, i) => assert.ok(Math.abs(v - expected[i]) <= eps, `${label}: expected ${expected}, got ${actual}`));
+}
+
+test("r3f 23: borderRadius mounts Parry round shapes (RoundCuboid, RoundCylinder, RoundCone, RoundConvexHull) with Parry round mass", async () => {
+  const root = new THREE.Scene();
+  const names = ["RBox", "RCyl", "RCone", "RHullBody"];
+  for (const [i, n] of names.entries()) {
+    const o = new THREE.Object3D();
+    o.name = n;
+    o.position.set(i * 3, 0, 0);
+    root.add(o);
+  }
+  const hullMesh = new THREE.Mesh(new THREE.BoxGeometry(1, 1, 1), new THREE.MeshBasicMaterial());
+  hullMesh.name = "RHull";
+  root.getObjectByName("RHullBody").add(hullMesh);
+  const glb = await exportKhrGlb(root, [
+    { nodeName: "RBox", motion: { mass: 1 }, collider: { shape: { type: "box", size: [2, 1, 1], borderRadius: 0.1 } } },
+    { nodeName: "RCyl", motion: { mass: 1 }, collider: { shape: { type: "cylinder", height: 1, radiusTop: 0.5, radiusBottom: 0.5, borderRadius: 0.1 } } },
+    { nodeName: "RCone", motion: { mass: 1 }, collider: { shape: { type: "cylinder", height: 1, radiusTop: 0, radiusBottom: 0.5, borderRadius: 0.05 } } },
+    { nodeName: "RHullBody", motion: { mass: 1 } },
+    { nodeName: "RHull", collider: { meshNodeName: "RHull", convexHull: true, borderRadius: 0.1 } },
+  ]);
+  let asset;
+  let resolve;
+  const ready = new Promise((r) => (resolve = r));
+  const view = await mount(
+    physics([createElement(r3fPkg.KhrGlb, { src: toDataUri(glb), onAsset: (v) => { asset = v; resolve(v); } })], { gravity: [0, 0, 0] }),
+  );
+  await ready;
+  const body = (n) => asset.bodies.find((b) => b.object.name === n).ref.current;
+  const col = (n) => body(n).collider(0);
+  const ST = RAPIER.ShapeType;
+  const rows = names.map((n) => {
+    const c = col(n);
+    return { n, type: ST[c.shape.type], border: c.shape.borderRadius, mass: body(n).mass(), inertia: body(n).principalInertia() };
+  });
+  for (const r of rows) console.log(`${r.n}: ${r.type} borderRadius=${r.border} mass=${r.mass} principalInertia=${JSON.stringify(r.inertia)}`);
+  assert.equal(col("RBox").shape.type, ST.RoundCuboid);
+  assert.deepEqual([col("RBox").shape.halfExtents.x, col("RBox").shape.halfExtents.y, col("RBox").shape.halfExtents.z].map((v) => +v.toFixed(6)), [0.9, 0.4, 0.4]);
+  assert.ok(Math.abs(col("RBox").shape.borderRadius - 0.1) < 1e-7);
+  assert.equal(col("RCyl").shape.type, ST.RoundCylinder);
+  assert.ok(Math.abs(col("RCyl").shape.halfHeight - 0.4) < 1e-6 && Math.abs(col("RCyl").shape.radius - 0.4) < 1e-6);
+  assert.equal(col("RCone").shape.type, ST.RoundCone);
+  assert.equal(col("RHullBody").shape.type, ST.RoundConvexPolyhedron);
+  for (const r of rows) assert.ok(Math.abs(r.mass - 1) < 1e-4, `${r.n} mass ${r.mass}`);
+
+  // Rounded box keeps the authored outer size: its density-1 mass equals Parry's round-cuboid volume,
+  // (core + faces + edges + corners) = 1.8*0.8*0.8 + 2*0.1*(1.8*0.8 + 1.8*0.8 + 0.8*0.8) + pi*0.01*(1.8+0.8+0.8) + 4/3*pi*0.001.
+  const probe = col("RBox");
+  probe.setDensity(1);
+  const expectedVol = 1.8 * 0.8 * 0.8 + 2 * 0.1 * (1.8 * 0.8 * 2 + 0.8 * 0.8) + Math.PI * 0.01 * (1.8 + 0.8 + 0.8) + (4 / 3) * Math.PI * 0.001;
+  console.log(`round cuboid density-1 mass ${probe.mass()} vs analytic volume ${expectedVol}`);
+  assert.ok(Math.abs(probe.mass() - expectedVol) < 1e-4, `${probe.mass()} vs ${expectedVol}`);
+  await view.unmount();
+});
+
+test("r3f 24: glTF LINES / LINE_STRIP / single-triangle / POINTS mesh colliders mount Parry Segment, Polyline, Triangle, RoundTriangle, Voxels", async () => {
+  const root = new THREE.Scene();
+  const mk = (name, obj, x) => {
+    const holder = new THREE.Object3D();
+    holder.name = name;
+    holder.position.set(x, 0, 0);
+    obj.name = name + "Geo";
+    holder.add(obj);
+    root.add(holder);
+  };
+  const g = (arr) => new THREE.BufferGeometry().setAttribute("position", new THREE.Float32BufferAttribute(arr, 3));
+  const mat = new THREE.LineBasicMaterial();
+  mk("Seg", new THREE.LineSegments(g([0, 0, 0, 1, 0, 0]), mat), 0);
+  mk("Poly", new THREE.Line(g([0, 0, 0, 1, 0, 0, 1, 1, 0, 2, 1, 0]), mat), 3);
+  mk("Tri", new THREE.Mesh(g([0, 0, 0, 1, 0, 0, 0, 0, 1]), new THREE.MeshBasicMaterial()), 6);
+  mk("RTri", new THREE.Mesh(g([0, 0, 0, 1, 0, 0, 0, 0, 1]), new THREE.MeshBasicMaterial()), 9);
+  mk("Vox", new THREE.Points(g([0, 0, 0, 0.5, 0, 0, 0, 0.5, 0]), new THREE.PointsMaterial()), 12);
+  const glb = await exportKhrGlb(root, [
+    { nodeName: "Seg", collider: { meshNodeName: "SegGeo", convexHull: false } },
+    { nodeName: "Poly", collider: { meshNodeName: "PolyGeo", convexHull: false } },
+    { nodeName: "Tri", collider: { meshNodeName: "TriGeo", convexHull: false } },
+    { nodeName: "RTri", collider: { meshNodeName: "RTriGeo", convexHull: false, borderRadius: 0.05 } },
+    { nodeName: "Vox", collider: { meshNodeName: "VoxGeo", convexHull: false, voxelSize: 0.5 } },
+  ]);
+  let worldRef;
+  function GrabWorld() {
+    worldRef = useRapier().world;
+    return null;
+  }
+  let resolve;
+  const ready = new Promise((r) => (resolve = r));
+  const view = await mount(
+    physics([createElement(Stepper), createElement(GrabWorld), createElement(r3fPkg.KhrGlb, { src: toDataUri(glb), onAsset: (v) => resolve(v) })], { gravity: [0, 0, 0] }),
+  );
+  await ready;
+  await view.advance(1);
+  const ST = RAPIER.ShapeType;
+  const byName = new Map();
+  worldRef.forEachCollider((c) => {
+    const p = c.translation();
+    byName.set(Math.round(p.x / 3), c);
+  });
+  const got = [0, 1, 2, 3, 4].map((k) => byName.get(k));
+  const names = ["Seg", "Poly", "Tri", "RTri", "Vox"];
+  got.forEach((c, k) => console.log(`${names[k]}: ${c ? ST[c.shape.type] : "MISSING"}${c?.shape.borderRadius ? ` borderRadius=${c.shape.borderRadius}` : ""}`));
+  assert.equal(got[0]?.shape.type, ST.Segment);
+  assert.equal(got[1]?.shape.type, ST.Polyline);
+  assert.equal(got[2]?.shape.type, ST.Triangle);
+  assert.equal(got[3]?.shape.type, ST.RoundTriangle);
+  assert.ok(Math.abs(got[3].shape.borderRadius - 0.05) < 1e-7);
+  assert.equal(got[4]?.shape.type, ST.Voxels);
+  // Segment endpoints in the collider frame and a downward ray hitting the polyline's raised run.
+  const sa = got[0].shape.a, sb = got[0].shape.b;
+  console.log(`segment a=${JSON.stringify(sa)} b=${JSON.stringify(sb)}`);
+  assert.deepEqual([sa.x, sb.x], [0, 1]);
+  const hit = worldRef.castRay(new RAPIER.Ray({ x: 12, y: 2, z: 0 }, { x: 0, y: -1, z: 0 }), 5, true);
+  console.log(`ray onto voxels: toi=${hit?.timeOfImpact}`);
+  // Parry Voxels quantize each point to the grid cell [k*s, (k+1)*s): point (0, 0.5, 0) with s = 0.5 fills y in [0.5, 1.0],
+  // so a ray from y = 2 straight down at the collider origin hits the top face y = 1.0 at toi 1.
+  assert.ok(hit && Math.abs(hit.timeOfImpact - 1) < 1e-5, `voxel top face at y=1.0 -> toi 1, got ${hit?.timeOfImpact}`);
+  await view.unmount();
+});
+
+test("r3f 25: extras.khr3.compound mounts a Parry Compound of per-primitive hulls; extras.khr3.heightfield mounts a Parry HeightField from a grid mesh", async () => {
+  const root = new THREE.Scene();
+  const comp = new THREE.Object3D();
+  comp.name = "Comp";
+  // One glTF mesh with two primitives (a multi-material geometry exports one primitive per group).
+  const ga = new THREE.BoxGeometry(1, 1, 1).translate(-1, 0, 0).toNonIndexed();
+  const gb = new THREE.BoxGeometry(1, 2, 1).translate(1, 0, 0).toNonIndexed();
+  const merged = new THREE.BufferGeometry();
+  merged.setAttribute("position", new THREE.Float32BufferAttribute([...ga.attributes.position.array, ...gb.attributes.position.array], 3));
+  merged.addGroup(0, ga.attributes.position.count, 0);
+  merged.addGroup(ga.attributes.position.count, gb.attributes.position.count, 1);
+  const partsGroup = new THREE.Mesh(merged, [new THREE.MeshBasicMaterial(), new THREE.MeshBasicMaterial({ color: 0xff0000 })]);
+  partsGroup.name = "CompGeo";
+  comp.add(partsGroup);
+  root.add(comp);
+
+  const terrain = new THREE.Object3D();
+  terrain.name = "Terrain";
+  terrain.position.set(10, 0, 0);
+  const grid = new THREE.PlaneGeometry(4, 2, 4, 2); // 5 x 3 vertices
+  grid.rotateX(-Math.PI / 2);
+  const pos = grid.attributes.position;
+  for (let i = 0; i < pos.count; i++) pos.setY(i, 0.25 * pos.getX(i) + 0.5 * pos.getZ(i) * pos.getZ(i)); // y = x/4 + z^2/2
+  const tMesh = new THREE.Mesh(grid, new THREE.MeshBasicMaterial());
+  tMesh.name = "TerrainGeo";
+  terrain.add(tMesh);
+  root.add(terrain);
+
+  const glb = await exportKhrGlb(root, [
+    { nodeName: "Comp", motion: { gravityFactor: 0 }, collider: { meshNodeName: "CompGeo", convexHull: true, compound: true } },
+    { nodeName: "Terrain", collider: { meshNodeName: "TerrainGeo", convexHull: false, heightfield: true } },
+  ]);
+  let worldRef;
+  function GrabWorld() {
+    worldRef = useRapier().world;
+    return null;
+  }
+  let asset;
+  let resolve;
+  const ready = new Promise((r) => (resolve = r));
+  const view = await mount(
+    physics([createElement(Stepper), createElement(GrabWorld), createElement(r3fPkg.KhrGlb, { src: toDataUri(glb), onAsset: (v) => { asset = v; resolve(v); } })], { gravity: [0, 0, 0] }),
+  );
+  await ready;
+  await view.advance(1);
+  const ST = RAPIER.ShapeType;
+  const compBody = asset.bodies.find((x) => x.object.name === "Comp").ref.current;
+  const cc = compBody.collider(0);
+  console.log(`Comp: ${ST[cc.shape.type]} parts=${cc.shape.shapes?.length} [${cc.shape.shapes?.map((p) => ST[p.type]).join(", ")}] numColliders=${compBody.numColliders()} mass=${compBody.mass()} localCom=${JSON.stringify(compBody.localCom())}`);
+  assert.equal(compBody.numColliders(), 1);
+  assert.equal(cc.shape.type, ST.Compound);
+  assert.equal(cc.shape.shapes.length, 2);
+  assert.ok(Math.abs(compBody.mass() - 3) < 1e-4, `density-1 mass of 1 + 2 m^3 hulls: ${compBody.mass()}`);
+  assert.ok(Math.abs(compBody.localCom().x - (-1 * 1 + 1 * 2) / 3) < 1e-5, `CoM x ${compBody.localCom().x}`);
+
+  let hfCol;
+  worldRef.forEachCollider((c) => {
+    if (c.shape.type === ST.HeightField) hfCol = c;
+  });
+  assert.ok(hfCol, "HeightField collider mounted");
+  const hs = hfCol.shape;
+  console.log(`Terrain: ${ST[hs.type]} nrows=${hs.nrows} ncols=${hs.ncols} scale=${JSON.stringify(hs.scale)} at ${JSON.stringify(hfCol.translation())}`);
+  assert.equal(hs.nrows, 2);
+  assert.equal(hs.ncols, 4);
+  const probes = [];
+  for (const [x, z] of [[-2, -1], [1, 0], [2, 1], [0, -1], [-1, 1]]) {
+    const hit = worldRef.castRay(new RAPIER.Ray({ x: 10 + x, y: 5, z }, { x: 0, y: -1, z: 0 }), 10, true);
+    const y = 5 - (hit?.timeOfImpact ?? NaN);
+    const expected = 0.25 * x + 0.5 * z * z;
+    probes.push(`(${x},${z}) y=${y.toFixed(6)} expected ${expected}`);
+    assert.ok(Math.abs(y - expected) < 1e-5, `height at (${x},${z}): ${y} vs ${expected}`);
+  }
+  console.log(`Terrain ray probes: ${probes.join("; ")}`);
+  await view.unmount();
+});
+
+test("r3f 26: a rotated principal lock survives GLB, uniform scaling and reflection without freezing free axes", async () => {
+  for (const [degrees, size, sign] of [[0, 1, 1], [45, 1, 1], [90, 1, 1], [45, 2, 1], [45, 2, -1]]) {
+    const a = degrees * Math.PI / 180;
+    const { view, body } = await mountScaledInertia([sign * size, size, size], {
+      mass: 1, inertiaDiagonal: [0, 2, 4], inertiaOrientation: [0, 0, Math.sin(a / 2), Math.cos(a / 2)],
+    });
+    try {
+      const axis = { x: sign * Math.cos(a), y: Math.sin(a), z: 0 };
+      body.applyTorqueImpulse(axis, true);
+      await view.advance(1);
+      const w = body.angvel();
+      assert.ok(Math.hypot(w.x, w.y, w.z) < 1e-5, `lock at ${degrees}°, scale ${sign * size}: ${JSON.stringify(w)}`);
+      body.applyTorqueImpulse({ x: 0, y: 0, z: 1 }, true);
+      assert.ok(Math.abs(body.angvel().z - 1 / (4 * size ** 2)) < 1e-5, "free z response follows inverse squared size");
+    } finally {
+      await view.unmount();
+    }
+  }
+});
+
+test("r3f 27: indexed CAD meshes reach native convexMesh, roundConvexMesh and convexDecomposition before the first step", async () => {
+  const { createKhrAsset } = await import("../../cad/dist/index.js");
+  const vertices = new Float32Array([0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0, 1]);
+  const indices = new Uint32Array([0, 2, 1, 0, 1, 3, 0, 3, 2, 1, 2, 3]);
+  const b = createKhrAsset("Indexed", { rapier: RAPIER });
+  const names = ["Mesh", "RoundMesh", "Decomposed"];
+  for (const [i, name] of names.entries()) {
+    const type = i === 2 ? "convexDecomposition" : "convexMesh";
+    const shape = { type, vertices, indices, ...(i === 1 ? { borderRadius: 0.05 } : {}) };
+    b.addBody(name, { position: [i * 3, 0, 0], motion: "dynamic", density: 3, colliders: [{ shape }] });
+  }
+  const glb = await b.toGlb();
+  const { view, asset } = await mountGlb(glb);
+  try {
+    for (const [i, name] of names.entries()) {
+      const entry = asset.bodies.find(x => x.object.name === name);
+      const geo = entry.colliders[0].data.geometry;
+      assert.equal(geo.extras.khr3.meshMode, i === 2 ? "convexDecomposition" : "convexMesh");
+      const body = entry.ref.current;
+      assert.equal(body.numColliders(), 1);
+      const col = body.collider(0);
+      assert.ok(Math.abs(body.mass() - entry.motion.mass) < 1e-5);
+      assert.ok(Math.abs(col.density() - 3) < 1e-5);
+      if (i === 2) {
+        assert.equal(col.shape.type, RAPIER.ShapeType.Compound);
+        assert.ok(col.shape.shapes.length > 0);
+      } else {
+        assert.equal(col.shape.type, i === 1 ? RAPIER.ShapeType.RoundConvexPolyhedron : RAPIER.ShapeType.ConvexPolyhedron);
+        assert.deepEqual(col.shape.indices, indices);
+        assert.deepEqual(col.shape.vertices, vertices);
+        if (i === 1) assert.ok(Math.abs(col.shape.borderRadius - 0.05) < 1e-7);
+        else assert.ok(Math.abs(body.mass() - 0.5) < 1e-5);
+      }
+    }
+    // Rapier propagates each body's initial world transform to its children on the first step.
+    await view.advance(1);
+    for (const [i, name] of names.entries()) {
+      const body = asset.bodies.find(x => x.object.name === name).ref.current;
+      assert.equal(body.numColliders(), 1);
+      const ray = new RAPIER.Ray({ x: i * 3 + 0.1, y: 2, z: 0.1 }, { x: 0, y: -1, z: 0 });
+      const hit = body.collider(0).castRay(ray, 3, true);
+      const expected = i === 1 ? 1.2 - Math.sqrt(3) * 0.05 : 1.2;
+      assert.ok(Math.abs(hit - expected) < 1e-5, `${name} ray hit at ${hit}, expected ${expected}`);
+    }
+  } finally {
+    await view.unmount();
+  }
+});
+
+test("r3f 28: density-derived rounded CAD mass survives GLB and matches the live collider", async () => {
+  const { createKhrAsset } = await import("../../cad/dist/index.js");
+  for (const [borderRadius, expected] of [[0, 2], [0.1, 1.9670029878616333]]) {
+    const b = createKhrAsset("MassCheck", { rapier: RAPIER });
+    const shape = { type: "box", size: [2, 1, 1], borderRadius };
+    b.addBody("Core", { motion: "dynamic", density: 1, parts: [{ shape }] });
+    const compiled = b.compile().bodies[0].motion.mass;
+    assert.ok(Math.abs(compiled - expected) < 1e-5);
+    const { view, asset } = await mountGlb(await b.toGlb());
+    try {
+      const body = asset.bodies[0].ref.current;
+      assert.ok(Math.abs(body.mass() - expected) < 1e-5);
+      assert.ok(Math.abs(body.collider(0).density() - 1) < 1e-6);
+      assert.equal(body.collider(0).shape.type, borderRadius ? RAPIER.ShapeType.RoundCuboid : RAPIER.ShapeType.Cuboid);
+    } finally {
+      await view.unmount();
+    }
+  }
+});
+
+test("r3f 29: anisotropic rounding produces a diagnostic without mounting an approximation", async (t) => {
+  const root = new THREE.Scene();
+  const node = new THREE.Object3D();
+  node.name = "Distorted";
+  node.scale.set(1, 2, 1);
+  root.add(node);
+  const glb = await exportKhrGlb(root, [{
+    node, motion: { mass: 1 }, collider: { shape: { type: "box", size: [2, 1, 1], borderRadius: 0.1 } },
+  }]);
+  const warn = t.mock.method(console, "warn", () => {});
+  const { view, asset } = await mountGlb(glb);
+  try {
+    assert.equal(asset.bodies[0].ref.current.numColliders(), 0);
+    assert.ok(warn.mock.calls.some(c => c.arguments.join(" ").includes("borderRadius requires uniform absolute scale")));
+  } finally {
+    await view.unmount();
+  }
+});
+
+test("r3f 30: a decomposed mesh emits a live collision event and supports a falling ball", async () => {
+  const { createKhrAsset } = await import("../../cad/dist/index.js");
+  const b = createKhrAsset("Contact", { rapier: RAPIER });
+  const vertices = new Float32Array([
+    -1, -1, -1,  1, -1, -1,  1, 0, -1, -1, 0, -1,
+    -1, -1,  1,  1, -1,  1,  1, 0,  1, -1, 0,  1,
+  ]);
+  const indices = new Uint32Array([
+    0,2,1, 0,3,2, 4,5,6, 4,6,7, 0,1,5, 0,5,4,
+    3,7,6, 3,6,2, 0,4,7, 0,7,3, 1,2,6, 1,6,5,
+  ]);
+  b.addBody("Floor", { motion: "fixed", colliders: [{ shape: { type: "convexDecomposition", vertices, indices } }] });
+  b.addBody("Ball", { motion: "dynamic", position: [0, 1, 0], parts: [{ shape: { type: "sphere", radius: 0.2 } }] });
+  const contacts = [];
+  const asset = await parseKhrGlb(await b.toGlb());
+  let live;
+  const view = await mount(physics([createElement(Stepper), createElement(r3fPkg.KhrScene, {
+    asset, onAsset: a => { live = a; }, onCollisionEnter: e => contacts.push(e.target.collider.shape.type),
+  })]));
+  try {
+    await view.advance(120);
+    assert.ok(contacts.includes(RAPIER.ShapeType.Compound), "compound collision callback");
+    const y = live.bodies.find(x => x.object.name === "Ball").ref.current.translation().y;
+    assert.ok(Math.abs(y - 0.2) < 0.01, `ball resting at ${y}`);
+  } finally {
+    await view.unmount();
+  }
 });

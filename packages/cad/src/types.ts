@@ -22,8 +22,10 @@ export interface KhrCadColliderMaterial {
 
 export type KhrCadColliderShape =
   | KhrImplicitShape
-  | { type: "convexHull"; vertices: Float32Array; meshNodeName?: string }
-  | { type: "trimesh"; vertices: Float32Array; indices: Uint32Array; meshNodeName?: string };
+  | { type: "convexHull"; vertices: Float32Array; meshNodeName?: string; borderRadius?: number }
+  | { type: "trimesh"; vertices: Float32Array; indices: Uint32Array; meshNodeName?: string; borderRadius?: number }
+  | { type: "convexMesh"; vertices: Float32Array; indices: Uint32Array; meshNodeName?: string; borderRadius?: number }
+  | { type: "convexDecomposition"; vertices: Float32Array; indices: Uint32Array; meshNodeName?: string };
 
 export interface KhrCadColliderSpec extends KhrCadColliderMaterial {
   shape: KhrCadColliderShape;

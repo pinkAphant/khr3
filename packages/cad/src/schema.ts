@@ -89,6 +89,7 @@ export interface KhrCadDeformExpr {
 export type KhrCadSolid =
   | ({
       kind: "box";
+      borderRadius?: KhrCadExpr;
       name?: string;
       size: KhrCadVec3Expr;
       at?: KhrCadVec3Expr;
@@ -109,6 +110,7 @@ export type KhrCadSolid =
     } & KhrCadVisualStyle)
   | ({
       kind: "cylinder";
+      borderRadius?: KhrCadExpr;
       name?: string;
       height: KhrCadExpr;
       radiusBottom: KhrCadExpr;
@@ -302,9 +304,9 @@ export interface KhrCadSocketSpec {
 export interface KhrCadTriggerSpec {
   id: string;
   shape:
-    | { kind: "box"; size: KhrCadVec3Expr }
+    | { kind: "box"; borderRadius?: KhrCadExpr; size: KhrCadVec3Expr }
     | { kind: "sphere"; radius: KhrCadExpr }
-    | { kind: "cylinder"; height: KhrCadExpr; radiusBottom: KhrCadExpr; radiusTop?: KhrCadExpr }
+    | { kind: "cylinder"; borderRadius?: KhrCadExpr; height: KhrCadExpr; radiusBottom: KhrCadExpr; radiusTop?: KhrCadExpr }
     | { kind: "capsule"; height: KhrCadExpr; radiusBottom: KhrCadExpr; radiusTop?: KhrCadExpr };
   at?: KhrCadVec3Expr;
   quat?: Quat;

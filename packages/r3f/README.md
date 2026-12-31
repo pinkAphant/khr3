@@ -6,6 +6,12 @@ Mount glTF `.glb` assets carrying `KHR_physics_rigid_bodies` and `KHR_implicit_s
 npm install @khr3/r3f @khr3/core @react-three/fiber @pinkaphant/react-three-rapier @pinkaphant/rapier3d-simd-compat react react-dom three
 ```
 
+## Scaling and collider metadata
+
+For non-uniform scale with explicit, unlocked principal inertia, use a Rapier build that exports `scaleMassProperties` (tested with 0.21.5). The 0.21.4 package lacks this API and the loader raises an error for that operation. Uniform scale multiplies the principal moments by the squared size. Zero moments lock rotation in the authored principal frame. For a locked body under non-uniform scale the loader warns and retains each free moment that cannot be derived exactly.
+
+KHR3 writes its optional collider settings under `extras.khr3`. Use `meshMode: "convexMesh"` with `convexHull: true` to preserve indexed convex faces, or `meshMode: "convexDecomposition"` with `convexHull: false` to decompose an indexed mesh. A spherical `borderRadius` requires uniform absolute scale. The loader warns and skips a distorted rounded collider.
+
 ## Load a `.glb` from a URL
 
 ```tsx

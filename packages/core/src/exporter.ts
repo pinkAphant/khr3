@@ -10,6 +10,7 @@ import {
   type KhrJointLimit,
   type KhrMotion,
   type KhrSchemaShape,
+  type KhrShapeExtras,
   KhrValidationError,
   type QuatTuple,
   type Vec3Tuple,
@@ -63,7 +64,7 @@ function encodeShape(shape: KhrImplicitShape, nodeName: string): KhrSchemaShape 
     if (!Array.isArray(shape.size) || shape.size.length !== 3 || !shape.size.every(isPosNum)) {
       throw new KhrValidationError(`Invalid box.size on "${nodeName}"`);
     }
-    return { type: "box", box: { size: shape.size } };
+    return withBorder({ type: "box", box: { size: shape.size } }, shape.borderRadius, nodeName);
   }
   if (shape.type === "sphere") {
     if (!isPosNum(shape.radius)) throw new KhrValidationError(`Invalid sphere.radius on "${nodeName}"`);
@@ -79,7 +80,25 @@ function encodeShape(shape: KhrImplicitShape, nodeName: string): KhrSchemaShape 
     throw new KhrValidationError(`Invalid ${shape.type} on "${nodeName}"`);
   }
   const round = { height: shape.height, radiusTop: shape.radiusTop, radiusBottom: shape.radiusBottom };
-  return shape.type === "capsule" ? { type: "capsule", capsule: round } : { type: "cylinder", cylinder: round };
+  return shape.type === "capsule"
+    ? { type: "capsule", capsule: round }
+    : withBorder({ type: "cylinder", cylinder: round }, shape.borderRadius, nodeName);
+}
+
+function withBorder<T extends KhrSchemaShape>(out: T, borderRadius: number | undefined, nodeName: string): T {
+  if (borderRadius === undefined || borderRadius === 0) return out;
+  if (!isPosNum(borderRadius)) throw new KhrValidationError(`Invalid borderRadius on "${nodeName}"`);
+  if (out.type === "box" && out.box?.size && borderRadius >= Math.min(...out.box.size) / 2) {
+    throw new KhrValidationError(`Invalid box borderRadius on "${nodeName}"`);
+  }
+  if (out.type === "cylinder") {
+    const { height = 0, radiusTop = 0, radiusBottom = 0 } = out.cylinder ?? {};
+    if ((radiusTop && radiusBottom && radiusTop !== radiusBottom) ||
+        borderRadius >= Math.min(height / 2, Math.max(radiusTop, radiusBottom))) {
+      throw new KhrValidationError(`Invalid cylinder or cone borderRadius on "${nodeName}"`);
+    }
+  }
+  return { ...out, extras: { khr3: { borderRadius } } };
 }
 
 function encodeMotion(m: KhrMotion, name: string): Record<string, unknown> {
@@ -363,16 +382,43 @@ export function applyKhrSpecsToGltf(ctx: KhrSpecPatchContext): void {
   let hasPhysics = false;
 
   const encodeGeoRef = (
-    item: { shape?: KhrImplicitShape; meshNode?: THREE.Object3D; meshNodeName?: string; convexHull?: boolean },
+    item: KhrShapeExtras & { shape?: KhrImplicitShape; meshNode?: THREE.Object3D; meshNodeName?: string; convexHull?: boolean },
     label: string,
   ): Record<string, unknown> => {
     const hasMesh = item.meshNode !== undefined || item.meshNodeName !== undefined;
     if (Number(item.shape !== undefined) + Number(hasMesh) !== 1 || (item.shape && item.convexHull !== undefined)) {
       throw new KhrValidationError(`exportKhrGlb: ${label} requires shape XOR meshNode`);
     }
-    if (item.shape) return { shape: intern(shapes, shapeMap, encodeShape(item.shape, label)) };
+    const { meshMode, compound, heightfield, voxelSize, borderRadius } = item;
+    const modes = [meshMode !== undefined, !!compound, !!heightfield, voxelSize !== undefined].filter(Boolean).length;
+    if (item.shape) {
+      if (modes || borderRadius !== undefined) throw new KhrValidationError(`${label} cannot mix mesh options with an implicit shape`);
+      return { shape: intern(shapes, shapeMap, encodeShape(item.shape, label)) };
+    }
     if (typeof item.convexHull !== "boolean") throw new KhrValidationError(`exportKhrGlb: ${label} requires boolean convexHull`);
-    return { node: resolveTarget(item.meshNode, item.meshNodeName, label).idx, convexHull: item.convexHull };
+    if (modes > 1 || (meshMode !== undefined && meshMode !== "convexMesh" && meshMode !== "convexDecomposition") ||
+        ((compound || meshMode === "convexMesh") && !item.convexHull) ||
+        ((heightfield || voxelSize !== undefined || meshMode === "convexDecomposition") && item.convexHull)) {
+      throw new KhrValidationError(`${label} has incompatible mesh options or convexHull flag`);
+    }
+    const geo: Record<string, unknown> = { node: resolveTarget(item.meshNode, item.meshNodeName, label).idx, convexHull: item.convexHull };
+    const khr3: KhrShapeExtras = {};
+    if (borderRadius !== undefined && borderRadius !== 0) {
+      if (!isPosNum(borderRadius) || heightfield || voxelSize !== undefined || meshMode === "convexDecomposition") {
+        throw new KhrValidationError(`exportKhrGlb: ${label} invalid borderRadius`);
+      }
+      khr3.borderRadius = borderRadius;
+    }
+    if (voxelSize !== undefined) {
+      const vs = typeof voxelSize === "number" ? [voxelSize, voxelSize, voxelSize] : voxelSize;
+      if (!Array.isArray(vs) || vs.length !== 3 || !vs.every(isPosNum)) throw new KhrValidationError(`exportKhrGlb: ${label} invalid voxelSize`);
+      khr3.voxelSize = voxelSize;
+    }
+    if (meshMode) khr3.meshMode = meshMode;
+    if (compound) khr3.compound = true;
+    if (heightfield) khr3.heightfield = true;
+    if (Object.keys(khr3).length) geo.extras = { khr3 };
+    return geo;
   };
 
   for (const spec of specs) {
