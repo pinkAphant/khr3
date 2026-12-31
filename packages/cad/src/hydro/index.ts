@@ -17,6 +17,7 @@ export {
     clipPolyhedron,
     sphereSubmerged,
     totalVolume,
+    equilibriumWaterline, submergedDiskFraction,
     type BuildCellsOptions,
     type HydroCell,
     type HydroShape,

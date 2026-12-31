@@ -876,3 +876,39 @@ export function cellSubmerged(
     if (cell.sphereRadius > 0) return sphereSubmerged(cell.sphereRadius, nx, ny, nz, d, out);
     return clipPolyhedron(cell.poly!, nx, ny, nz, d, out, scr);
 }
+
+/** Wetted disk area fraction under a plane. Depth is measured along its unit
+ * normal, positive below water. Alignment is the dot of disk and plane normals. */
+export function submergedDiskFraction(depth: number, radius: number, alignment = 0): number {
+    positive(radius, "Disk radius");
+    if (!Number.isFinite(depth) || !(Math.abs(alignment) <= 1 + 1e-12)) throw new RangeError("Invalid disk plane");
+    if (depth === 0) return 0.5;
+    const extent = radius * Math.sqrt(Math.max(0, 1 - alignment * alignment));
+    if (depth >= extent) return 1;
+    if (depth <= -extent) return 0;
+    const x = depth / extent;
+    return (Math.acos(-x) + x * Math.sqrt(1 - x * x)) / Math.PI;
+}
+
+/** Upright equilibrium plane in local Y for disjoint displacement cells. */
+export function equilibriumWaterline(cells: readonly HydroCell[], massKg: number, densityKgM3 = 1000): number {
+    const target = positive(massKg, "Mass") / positive(densityKgM3, "Fluid density");
+    if (!(target < totalVolume(cells))) throw new RangeError("Mass exceeds usable displacement");
+    let low = Infinity, high = -Infinity;
+    for (const cell of cells) {
+        low = Math.min(low, cell.offset[1]! - cell.radius);
+        high = Math.max(high, cell.offset[1]! + cell.radius);
+    }
+    const out = new Submerged();
+    for (let i = 0; i < 52; i++) {
+        const y = (low + high) / 2;
+        let volume = 0;
+        for (const cell of cells) {
+            const r = cell.rotation;
+            volume += cellSubmerged(cell, r[3]!, r[4]!, r[5]!, y - cell.offset[1]!, out).volume;
+        }
+        if (volume < target) low = y;
+        else high = y;
+    }
+    return (low + high) / 2;
+}

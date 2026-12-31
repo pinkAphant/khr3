@@ -48,3 +48,18 @@ test('isolated drawing libraries lower semantic glyphs into CAD at the requested
   assert.equal(radius, 0.2 * 1.15);
   assert.equal(createDrawingCompiler().expandEmojiMacrosToAscii('🔵'), '🔵');
 });
+
+import { buildCells, equilibriumWaterline, submergedDiskFraction } from '@khr3/cad/hydro';
+test('waterline accounts for mass, density and reserve displacement', () => {
+    const cells = buildCells([{shape:{type:'box',size:[1,2,1]}}]);
+    assert.ok(Math.abs(equilibriumWaterline(cells,500)+0.5)<1e-10);
+    assert.ok(Math.abs(equilibriumWaterline(cells,500,500))<1e-10);
+    assert.throws(()=>equilibriumWaterline(cells,2100),/displacement/);
+});
+test('inclined disk immersion uses the actual circular segment', () => {
+    assert.equal(submergedDiskFraction(0,1),0.5);
+    assert.equal(submergedDiskFraction(-0.1,1,1),0);
+    assert.equal(submergedDiskFraction(0.1,1,-1),1);
+    assert.ok(Math.abs(submergedDiskFraction(-1,2)-(1/3-Math.sqrt(3)/(4*Math.PI)))<1e-12);
+    assert.throws(()=>submergedDiskFraction(1,0));
+});
