@@ -21,14 +21,7 @@ import {
   Scene,
   Vector3,
 } from "three";
-import {
-  addSteinerInertia,
-  closedMeshComInertia,
-  eigenSymmetric3,
-  implicitUnitPrincipalInertia,
-  rotatePrincipalInertia,
-  type SymMat3,
-} from "./eigen3.js";
+import type RAPIER from "@pinkaphant/rapier3d-simd-compat";
 import { implicitMesh, implicitShapeMetrics, implicitVolume, validateImplicitShape } from "./implicit.js";
 import type {
   KhrCadColliderMaterial,
@@ -45,6 +38,54 @@ function isIdentityPose(pos?: Vec3, quat?: Quat): boolean {
   if (!quat) return true;
   const q = new Quaternion(quat[0], quat[1], quat[2], quat[3]).normalize();
   return Math.abs(q.w) >= 1 - 1e-12;
+}
+
+/** An initialized `@pinkaphant/rapier3d-simd-compat` module (after `await RAPIER.init()`). */
+export type KhrCadRapier = typeof RAPIER;
+
+type RapierColliderDesc = InstanceType<KhrCadRapier["ColliderDesc"]>;
+
+function rapierDescForShape(rapier: KhrCadRapier, shape: KhrCadColliderShape): RapierColliderDesc | null {
+  const D = rapier.ColliderDesc;
+  switch (shape.type) {
+    case "box":
+      return D.cuboid(shape.size[0] / 2, shape.size[1] / 2, shape.size[2] / 2);
+    case "sphere":
+      return D.ball(shape.radius);
+    case "capsule": {
+      const half = shape.height / 2;
+      return shape.radiusTop === shape.radiusBottom
+        ? D.capsule(half, shape.radiusTop)
+        : D.taperedCapsule(half, shape.radiusBottom, shape.radiusTop);
+    }
+    case "cylinder": {
+      const half = shape.height / 2;
+      if (shape.radiusTop === 0) return D.cone(half, shape.radiusBottom);
+      return shape.radiusTop === shape.radiusBottom
+        ? D.cylinder(half, shape.radiusTop)
+        : D.taperedCylinder(half, shape.radiusBottom, shape.radiusTop);
+    }
+    case "plane":
+      return null;
+    case "convexHull":
+      return D.convexHull(shape.vertices);
+    case "trimesh":
+      return D.trimesh(shape.vertices, shape.indices);
+  }
+}
+
+function geometryTrimesh(geometry: BufferGeometry): { vertices: Float32Array; indices: Uint32Array } {
+  const pos = geometry.getAttribute("position");
+  const vertices = new Float32Array(pos.count * 3);
+  for (let i = 0; i < pos.count; i++) {
+    vertices[i * 3] = pos.getX(i);
+    vertices[i * 3 + 1] = pos.getY(i);
+    vertices[i * 3 + 2] = pos.getZ(i);
+  }
+  const indices = geometry.index
+    ? Uint32Array.from(geometry.index.array)
+    : Uint32Array.from({ length: pos.count }, (_, i) => i);
+  return { vertices, indices };
 }
 
 function implicitPartCentroid(shape: KhrImplicitShape, pos?: Vec3, quat?: Quat): Vec3 {
@@ -325,7 +366,15 @@ export interface KhrAssetBuilder {
   toGlb(sceneExtras?: Record<string, unknown>): Promise<ArrayBuffer>;
 }
 
-export function createKhrAsset(name = "Asset"): KhrAssetBuilder {
+export interface KhrAssetOptions {
+  /**
+   * Initialized Rapier module. Required only for bodies that mix densities, so Rapier (parry + glamx)
+   * computes their exact compound inertia, which `KHR_physics_rigid_bodies` cannot express per collider.
+   */
+  rapier?: KhrCadRapier;
+}
+
+export function createKhrAsset(name = "Asset", assetOptions: KhrAssetOptions = {}): KhrAssetBuilder {
   const scene = new Scene();
   scene.name = name;
   const specs: KhrExportNodeSpec[] = [];
@@ -447,15 +496,20 @@ export function createKhrAsset(name = "Asset"): KhrAssetBuilder {
             let wx = 0,
               wy = 0,
               wz = 0;
-            const inertiaContributions: Array<{ m: number; c: Vec3; inertiaCom: SymMat3 }> = [];
+            const massColliders: Array<{
+              shape: KhrCadColliderShape;
+              density: number;
+              position?: Vec3;
+              quaternion?: Quat;
+            }> = [];
             let canDeriveInertia = true;
-            const addWeighted = (m: number, c: Vec3, inertiaCom?: SymMat3) => {
+            const addWeighted = (m: number, c: Vec3, collider?: (typeof massColliders)[number]) => {
               if (!(m > 0)) return;
               totalM += m;
               wx += m * c[0];
               wy += m * c[1];
               wz += m * c[2];
-              if (inertiaCom) inertiaContributions.push({ m, c, inertiaCom });
+              if (collider) massColliders.push(collider);
               else canDeriveInertia = false;
             };
             for (const s of solids) {
@@ -465,7 +519,10 @@ export function createKhrAsset(name = "Asset"): KhrAssetBuilder {
                 }
                 canDeriveInertia = false;
               } else {
-                addWeighted(s.mass, s.centerOfMass, closedMeshComInertia(s.geometry, s.mass, s.centerOfMass));
+                addWeighted(s.mass, s.centerOfMass, {
+                  shape: { type: "trimesh", ...geometryTrimesh(s.geometry) },
+                  density: s.mass / s.volume,
+                });
               }
             }
             for (const p of parts) {
@@ -476,17 +533,10 @@ export function createKhrAsset(name = "Asset"): KhrAssetBuilder {
                 }
                 canDeriveInertia = false;
               } else {
-                const m = implicitVolume(p.shape) * options.density;
-                const unitDiag = implicitUnitPrincipalInertia(p.shape);
-                const scaledDiag: Vec3 = [
-                  unitDiag[0] * options.density,
-                  unitDiag[1] * options.density,
-                  unitDiag[2] * options.density,
-                ];
                 addWeighted(
-                  m,
+                  implicitVolume(p.shape) * options.density,
                   implicitPartCentroid(p.shape, p.position, p.quaternion),
-                  rotatePrincipalInertia(scaledDiag, p.quaternion),
+                  { shape: p.shape, density: options.density, position: p.position, quaternion: p.quaternion },
                 );
               }
             }
@@ -505,13 +555,10 @@ export function createKhrAsset(name = "Asset"): KhrAssetBuilder {
                 }
                 canDeriveInertia = false;
               } else {
-                const m = implicitVolume(col.shape) * d;
-                const unitDiag = implicitUnitPrincipalInertia(col.shape);
-                const scaledDiag: Vec3 = [unitDiag[0] * d, unitDiag[1] * d, unitDiag[2] * d];
                 addWeighted(
-                  m,
+                  implicitVolume(col.shape) * d,
                   implicitPartCentroid(col.shape, col.localPosition, col.localQuaternion),
-                  rotatePrincipalInertia(scaledDiag, col.localQuaternion),
+                  { shape: col.shape, density: d, position: col.localPosition, quaternion: col.localQuaternion },
                 );
               }
             }
@@ -521,17 +568,38 @@ export function createKhrAsset(name = "Asset"): KhrAssetBuilder {
               const resolvedCom: Vec3 = base.centerOfMass ?? [wx / totalM, wy / totalM, wz / totalM];
               base.centerOfMass = resolvedCom;
               if (canDeriveInertia && base.inertiaDiagonal === undefined && base.inertiaOrientation === undefined) {
-                const acc: SymMat3 = [0, 0, 0, 0, 0, 0];
-                for (const item of inertiaContributions) {
-                  addSteinerInertia(acc, item.inertiaCom, item.m, item.c, resolvedCom);
+                const rapier = assetOptions.rapier;
+                if (!rapier) {
+                  throw new RangeError(
+                    `Body "${trimmed}" mixes densities; pass { rapier } (an initialized @pinkaphant/rapier3d-simd-compat) so Rapier computes its exact inertia`,
+                  );
                 }
-                const eig = eigenSymmetric3(acc[0], acc[1], acc[2], acc[3], acc[4], acc[5]);
-                base.inertiaDiagonal = [
-                  Math.max(0, eig.values[0] * massScale),
-                  Math.max(0, eig.values[1] * massScale),
-                  Math.max(0, eig.values[2] * massScale),
-                ];
-                base.inertiaOrientation = eig.quat;
+                // Rapier (parry mass properties + glamx eigen) builds the compound tensor and its principal frame.
+                const world = new rapier.World({ x: 0, y: 0, z: 0 });
+                try {
+                  const body = world.createRigidBody(rapier.RigidBodyDesc.dynamic());
+                  for (const mc of massColliders) {
+                    const desc = rapierDescForShape(rapier, mc.shape);
+                    if (!desc) continue;
+                    const [px, py, pz] = mc.position ?? [0, 0, 0];
+                    const [qx, qy, qz, qw] = mc.quaternion ?? [0, 0, 0, 1];
+                    world.createCollider(
+                      desc.setTranslation(px, py, pz).setRotation({ x: qx, y: qy, z: qz, w: qw }).setDensity(mc.density),
+                      body,
+                    );
+                  }
+                  body.recomputeMassPropertiesFromColliders();
+                  const pi = body.principalInertia();
+                  const q = body.principalInertiaLocalFrame();
+                  base.inertiaDiagonal = [
+                    Math.max(0, pi.x * massScale),
+                    Math.max(0, pi.y * massScale),
+                    Math.max(0, pi.z * massScale),
+                  ];
+                  base.inertiaOrientation = q.w < 0 ? [-q.x, -q.y, -q.z, -q.w] : [q.x, q.y, q.z, q.w];
+                } finally {
+                  world.free();
+                }
               }
             }
           } else if (base.mass === undefined) {

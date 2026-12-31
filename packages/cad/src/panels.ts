@@ -1,6 +1,5 @@
 import { BufferAttribute, BufferGeometry, type Material } from "three";
 import { ensureOutwardWinding } from "./diagnostics.js";
-import { eigenSymmetric3 } from "./eigen3.js";
 import { faceNormal, type KhrCadColliderMaterial, type KhrCadColliderSpec, type KhrCadSolidPayload, type ShellFace, type Vec3 } from "./types.js";
 
 export interface ControlSurface {
@@ -49,6 +48,43 @@ function solvePlaneOffset(planes: readonly Vec3[], minCos: number): Vec3 {
     const denom = Math.max(2 * minCos * minCos, 1 + c);
     return clampMiter(-(n0[0] + n1[0]) / denom, -(n0[1] + n1[1]) / denom, -(n0[2] + n1[2]) / denom);
   }
+  // Cluster nearly-parallel normals (tessellated or slightly warped faces along one crease)
+  // so rank-2 ridges reduce to the 2-plane bisector without tangential blow-up.
+  const distinct: Vec3[] = [];
+  const counts: number[] = [];
+  for (const [nx, ny, nz] of planes) {
+    let merged = false;
+    for (let i = 0; i < distinct.length; i++) {
+      const d = distinct[i]!;
+      if (d[0] * nx + d[1] * ny + d[2] * nz > 0.985) {
+        const w = counts[i]!;
+        const sx = d[0] * w + nx;
+        const sy = d[1] * w + ny;
+        const sz = d[2] * w + nz;
+        const len = Math.hypot(sx, sy, sz);
+        if (len > 1e-12) distinct[i] = [sx / len, sy / len, sz / len];
+        counts[i] = w + 1;
+        merged = true;
+        break;
+      }
+    }
+    if (!merged) {
+      distinct.push([nx, ny, nz]);
+      counts.push(1);
+    }
+  }
+  if (distinct.length === 1) {
+    const n = distinct[0]!;
+    return [-n[0], -n[1], -n[2]];
+  }
+  if (distinct.length === 2) {
+    const n0 = distinct[0]!,
+      n1 = distinct[1]!;
+    const c = n0[0] * n1[0] + n0[1] * n1[1] + n0[2] * n1[2];
+    const denom = Math.max(2 * minCos * minCos, 1 + c);
+    return clampMiter(-(n0[0] + n1[0]) / denom, -(n0[1] + n1[1]) / denom, -(n0[2] + n1[2]) / denom);
+  }
+
   let g00 = 0,
     g01 = 0,
     g02 = 0,
@@ -58,7 +94,7 @@ function solvePlaneOffset(planes: readonly Vec3[], minCos: number): Vec3 {
   let bx = 0,
     by = 0,
     bz = 0;
-  for (const [nx, ny, nz] of planes) {
+  for (const [nx, ny, nz] of distinct) {
     g00 += nx * nx;
     g01 += nx * ny;
     g02 += nx * nz;
@@ -69,25 +105,41 @@ function solvePlaneOffset(planes: readonly Vec3[], minCos: number): Vec3 {
     by -= ny;
     bz -= nz;
   }
-  const { values: ev, vectors: vecs } = eigenSymmetric3(g00, g01, g02, g11, g12, g22);
+  // Full-rank corner: solve the 3x3 normal equations G o = b directly (Cramer's rule).
   const trace = g00 + g11 + g22;
-  const rankTol = 1e-2 * Math.max(1e-12, trace);
-  let ox = 0,
-    oy = 0,
-    oz = 0;
-  let usedModes = 0;
-  for (let k = 0; k < 3; k++) {
-    const lam = ev[k]!;
-    if (!(lam > rankTol)) continue;
-    const v = vecs[k]!;
-    const coeff = (v[0] * bx + v[1] * by + v[2] * bz) / lam;
-    ox += coeff * v[0];
-    oy += coeff * v[1];
-    oz += coeff * v[2];
-    usedModes++;
+  const c00 = g11 * g22 - g12 * g12;
+  const c01 = g02 * g12 - g01 * g22;
+  const c02 = g01 * g12 - g02 * g11;
+  const c11 = g00 * g22 - g02 * g02;
+  const c12 = g01 * g02 - g00 * g12;
+  const c22 = g00 * g11 - g01 * g01;
+  const det = g00 * c00 + g01 * c01 + g02 * c02;
+  if (det > 1e-4 * trace * trace * trace) {
+    return clampMiter(
+      (c00 * bx + c01 * by + c02 * bz) / det,
+      (c01 * bx + c11 * by + c12 * bz) / det,
+      (c02 * bx + c12 * by + c22 * bz) / det,
+    );
   }
-  if (usedModes > 0) {
-    return clampMiter(ox, oy, oz);
+  // Rank-2 fan of >= 3 distinct planes sharing an edge: bisect the two most-opposed planes.
+  let bestA = distinct[0]!,
+    bestB = distinct[1]!,
+    minDot = Infinity;
+  for (let i = 0; i < distinct.length; i++) {
+    for (let j = i + 1; j < distinct.length; j++) {
+      const a = distinct[i]!,
+        b = distinct[j]!;
+      const dot = a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+      if (dot < minDot) {
+        minDot = dot;
+        bestA = a;
+        bestB = b;
+      }
+    }
+  }
+  if (minDot > -0.98) {
+    const denom = Math.max(2 * minCos * minCos, 1 + minDot);
+    return clampMiter(-(bestA[0] + bestB[0]) / denom, -(bestA[1] + bestB[1]) / denom, -(bestA[2] + bestB[2]) / denom);
   }
   let sx = 0,
     sy = 0,

@@ -1,6 +1,7 @@
 import type { KhrParsedAsset } from "./types.js";
 import { KhrScene } from "./KhrGlb.js";
 import { useAfterPhysicsStep, useRapier } from "@pinkaphant/react-three-rapier";
+import RAPIER from "@pinkaphant/rapier3d-simd-compat";
 import { type ThreeElements, type ThreeEvent, useFrame, useThree } from "@react-three/fiber";
 import { type ReactNode, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
@@ -481,7 +482,7 @@ export function KhrCad({
 
   const compileResult = useMemo(() => {
     try {
-      const next = compileCadDocument(document, stableValues);
+      const next = compileCadDocument(document, stableValues, { rapier: RAPIER });
       lastValidCompiledRef.current = next;
       return { compiled: next, error: null as Error | null };
     } catch (err) {

@@ -5,6 +5,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { act, createElement, StrictMode } from "react";
 import * as THREE from "three";
+import RAPIER from "@pinkaphant/rapier3d-simd-compat";
 import { mount, parseKhrGlb, physics, Stepper } from "../../r3f/test/helpers/r3f.mjs";
 import * as cadPkg from "../dist/index.js";
 import {
@@ -104,7 +105,7 @@ const HINGED_CHEST_DOC = {
   ],
 };
 
-test("cad 1: headless @khr3/cad has zero React/Rapier/DOM imports, and @khr3/r3f KhrCad avoids @react-three/drei", () => {
+test("cad 1: headless @khr3/cad has zero React/DOM imports, and @khr3/r3f KhrCad avoids @react-three/drei", () => {
   assert.equal(typeof cadPkg.compileCadDocument, "function");
   assert.equal(typeof KhrCad, "function");
 
@@ -115,7 +116,6 @@ test("cad 1: headless @khr3/cad has zero React/Rapier/DOM imports, and @khr3/r3f
     assert.ok(!code.includes('"react"'), `headless ${entry} must not import react`);
     assert.ok(!code.includes("@react-three/"), `headless ${entry} must not import @react-three/*`);
     assert.ok(!code.includes("@khr3/r3f"), `headless ${entry} must not import @khr3/r3f`);
-    assert.ok(!code.includes("rapier"), `headless ${entry} must not reference rapier`);
   }
 
   const r3fCadPath = path.join(__dirname, "../../r3f/dist/KhrCad.js");
@@ -669,7 +669,7 @@ test("cad 6: rank-2 curved-crease miters, Steiner mixed-density inertia tensor, 
   // 2. Mixed-density compound body (heavy steel off-center solid + light wood counterweight + off-axis rotation)
   //    must derive exact Steiner parallel-axis inertiaDiagonal & inertiaOrientation matching analytic moments
   const s45 = Math.SQRT1_2;
-  const mixedAsset = cadPkg.createKhrAsset("MixedDensitySteiner");
+  const mixedAsset = cadPkg.createKhrAsset("MixedDensitySteiner", { rapier: RAPIER });
   const hollowSteel = hollowBoxSolid({
     name: "SteelTub",
     size: [0.4, 0.3, 0.5],
@@ -1191,7 +1191,7 @@ test("cad 10: explicit mass scales mixed-density inertia tensor and nested mirro
 
   // Mixed-density body with explicit mass = 10 kg must have inertia scaled by (10 / rawTotalMass)
   const makeMixed = (explicitMass) => {
-    const b = cadPkg.createKhrAsset("MixedMassTest");
+    const b = cadPkg.createKhrAsset("MixedMassTest", { rapier: RAPIER });
     b.addBody("Core", {
       motion: explicitMass !== undefined ? { mass: explicitMass } : "dynamic",
       density: 1000,

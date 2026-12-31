@@ -38,7 +38,8 @@
     "@khr3/core": "^0.31.0"
   },
   "peerDependencies": {
-    "three": ">=0.185.0"
+    "three": ">=0.185.0",
+    "@pinkaphant/rapier3d-simd-compat": ">=0.21.4"
   },
   "keywords": [
     "cad",
@@ -47,5 +48,10 @@
     "khr_physics_rigid_bodies",
     "khr_implicit_shapes",
     "threejs"
-  ]
+  ],
+  "peerDependenciesMeta": {
+    "@pinkaphant/rapier3d-simd-compat": {
+      "optional": true
+    }
+  }
 }

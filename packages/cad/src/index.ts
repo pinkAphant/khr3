@@ -17,15 +17,6 @@ export {
   type GeometryDiagnostics,
 } from "./diagnostics.js";
 export {
-  addSteinerInertia,
-  closedMeshComInertia,
-  eigenSymmetric3,
-  implicitUnitPrincipalInertia,
-  rotatePrincipalInertia,
-  type Eigen3Result,
-  type SymMat3,
-} from "./eigen3.js";
-export {
   declarePrimitive,
   implicitCollider,
   implicitGeometry,

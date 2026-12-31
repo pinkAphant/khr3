@@ -1,6 +1,6 @@
 import type { KhrExportNodeFields, KhrExportNodeSpec, KhrImplicitShape, KhrJointDriveSpec, KhrParsedAsset } from "@khr3/core";
 import { Box3, MeshStandardMaterial, type Object3D, Quaternion, type Scene, Vector3 } from "three";
-import { createKhrAsset, type KhrAssetPartSpec } from "./assembly.js";
+import { createKhrAsset, type KhrAssetOptions, type KhrAssetPartSpec } from "./assembly.js";
 import { cadValue, type CadParamDescriptor, normalizeJointAxis } from "./authoring.js";
 import { displaceGeometry, gearProfile, twistGeometry } from "./deform.js";
 import { hollowBoxSolid } from "./hollowBox.js";
@@ -862,12 +862,13 @@ function resolveJointAnchor(
 export function compileCadDocument(
   document: KhrCadDocument,
   overrides: Readonly<Record<string, number>> = {},
+  assetOptions: KhrAssetOptions = {},
 ): CompiledCadDocument {
   if (!document || typeof document.name !== "string" || !document.name.trim()) {
     throw new RangeError("KhrCadDocument requires a non-empty name");
   }
   const values = resolveCadParams(document, overrides);
-  const builder = createKhrAsset(document.name);
+  const builder = createKhrAsset(document.name, assetOptions);
 
   // Precompute shared mitered control surfaces
   const surfaces = new Map<string, ControlSurface>();
