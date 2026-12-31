@@ -614,6 +614,7 @@ export function scanGlbChunks(source: ArrayBuffer | ArrayBufferView, jsonLen: nu
     let offset = 20 + jsonLen;
     let chunkIndex = 1;
     let binChunkLength: number | undefined;
+    let binBytes: Uint8Array | undefined;
     while (offset < byteLength) {
         if (offset + 8 > byteLength) throw new KhrValidationError("Truncated GLB chunk header");
         const chunkLength = dv.getUint32(offset, true);
@@ -627,11 +628,12 @@ export function scanGlbChunks(source: ArrayBuffer | ArrayBufferView, jsonLen: nu
             if (binChunkLength !== undefined) issues.push("GLB contains duplicate BIN chunks");
             else if (chunkIndex !== 1) issues.push("GLB BIN chunk must immediately follow the JSON chunk");
             binChunkLength = chunkLength;
+            binBytes = new Uint8Array(buf, off + offset + 8, chunkLength);
         }
         offset += 8 + chunkLength;
         chunkIndex++;
     }
-    return { issues, binChunkLength, trailingOffset: 20 + jsonLen };
+    return { issues, binChunkLength, binBytes, trailingOffset: 20 + jsonLen };
 }
 
 function readGlbChunks(source: ArrayBuffer | ArrayBufferView) {
@@ -1147,4 +1149,667 @@ export function validateRawGlbJointReferences(buffer: ArrayBuffer): string[] {
         errors.push(`Invalid GLB JSON: ${err instanceof Error ? err.message : String(err)}`);
     }
     return errors;
+}
+
+export interface JointGraphNode {
+  name?: string;
+  extensions?: Record<string, unknown>;
+}
+
+interface JointReference {
+  joint?: number;
+  connectedNode?: number;
+}
+
+function jointOf(node: JointGraphNode | undefined): JointReference | undefined {
+  const physics = node?.extensions?.KHR_physics_rigid_bodies as
+    | { joint?: JointReference }
+    | undefined;
+  return physics?.joint;
+}
+
+export function validateJointGraph(nodes: readonly JointGraphNode[]): string[] {
+  const errors: string[] = [];
+  const parents = new Map<number, number>();
+  const nameCounts = new Map<string, number>();
+  nodes.forEach((node) => {
+    if (node.name) nameCounts.set(node.name, (nameCounts.get(node.name) ?? 0) + 1);
+  });
+
+  nodes.forEach((node, index) => {
+    const joint = jointOf(node);
+    if (!joint) return;
+    const connected = joint.connectedNode;
+    if (
+      typeof connected !== "number" ||
+      !Number.isInteger(connected) ||
+      connected < 0 ||
+      connected >= nodes.length
+    ) {
+      errors.push(
+        `Node[${index}] "${node.name ?? ""}" joint has invalid connectedNode ${String(connected)} (expected integer in [0, ${nodes.length - 1}])`,
+      );
+      return;
+    }
+    if (connected === index) {
+      errors.push(`Node[${index}] "${node.name ?? ""}" joint cannot connect to itself`);
+    }
+    parents.set(index, connected);
+    if (node.name && (nameCounts.get(node.name) ?? 0) > 1) {
+      errors.push(`Joint node "${node.name}" is ambiguous because its name is duplicated`);
+    }
+    const targetName = nodes[connected]?.name;
+    if (targetName && (nameCounts.get(targetName) ?? 0) > 1) {
+      errors.push(`Joint target "${targetName}" is ambiguous because its name is duplicated`);
+    }
+  });
+
+  const visited = new Set<number>();
+  for (const start of parents.keys()) {
+    if (visited.has(start)) continue;
+    const path = new Set<number>();
+    const chain: number[] = [];
+    let current: number | undefined = start;
+    while (current !== undefined && !visited.has(current)) {
+      if (path.has(current)) {
+        errors.push(`Joint graph contains a cycle involving Node[${current}] "${nodes[current]?.name ?? ""}"`);
+        break;
+      }
+      path.add(current);
+      chain.push(current);
+      current = parents.get(current);
+    }
+    chain.forEach((index) => visited.add(index));
+  }
+  return [...new Set(errors)];
+}
+
+export interface GlbValidationReport {
+  valid: boolean;
+  errors: string[];
+  warnings: string[];
+  stats: {
+    byteSize: number;
+    nodes: number;
+    meshes: number;
+    triangles: number;
+    joints: number;
+    shapes: number;
+    textures: number;
+  };
+}
+
+export interface GlbValidationOptions {
+  /**
+   * When true, intra-mesh 3D triangle-triangle intersections fail validation (`errors`)
+   * instead of emitting `warnings`.
+   */
+  failOnSelfIntersection?: boolean;
+}
+
+interface ExtractedValidationTri {
+  triIdx: number;
+  ax: number;
+  ay: number;
+  az: number;
+  bx: number;
+  by: number;
+  bz: number;
+  cx: number;
+  cy: number;
+  cz: number;
+  unx: number;
+  uny: number;
+  unz: number;
+  planeD: number;
+  minX: number;
+  minY: number;
+  minZ: number;
+  maxX: number;
+  maxY: number;
+  maxZ: number;
+  k0: string;
+  k1: string;
+  k2: string;
+}
+
+function edgeStrictlyPiercesTri(
+  px: number,
+  py: number,
+  pz: number,
+  qx: number,
+  qy: number,
+  qz: number,
+  tri: ExtractedValidationTri,
+  planeEps: number,
+  baryMargin: number,
+): boolean {
+  const dp = px * tri.unx + py * tri.uny + pz * tri.unz - tri.planeD;
+  const dq = qx * tri.unx + qy * tri.uny + qz * tri.unz - tri.planeD;
+  if (Math.abs(dp) <= planeEps || Math.abs(dq) <= planeEps || dp * dq >= 0) {
+    return false;
+  }
+  const t = dp / (dp - dq);
+  const ix = px + (qx - px) * t;
+  const iy = py + (qy - py) * t;
+  const iz = pz + (qz - pz) * t;
+
+  const v0x = tri.bx - tri.ax;
+  const v0y = tri.by - tri.ay;
+  const v0z = tri.bz - tri.az;
+  const v1x = tri.cx - tri.ax;
+  const v1y = tri.cy - tri.ay;
+  const v1z = tri.cz - tri.az;
+  const v2x = ix - tri.ax;
+  const v2y = iy - tri.ay;
+  const v2z = iz - tri.az;
+
+  const d00 = v0x * v0x + v0y * v0y + v0z * v0z;
+  const d01 = v0x * v1x + v0y * v1y + v0z * v1z;
+  const d11 = v1x * v1x + v1y * v1y + v1z * v1z;
+  const d20 = v2x * v0x + v2y * v0y + v2z * v0z;
+  const d21 = v2x * v1x + v2y * v1y + v2z * v1z;
+  const denom = d00 * d11 - d01 * d01;
+  if (Math.abs(denom) <= 1e-20) return false;
+
+  const invDenom = 1.0 / denom;
+  const v = (d11 * d20 - d01 * d21) * invDenom;
+  const w = (d00 * d21 - d01 * d20) * invDenom;
+  const u = 1.0 - v - w;
+  return u > baryMargin && v > baryMargin && w > baryMargin;
+}
+
+function anyEdgePiercesTri(
+  src: ExtractedValidationTri,
+  dst: ExtractedValidationTri,
+  planeEps: number,
+  baryMargin: number,
+): boolean {
+  return (
+    edgeStrictlyPiercesTri(src.ax, src.ay, src.az, src.bx, src.by, src.bz, dst, planeEps, baryMargin) ||
+    edgeStrictlyPiercesTri(src.bx, src.by, src.bz, src.cx, src.cy, src.cz, dst, planeEps, baryMargin) ||
+    edgeStrictlyPiercesTri(src.cx, src.cy, src.cz, src.ax, src.ay, src.az, dst, planeEps, baryMargin)
+  );
+}
+
+function trianglesProperlySelfIntersect(
+  a: ExtractedValidationTri,
+  b: ExtractedValidationTri,
+  planeEps: number,
+): boolean {
+  if (
+    a.maxX < b.minX - planeEps ||
+    a.minX > b.maxX + planeEps ||
+    a.maxY < b.minY - planeEps ||
+    a.minY > b.maxY + planeEps ||
+    a.maxZ < b.minZ - planeEps ||
+    a.minZ > b.maxZ + planeEps
+  ) {
+    return false;
+  }
+  if (
+    a.k0 === b.k0 ||
+    a.k0 === b.k1 ||
+    a.k0 === b.k2 ||
+    a.k1 === b.k0 ||
+    a.k1 === b.k1 ||
+    a.k1 === b.k2 ||
+    a.k2 === b.k0 ||
+    a.k2 === b.k1 ||
+    a.k2 === b.k2
+  ) {
+    return false;
+  }
+  if (anyEdgePiercesTri(a, b, planeEps, 1e-4) || anyEdgePiercesTri(b, a, planeEps, 1e-4)) {
+    return true;
+  }
+  return anyEdgePiercesTri(a, b, planeEps, -1e-5) && anyEdgePiercesTri(b, a, planeEps, -1e-5);
+}
+
+/**
+ * Khronos glTF 2.0 + KHR_physics_rigid_bodies + KHR_implicit_shapes binary validator.
+ * Includes mesh integrity and single-parent assembly checks for CAD interchange.
+ */
+export function validateGlbBinary(
+  buffer: ArrayBuffer | ArrayBufferView,
+  options?: GlbValidationOptions,
+): GlbValidationReport {
+  const errors: string[] = [];
+  const warnings: string[] = [];
+
+  const stats = {
+    byteSize: buffer.byteLength,
+    nodes: 0,
+    meshes: 0,
+    triangles: 0,
+    joints: 0,
+    shapes: 0,
+    textures: 0,
+  };
+
+  let gltf: GltfRootJson;
+  let binBytes: Uint8Array | undefined;
+  try {
+    const chunks = readGlbChunks(buffer);
+    binBytes = chunks.binBytes;
+    const khrResult = validateDocument(chunks.gltf, chunks.binChunkLength, chunks.issues);
+    errors.push(...khrResult.issues);
+    gltf = khrResult.gltf as GltfRootJson;
+  } catch (e) {
+    return {
+      valid: false,
+      errors: [e instanceof Error ? e.message : String(e)],
+      warnings,
+      stats,
+    };
+  }
+
+  const nodes = gltf.nodes ?? [];
+  const meshes = gltf.meshes ?? [];
+  const accessors = gltf.accessors ?? [];
+  const bufferViews = gltf.bufferViews ?? [];
+  const implicitExt = gltf.extensions?.KHR_implicit_shapes as { shapes?: unknown[] } | undefined;
+  const physExt = gltf.extensions?.KHR_physics_rigid_bodies as { physicsJoints?: unknown[] } | undefined;
+
+  stats.nodes = nodes.length;
+  stats.meshes = meshes.length;
+  stats.textures = (gltf.textures ?? []).length;
+  stats.shapes = implicitExt?.shapes?.length ?? 0;
+  stats.joints = physExt?.physicsJoints?.length ?? 0;
+
+  // Validate mesh primitives, accessors, triangles, unit normals, duplicate faces, and self-intersections
+  let nonUnitNormalCount = 0;
+  let nanVertexCount = 0;
+  let outOfBoundsIndexCount = 0;
+  let degenerateTriCount = 0;
+  let duplicateTriCount = 0;
+  let selfIntersectingPairCount = 0;
+  const degenerateDetails: string[] = [];
+  const duplicateDetails: string[] = [];
+  const selfIntersectDetails: string[] = [];
+
+  for (let mIdx = 0; mIdx < meshes.length; mIdx++) {
+    const mesh = meshes[mIdx]!;
+    const meshLabel = `Mesh[${mIdx}] "${mesh.name ?? "unnamed"}"`;
+    for (let pIdx = 0; pIdx < mesh.primitives.length; pIdx++) {
+      const prim = mesh.primitives[pIdx]!;
+      if (prim.mode !== undefined && prim.mode !== 4) continue;
+      const posIdx = prim.attributes.POSITION;
+      const normIdx = prim.attributes.NORMAL;
+      if (posIdx === undefined) {
+        errors.push(`${meshLabel} prim[${pIdx}] missing POSITION attribute`);
+        continue;
+      }
+      const posAcc = accessors[posIdx];
+      if (!posAcc) {
+        errors.push(`Out-of-bounds POSITION accessor ${posIdx}`);
+        continue;
+      }
+      if (posAcc.componentType !== 5126 || posAcc.type !== "VEC3") {
+        errors.push(
+          `${meshLabel} prim[${pIdx}] POSITION accessor ${posIdx} must be VEC3 FLOAT (5126), got ${posAcc.type}/${posAcc.componentType}`,
+        );
+        continue;
+      }
+
+      if (prim.indices !== undefined) {
+        const idxAcc = accessors[prim.indices];
+        if (!idxAcc) {
+          errors.push(`Out-of-bounds indices accessor ${prim.indices}`);
+          continue;
+        }
+        if (
+          idxAcc.componentType !== 5121 &&
+          idxAcc.componentType !== 5123 &&
+          idxAcc.componentType !== 5125
+        ) {
+          errors.push(
+            `${meshLabel} prim[${pIdx}] indices accessor ${prim.indices} has invalid componentType ${idxAcc.componentType}`,
+          );
+          continue;
+        }
+        stats.triangles += Math.floor(idxAcc.count / 3);
+      } else {
+        stats.triangles += Math.floor(posAcc.count / 3);
+      }
+
+      if (binBytes && posAcc.bufferView !== undefined) {
+        const bv = bufferViews[posAcc.bufferView];
+        if (!bv) {
+          errors.push(`Out-of-bounds bufferView ${posAcc.bufferView} on POSITION accessor ${posIdx}`);
+          continue;
+        }
+        const byteOff = (bv.byteOffset ?? 0) + (posAcc.byteOffset ?? 0);
+        const stride = bv.byteStride ?? 12;
+        const dv = new DataView(binBytes.buffer, binBytes.byteOffset, binBytes.byteLength);
+
+        let minX = Infinity;
+        let minY = Infinity;
+        let minZ = Infinity;
+        let maxX = -Infinity;
+        let maxY = -Infinity;
+        let maxZ = -Infinity;
+
+        for (let i = 0; i < posAcc.count; i++) {
+          const o = byteOff + i * stride;
+          if (o + 12 > binBytes.byteLength) {
+            errors.push(`POSITION accessor ${posIdx} exceeds BIN chunk bounds`);
+            break;
+          }
+          const x = dv.getFloat32(o, true);
+          const y = dv.getFloat32(o + 4, true);
+          const z = dv.getFloat32(o + 8, true);
+          if (!Number.isFinite(x) || !Number.isFinite(y) || !Number.isFinite(z)) {
+            nanVertexCount++;
+          } else {
+            if (x < minX) minX = x;
+            if (y < minY) minY = y;
+            if (z < minZ) minZ = z;
+            if (x > maxX) maxX = x;
+            if (y > maxY) maxY = y;
+            if (z > maxZ) maxZ = z;
+          }
+        }
+
+        const hasValidBounds = Number.isFinite(minX) && Number.isFinite(maxX);
+        const diagSq = hasValidBounds
+          ? (maxX - minX) ** 2 + (maxY - minY) ** 2 + (maxZ - minZ) ** 2
+          : 1.0;
+        const diag = Math.sqrt(Math.max(1e-12, diagSq));
+        const areaTwiceEps = Math.max(1e-12, diagSq * 1e-11);
+        const quantScale = 1.0 / Math.max(1e-7, diag * 1e-5);
+        const planeEps = Math.max(1e-7, diag * 1e-5);
+
+        const seenOrientedFaceKeys = new Set<string>();
+        const seenUnorientedFaceKeys = new Set<string>();
+        const extractedTris: ExtractedValidationTri[] = [];
+
+        const quantKey = (x: number, y: number, z: number): string =>
+          `${Math.round(x * quantScale)},${Math.round(y * quantScale)},${Math.round(z * quantScale)}`;
+
+        const checkTri = (triIdx: number, i0: number, i1: number, i2: number): void => {
+          if (
+            i0 < 0 ||
+            i1 < 0 ||
+            i2 < 0 ||
+            i0 >= posAcc.count ||
+            i1 >= posAcc.count ||
+            i2 >= posAcc.count
+          ) {
+            outOfBoundsIndexCount++;
+            return;
+          }
+          if (i0 === i1 || i1 === i2 || i2 === i0) {
+            degenerateTriCount++;
+            if (degenerateDetails.length < 4) {
+              degenerateDetails.push(
+                `${meshLabel} prim[${pIdx}] tri[${triIdx}] repeated index (${i0},${i1},${i2})`,
+              );
+            }
+            return;
+          }
+          const o0 = byteOff + i0 * stride;
+          const o1 = byteOff + i1 * stride;
+          const o2 = byteOff + i2 * stride;
+          if (
+            o0 + 12 > binBytes!.byteLength ||
+            o1 + 12 > binBytes!.byteLength ||
+            o2 + 12 > binBytes!.byteLength
+          ) {
+            outOfBoundsIndexCount++;
+            return;
+          }
+          const ax = dv.getFloat32(o0, true);
+          const ay = dv.getFloat32(o0 + 4, true);
+          const az = dv.getFloat32(o0 + 8, true);
+          const bx = dv.getFloat32(o1, true);
+          const by = dv.getFloat32(o1 + 4, true);
+          const bz = dv.getFloat32(o1 + 8, true);
+          const cx = dv.getFloat32(o2, true);
+          const cy = dv.getFloat32(o2 + 4, true);
+          const cz = dv.getFloat32(o2 + 8, true);
+
+          const e1x = bx - ax;
+          const e1y = by - ay;
+          const e1z = bz - az;
+          const e2x = cx - ax;
+          const e2y = cy - ay;
+          const e2z = cz - az;
+
+          const nx = e1y * e2z - e1z * e2y;
+          const ny = e1z * e2x - e1x * e2z;
+          const nz = e1x * e2y - e1y * e2x;
+          const crossLen = Math.sqrt(nx * nx + ny * ny + nz * nz);
+          if (!Number.isFinite(crossLen) || crossLen <= areaTwiceEps) {
+            degenerateTriCount++;
+            if (degenerateDetails.length < 4) {
+              degenerateDetails.push(`${meshLabel} prim[${pIdx}] tri[${triIdx}] zero area`);
+            }
+            return;
+          }
+
+          const k0 = quantKey(ax, ay, az);
+          const k1 = quantKey(bx, by, bz);
+          const k2 = quantKey(cx, cy, cz);
+
+          const orientedKey =
+            k0 <= k1 && k0 <= k2
+              ? `${k0}|${k1}|${k2}`
+              : k1 <= k0 && k1 <= k2
+                ? `${k1}|${k2}|${k0}`
+                : `${k2}|${k0}|${k1}`;
+          const sorted = [k0, k1, k2].sort();
+          const unorientedKey = `${sorted[0]}|${sorted[1]}|${sorted[2]}`;
+
+          if (seenOrientedFaceKeys.has(orientedKey)) {
+            duplicateTriCount++;
+            if (duplicateDetails.length < 4) {
+              duplicateDetails.push(`${meshLabel} prim[${pIdx}] tri[${triIdx}] duplicate coincident face`);
+            }
+            return;
+          }
+          seenOrientedFaceKeys.add(orientedKey);
+
+          if (seenUnorientedFaceKeys.has(unorientedKey) && options?.failOnSelfIntersection) {
+            duplicateTriCount++;
+            if (duplicateDetails.length < 4) {
+              duplicateDetails.push(`${meshLabel} prim[${pIdx}] tri[${triIdx}] opposite-winding coincident face`);
+            }
+            return;
+          }
+          seenUnorientedFaceKeys.add(unorientedKey);
+
+          const invCross = 1.0 / crossLen;
+          const unx = nx * invCross;
+          const uny = ny * invCross;
+          const unz = nz * invCross;
+          extractedTris.push({
+            triIdx,
+            ax,
+            ay,
+            az,
+            bx,
+            by,
+            bz,
+            cx,
+            cy,
+            cz,
+            unx,
+            uny,
+            unz,
+            planeD: unx * ax + uny * ay + unz * az,
+            minX: Math.min(ax, bx, cx),
+            minY: Math.min(ay, by, cy),
+            minZ: Math.min(az, bz, cz),
+            maxX: Math.max(ax, bx, cx),
+            maxY: Math.max(ay, by, cy),
+            maxZ: Math.max(az, bz, cz),
+            k0,
+            k1,
+            k2,
+          });
+        };
+
+        if (prim.indices !== undefined) {
+          const idxAcc = accessors[prim.indices];
+          if (idxAcc && idxAcc.bufferView !== undefined) {
+            const ibv = bufferViews[idxAcc.bufferView];
+            if (ibv) {
+              const iByteOff = (ibv.byteOffset ?? 0) + (idxAcc.byteOffset ?? 0);
+              const elemBytes =
+                idxAcc.componentType === 5121 ? 1 : idxAcc.componentType === 5123 ? 2 : 4;
+              const iStride = ibv.byteStride ?? elemBytes;
+              const readIdx = (k: number): number => {
+                const io = iByteOff + k * iStride;
+                if (io + elemBytes > binBytes!.byteLength) return -1;
+                if (idxAcc.componentType === 5121) return dv.getUint8(io);
+                if (idxAcc.componentType === 5123) return dv.getUint16(io, true);
+                return dv.getUint32(io, true);
+              };
+              const triTotal = Math.floor(idxAcc.count / 3);
+              for (let t = 0; t < triTotal; t++) {
+                checkTri(t, readIdx(t * 3), readIdx(t * 3 + 1), readIdx(t * 3 + 2));
+              }
+            }
+          }
+        } else {
+          const triTotal = Math.floor(posAcc.count / 3);
+          for (let t = 0; t < triTotal; t++) {
+            checkTri(t, t * 3, t * 3 + 1, t * 3 + 2);
+          }
+        }
+
+        if (hasValidBounds && extractedTris.length >= 2 && extractedTris.length <= 12000) {
+          const G = 12;
+          const spanX = Math.max(1e-6, maxX - minX);
+          const spanY = Math.max(1e-6, maxY - minY);
+          const spanZ = Math.max(1e-6, maxZ - minZ);
+          const buckets = new Map<number, number[]>();
+
+          const clampCell = (v: number, lo: number, span: number): number =>
+            Math.max(0, Math.min(G - 1, Math.floor(((v - lo) / span) * G)));
+
+          for (let idx = 0; idx < extractedTris.length; idx++) {
+            const tr = extractedTris[idx]!;
+            const x0 = clampCell(tr.minX, minX, spanX);
+            const x1 = clampCell(tr.maxX, minX, spanX);
+            const y0 = clampCell(tr.minY, minY, spanY);
+            const y1 = clampCell(tr.maxY, minY, spanY);
+            const z0 = clampCell(tr.minZ, minZ, spanZ);
+            const z1 = clampCell(tr.maxZ, minZ, spanZ);
+            for (let gx = x0; gx <= x1; gx++) {
+              for (let gy = y0; gy <= y1; gy++) {
+                for (let gz = z0; gz <= z1; gz++) {
+                  const key = (gx * G + gy) * G + gz;
+                  let list = buckets.get(key);
+                  if (!list) {
+                    list = [];
+                    buckets.set(key, list);
+                  }
+                  list.push(idx);
+                }
+              }
+            }
+          }
+
+          const nTris = extractedTris.length;
+          const testedPairs = new Set<number>();
+          buckets.forEach((list) => {
+            if (list.length < 2) return;
+            for (let i = 0; i < list.length; i++) {
+              const aIdx = list[i]!;
+              for (let j = i + 1; j < list.length; j++) {
+                const bIdx = list[j]!;
+                const lo = aIdx < bIdx ? aIdx : bIdx;
+                const hi = aIdx < bIdx ? bIdx : aIdx;
+                const pairKey = lo * nTris + hi;
+                if (testedPairs.has(pairKey)) continue;
+                testedPairs.add(pairKey);
+
+                const triA = extractedTris[lo]!;
+                const triB = extractedTris[hi]!;
+                if (trianglesProperlySelfIntersect(triA, triB, planeEps)) {
+                  selfIntersectingPairCount++;
+                  if (selfIntersectDetails.length < 4) {
+                    selfIntersectDetails.push(
+                      `${meshLabel} prim[${pIdx}] tri[${triA.triIdx}]x[${triB.triIdx}]`,
+                    );
+                  }
+                }
+              }
+            }
+          });
+        }
+      }
+
+      if (normIdx !== undefined) {
+        const normAcc = accessors[normIdx];
+        if (!normAcc) {
+          errors.push(`Out-of-bounds NORMAL accessor ${normIdx}`);
+        } else if (normAcc.componentType !== 5126 || normAcc.type !== "VEC3") {
+          errors.push(
+            `${meshLabel} prim[${pIdx}] NORMAL accessor ${normIdx} must be VEC3 FLOAT (5126), got ${normAcc.type}/${normAcc.componentType}`,
+          );
+        } else if (binBytes && normAcc.bufferView !== undefined) {
+          const bv = bufferViews[normAcc.bufferView];
+          if (bv) {
+            const byteOff = (bv.byteOffset ?? 0) + (normAcc.byteOffset ?? 0);
+            const stride = bv.byteStride ?? 12;
+            const dv = new DataView(binBytes.buffer, binBytes.byteOffset, binBytes.byteLength);
+            for (let i = 0; i < normAcc.count; i++) {
+              const o = byteOff + i * stride;
+              if (o + 12 > binBytes.byteLength) break;
+              const nx = dv.getFloat32(o, true);
+              const ny = dv.getFloat32(o + 4, true);
+              const nz = dv.getFloat32(o + 8, true);
+              const len = Math.sqrt(nx * nx + ny * ny + nz * nz);
+              if (!Number.isFinite(len) || Math.abs(len - 1.0) > 0.02) {
+                nonUnitNormalCount++;
+              }
+            }
+          }
+        }
+      }
+
+      if (prim.attributes.TEXCOORD_0 === undefined) {
+        warnings.push(`${meshLabel} prim[${pIdx}] missing TEXCOORD_0`);
+      }
+    }
+  }
+
+  if (nanVertexCount > 0) errors.push(`${nanVertexCount} non-finite (NaN/Inf) vertex positions found`);
+  if (outOfBoundsIndexCount > 0) {
+    errors.push(`${outOfBoundsIndexCount} out-of-bounds triangle vertex indices found`);
+  }
+  if (degenerateTriCount > 0) {
+    errors.push(
+      `${degenerateTriCount} degenerate triangles found (${degenerateDetails.join("; ")})`,
+    );
+  }
+  if (duplicateTriCount > 0) {
+    errors.push(
+      `${duplicateTriCount} duplicate coincident triangles found (${duplicateDetails.join("; ")})`,
+    );
+  }
+  if (selfIntersectingPairCount > 0) {
+    const msg = `${selfIntersectingPairCount} self-intersecting triangle pairs found (${selfIntersectDetails.join("; ")})`;
+    if (options?.failOnSelfIntersection) {
+      errors.push(msg);
+    } else {
+      warnings.push(msg);
+    }
+  }
+  if (nonUnitNormalCount > 0) {
+    errors.push(`${nonUnitNormalCount} non-unit vertex normals (|n| != 1.0) found`);
+  }
+
+  errors.push(...validateJointGraph(nodes));
+  const uniqueErrors = [...new Set(errors)];
+
+  return {
+    valid: uniqueErrors.length === 0,
+    errors: uniqueErrors,
+    warnings,
+    stats,
+  };
 }

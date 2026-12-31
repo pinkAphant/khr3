@@ -221,7 +221,7 @@ function hasFullMotionOverride(motion: KhrMotion | undefined, fixed: boolean, de
   );
 }
 
-function applyBodyMotion(
+export function applyBodyMotion(
   rapier: typeof RAPIER,
   body: RapierRigidBody,
   motion: KhrMotion,
@@ -229,6 +229,7 @@ function applyBodyMotion(
   hasDensityOverride: boolean,
   declarativeZeroDensity: boolean,
   applyInitialVelocity: boolean,
+  keepStartingDensities = false,
 ): void {
   const wakeUp = applyInitialVelocity && Boolean(motion.linearVelocity || motion.angularVelocity);
   if (wakeUp) {
@@ -240,7 +241,7 @@ function applyBodyMotion(
   if (motion.isKinematic) return;
 
   body.setAdditionalMassProperties(0, ZERO_VEC, ZERO_VEC, IDENTITY_QUAT, false);
-  if (!declarativeZeroDensity && !hasDensityOverride) {
+  if (!declarativeZeroDensity && !hasDensityOverride && !keepStartingDensities) {
     for (let i = 0; i < body.numColliders(); i++) {
       const c = body.collider(i);
       if (!c.isSensor()) c.setDensity(1);

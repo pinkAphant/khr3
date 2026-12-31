@@ -487,7 +487,9 @@ export function extractKhrBundleFromGltf(
             }
             filter = colDef.collisionFilter;
         }
+        const density = obj.userData.cadDensityKgM3;
         owner.colliders.push({
+            ...(typeof density === "number" && density >= 0 && Number.isFinite(density) ? {density} : {}),
             shape: scaleColliderShape(shape, obj),
             localPosition: rel.localPosition,
             localQuaternion: rel.localQuaternion,

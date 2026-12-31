@@ -73,3 +73,20 @@ test("ambiguous explicit measurements are rejected", () => {
     assert.throws(() => resolveCadMeasurements({ x: {unit:"m", input:{value:1, unit:"mm", ...other}} }), /Invalid CAD expression/);
   }
 });
+
+import { measureStock } from "@khr3/cad/mass";
+test("visible multi-material stock is measured in the assembly frame", () => {
+  const root = new Group();
+  root.position.x = 12;
+  root.rotation.z = 1;
+  const left = new Mesh(new BoxGeometry(1,1,1)), right = new Mesh(new BoxGeometry(2,1,1));
+  right.position.x = 1.5;
+  const hidden = new Mesh(new BoxGeometry(8,8,8));
+  hidden.visible = false;
+  root.add(left, right, hidden);
+  const result = measureStock(root, mesh => mesh === left ? 500 : 1000);
+  assert.ok(Math.abs(result.massKg - 2500) < 1e-9);
+  assert.ok(Math.abs(result.bounds.max.x - 2.5) < 1e-9);
+  assert.equal(result.meshVolumes.length, 2);
+  assert.throws(() => measureStock(root, () => -1), /density/);
+});

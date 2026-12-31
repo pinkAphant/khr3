@@ -417,3 +417,32 @@ export function recipeMassKg(stockKg: number, stock: THREE.Object3D, edited: THR
     const density = stockKg / reference.massKg;
     return density * current.massKg;
 }
+
+/** Root-local stock dimensions and signed volumes of visible meshes. Inward
+ * faces remain in the report but do not contribute positive material. */
+export function measureStock(root: THREE.Object3D, density: (mesh: THREE.Mesh) => number) {
+    root.updateWorldMatrix(true, true);
+    const inverse = root.matrixWorld.clone().invert();
+    const relative = new THREE.Matrix4(), point = new THREE.Vector3();
+    const bounds = new THREE.Box3();
+    const meshVolumes: { name: string; signedVolumeM3: number; densityKgM3: number }[] = [];
+    let volumeM3 = 0, massKg = 0;
+    root.traverseVisible(mesh => {
+        if (!(mesh instanceof THREE.Mesh) || !mesh.geometry) return;
+        const positions = mesh.geometry.getAttribute("position");
+        if (!positions?.count) return;
+        relative.multiplyMatrices(inverse, mesh.matrixWorld);
+        for (let i = 0; i < positions.count; i++) {
+            bounds.expandByPoint(point.fromBufferAttribute(positions, i).applyMatrix4(relative));
+        }
+        const signedVolumeM3 = computeSignedGeometryVolume(mesh.geometry) * relative.determinant();
+        const densityKgM3 = density(mesh);
+        if (!(densityKgM3 >= 0 && Number.isFinite(densityKgM3))) throw new RangeError("Invalid material density");
+        meshVolumes.push({ name: mesh.name || "UnnamedMesh", signedVolumeM3, densityKgM3 });
+        if (densityKgM3 > 0 && signedVolumeM3 > 0) {
+            volumeM3 += signedVolumeM3;
+            massKg += signedVolumeM3 * densityKgM3;
+        }
+    });
+    return { bounds, volumeM3, massKg, meshVolumes };
+}
