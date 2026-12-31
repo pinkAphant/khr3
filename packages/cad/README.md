@@ -149,3 +149,17 @@ a GLB with dependencies intact. The resolved `values` field is a snapshot.
 wheel mass and suspension load calculations. The chassis design budget
 reports minimum-mass clamps. Use physical collider mass properties for
 the simulation itself.
+
+### Drawings and displacement
+
+Use `@khr3/cad/ascii` to compile a text drawing into an editable CAD document.
+Pass a glyph dictionary to `createDrawingCompiler`. Each entry supplies its
+ASCII expansion and a function that constructs solids at the drawing pitch.
+`@khr3/cad/drawing` records the shared vertex table behind separate moving
+panels. `@khr3/cad/parts` constructs vertex-colored solids and C12 sections.
+
+`@khr3/cad/hull` lofts station sections in meters and computes closed convex
+displacement cells. Station widths are half-beams. Use the returned cell
+vertices with the convex shape input of `@khr3/cad/hydro` for buoyancy.
+The solver integrates clipped volume and first moments against local water
+planes. Apply forces before each rigid body step. Fluid density is in kg/m³.
