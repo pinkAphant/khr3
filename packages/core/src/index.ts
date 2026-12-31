@@ -4,6 +4,7 @@ export {
   type CompiledKhrJointLimits,
   type KhrAttachmentFrame,
   type KhrColliderDesc,
+  type KhrColliderShape,
   type KhrCollisionFilter,
   type KhrCombineMode,
   type KhrExportJointTarget,
@@ -40,7 +41,6 @@ export {
 export {
   compileKhrScene,
   createKhrLoaderPlugin,
-  disposeSceneResources,
   extractColliderBuffers,
   readScene,
 } from "./scene.js";
@@ -48,3 +48,4 @@ export {
   createKhrExporterPlugin,
   exportKhrGlb,
 } from "./exporter.js";
+export { disposeSceneResources } from "./resources.js";

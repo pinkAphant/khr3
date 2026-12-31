@@ -116,3 +116,15 @@ moments, and mesh integration. Round hull moments assume unit density.
 `integrateObjectMassProperties(object, root, options)` integrates visible solids by
 volume and open surfaces by area times shell thickness, in the frame of root.
 Supply `densityKgPerM3` and `shellThicknessM` for the material being measured.
+
+### Fabrication and export
+
+`taggedPanel(surface, tag, thicknessM, quantize)` preserves outer seams,
+snaps inner coordinates to millimetres by default and returns null for absent
+tags. Use `panelSolid` for exact coordinates and required tags. For known
+convex partitions, `panelCells` accepts a face classifier returning the cell
+name or null to omit the face. Otherwise it merges adjacent convex prisms.
+
+`@khr3/cad/fabrication` provides machining profiles, lathe, spring and strut
+builders, joint-local bounds, mesh clipping and triangle counts.
+`@khr3/cad/finish` provides flat-normal baking and material preparation for GLB.

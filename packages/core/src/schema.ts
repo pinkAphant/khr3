@@ -370,3 +370,10 @@ export interface KhrParsedAsset<TBody = unknown, TJoint = unknown> {
   parser: { json: unknown; associations: Map<unknown, { nodes?: number; meshes?: number } | undefined> };
   warn: (message: string) => null;
 }
+
+export type KhrColliderShape =
+  | KhrImplicitShape
+  | { type: "convexHull"; vertices: Float32Array; meshNodeName?: string; borderRadius?: number }
+  | { type: "trimesh"; vertices: Float32Array; indices: Uint32Array; meshNodeName?: string; borderRadius?: number }
+  | { type: "convexMesh"; vertices: Float32Array; indices: Uint32Array; meshNodeName?: string; borderRadius?: number }
+  | { type: "convexDecomposition"; vertices: Float32Array; indices: Uint32Array; meshNodeName?: string };

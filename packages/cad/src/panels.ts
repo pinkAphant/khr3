@@ -1,16 +1,17 @@
+import { qMm } from "./mesh.js";
 import { BufferAttribute, BufferGeometry, type Material } from "three";
 import { ensureOutwardWinding } from "./diagnostics.js";
 import { faceNormal, type KhrCadColliderMaterial, type KhrCadColliderSpec, type KhrCadSolidPayload, type ShellFace, type Vec3 } from "./types.js";
 
-export interface ControlSurface {
-  positions: Vec3[];
-  offsets: Vec3[];
-  triangles: ShellFace[];
-  faceTags: string[];
+export interface ControlSurface<Tag extends string = string> {
+    positions: readonly (readonly [number, number, number])[];
+    offsets: readonly (readonly [number, number, number])[];
+    triangles: readonly (readonly [number, number, number])[];
+    faceTags: readonly Tag[];
 }
 
-export interface PanelSolid {
-  id: string;
+export interface PanelSolid<Tag extends string = string> {
+  id: Tag;
   positions: Vec3[];
   triangles: ShellFace[];
   /** Non-negative for outer vertex `i`, `-1 - i` for inner vertex corresponding to source vertex `i`. */
@@ -183,7 +184,16 @@ export function computeSurfaceOffsets(
 }
 
 /** Thickens the tagged face subset of a shared `ControlSurface` into a watertight mitered `PanelSolid`. */
-export function panelSolid(surface: ControlSurface, tag: string, thicknessM: number): PanelSolid {
+export function panelSolid<Tag extends string>(surface: ControlSurface<Tag>, tag: Tag, thicknessM: number): PanelSolid<Tag> {
+  const solid = taggedPanel(surface, tag, thicknessM, value => value);
+  if (!solid) throw new RangeError(`No faces tagged "${tag}" in ControlSurface`);
+  return solid;
+}
+
+/** Optional partitions share the exact outer seam. Snap inner coordinates to the authoring grid. */
+export function taggedPanel<Tag extends string>(
+  surface: ControlSurface<Tag>, tag: Tag, thicknessM: number, quantize: (meters: number) => number = qMm,
+): PanelSolid<Tag> | null {
   if (!Number.isFinite(thicknessM) || thicknessM <= 0) {
     throw new RangeError("panelSolid requires positive finite thicknessM");
   }
@@ -191,9 +201,7 @@ export function panelSolid(surface: ControlSurface, tag: string, thicknessM: num
     throw new RangeError("ControlSurface array lengths mismatch");
   }
   const faces = surface.triangles.filter((_, i) => surface.faceTags[i] === tag);
-  if (faces.length === 0) {
-    throw new RangeError(`No faces tagged "${tag}" in ControlSurface`);
-  }
+  if (faces.length === 0) return null;
 
   const positions: Vec3[] = [];
   const sourceIds: number[] = [];
@@ -215,7 +223,8 @@ export function panelSolid(surface: ControlSurface, tag: string, thicknessM: num
     if (idx === undefined) {
       const p = surface.positions[src]!;
       const d = surface.offsets[src]!;
-      idx = positions.push([p[0] + d[0] * thicknessM, p[1] + d[1] * thicknessM, p[2] + d[2] * thicknessM]) - 1;
+      const inner: Vec3 = [p[0] + d[0] * thicknessM, p[1] + d[1] * thicknessM, p[2] + d[2] * thicknessM];
+      idx = positions.push(inner.map(value => quantize(value)) as Vec3) - 1;
       sourceIds.push(-1 - src);
       innerMap.set(src, idx);
     }
@@ -341,8 +350,8 @@ function isConvexPrismPatch(
 /** Decomposes a `PanelSolid` into minimal convex prism cells around `pivot`, keeping notches and cutouts open. */
 export function panelCells(
   solid: PanelSolid,
-  pivot: Vec3,
-  baseName = solid.id,
+  pivot: Readonly<Vec3>,
+  baseName: string | ((face: [Vec3, Vec3, Vec3], index: number) => string | null) = solid.id,
 ): Array<{ name: string; vertices: Float32Array }> {
   const innerBySrc = new Map<number, Vec3>();
   solid.sourceIds.forEach((id, i) => {
@@ -359,7 +368,17 @@ export function panelCells(
     outerFaces.push(face);
   }
 
-  let patches: number[][] = outerFaces.map((_, fi) => [fi]);
+  const groups = new Map<string, number[]>();
+  if (typeof baseName === "function") {
+    outerFaces.forEach(([a, b, c], index) => {
+      const key = baseName([solid.positions[a]!, solid.positions[b]!, solid.positions[c]!], index);
+      if (key === null) return;
+      if (!groups.has(key)) groups.set(key, []);
+      groups.get(key)!.push(index);
+    });
+  }
+  const labels = [...groups.keys()];
+  let patches: number[][] = typeof baseName === "function" ? [...groups.values()] : outerFaces.map((_, fi) => [fi]);
   const sharesEdge = (pA: readonly number[], pB: readonly number[]): boolean => {
     const edgesA = new Set<string>();
     for (const fi of pA) {
@@ -375,7 +394,7 @@ export function panelCells(
     return false;
   };
 
-  let merged = true;
+  let merged = typeof baseName === "string";
   while (merged) {
     merged = false;
     outer: for (let i = 0; i < patches.length; i++) {
@@ -413,7 +432,7 @@ export function panelCells(
       vertices[offset++] = inn[1] - pivot[1];
       vertices[offset++] = inn[2] - pivot[2];
     }
-    return { name: `${baseName}_Cell_${idx}`, vertices };
+    return { name: labels[idx] ?? `${baseName}_Cell_${idx}`, vertices };
   });
 }
 

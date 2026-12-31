@@ -1,6 +1,6 @@
 {
   "name": "@khr3/core",
-  "version": "0.35.0",
+  "version": "0.36.0",
   "description": "Read and write glTF KHR_physics_rigid_bodies and KHR_implicit_shapes in Three.js",
   "license": "MIT",
   "type": "module",
@@ -20,6 +20,10 @@
     "./glb": {
       "types": "./dist/glb.d.ts",
       "import": "./dist/glb.js"
+    },
+    "./bundle": {
+      "types": "./dist/bundle.d.ts",
+      "import": "./dist/bundle.js"
     }
   },
   "files": [

@@ -58,3 +58,17 @@ Use `@khr3/core/glb` for binary inspection without mounting a Three.js scene.
 Malformed headers throw `KhrValidationError`. `parseGlbJson(bytes)` reads the JSON
 chunk and `patchGlbJsonChunk(bytes, edit)` returns a fresh GLB while preserving
 subsequent chunks. These functions accept array buffers and typed array views.
+
+### Editable assemblies
+
+Use `loadKhrGlb(bytes)` from `@khr3/core/bundle` to validate GLB bytes and
+resolve the body hierarchy, triggers, joint drives, collision filters and mesh
+references. A custom GLTFLoader can register `createKhrGltfPlugin()` to
+obtain the same assembly in `gltf.userData.khrBundle`. The compact scene
+projection remains available as `gltf.userData.khr`.
+
+Keep a template for reuse. Mount each `cloneKhrBundle(template)` once and
+call `disposeKhrBundle(instance)` on release. Geometry, skeleton and texture
+resources stay alive until their last registered owner is released. Dispose
+the template when evicting it. The root `exportKhrGlb` function also works
+headlessly with RGBA DataTextures and temporarily mounted subtrees.

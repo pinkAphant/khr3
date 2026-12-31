@@ -67,6 +67,7 @@ export {
   panelCells,
   panelPayload,
   panelSolid,
+  taggedPanel,
   type ControlSurface,
   type PanelPayloadOptions,
   type PanelSolid,

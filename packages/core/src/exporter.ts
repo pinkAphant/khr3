@@ -1,3 +1,6 @@
+import { snapshotSceneWithMountedSubtrees } from "./resources.js";
+import { registerHeadlessDataTexturePlugin, isolateUnloadedTextures } from "./textures.js";
+import { packJsonToGlb } from "./glb.js";
 import { ensureHeadlessFileReader } from "./fileReader.js";
 import * as THREE from "three";
 import * as WebGLTextureUtils from "three/addons/utils/WebGLTextureUtils.js";
@@ -561,15 +564,41 @@ export async function exportKhrGlb(
   options: Omit<GLTFExporterOptions, "binary"> = {},
 ): Promise<ArrayBuffer> {
   if (!isObject3D(root)) throw new KhrValidationError("exportKhrGlb: root must be a THREE.Object3D");
-  root.updateMatrixWorld(true);
+  return writeGlb(root, options, specs, sceneExtras);
+}
+
+export function exportSceneToRawGlb(
+  root: THREE.Object3D,
+  options: Omit<GLTFExporterOptions, "binary"> = {},
+): Promise<ArrayBuffer> {
+  return writeGlb(root, options);
+}
+
+async function writeGlb(
+  source: THREE.Object3D,
+  options: Omit<GLTFExporterOptions, "binary">,
+  specs?: readonly KhrExportNodeSpec[],
+  sceneExtras?: Record<string, unknown>,
+): Promise<ArrayBuffer> {
   ensureHeadlessFileReader();
+  const root = snapshotSceneWithMountedSubtrees(source);
+  root.updateMatrixWorld(true);
   const exporter = new GLTFExporter();
+  registerHeadlessDataTexturePlugin(exporter);
   if (typeof document !== "undefined") exporter.setTextureUtils(WebGLTextureUtils);
-  exporter.register(createKhrExporterPlugin(root, specs, sceneExtras));
-  return (await exporter.parseAsync(root, {
-    animations: root.animations ?? [],
-    includeCustomExtensions: true,
-    ...options,
-    binary: true,
-  })) as ArrayBuffer;
+  if (specs) exporter.register(createKhrExporterPlugin(root, specs, sceneExtras));
+  const swaps = isolateUnloadedTextures(root);
+  try {
+    const res = await exporter.parseAsync(root, {
+      ...(specs ? { animations: source.animations ?? [], includeCustomExtensions: true } : {}),
+      ...options,
+      binary: true,
+    });
+    return res instanceof ArrayBuffer ? res : packJsonToGlb(res);
+  } finally {
+    for (const { mesh, origMat, clones } of swaps) {
+      mesh.material = origMat;
+      for (const clone of clones) clone.dispose();
+    }
+  }
 }

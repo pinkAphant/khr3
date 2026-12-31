@@ -1,3 +1,4 @@
+import type { KhrColliderSpec } from "@khr3/core/bundle";
 import { roundHullMassProperties } from "./mass.js";
 import type { KhrImplicitShape } from "@khr3/core";
 import {
@@ -296,6 +297,8 @@ export function implicitMesh(
 }
 
 /** Promote local convex hull colliders to analytical `KhrImplicitShape` primitives when exact. */
+export function implicitCollider(input: KhrColliderSpec): KhrColliderSpec;
+export function implicitCollider(input: KhrCadColliderSpec): KhrCadColliderSpec;
 export function implicitCollider(input: KhrCadColliderSpec): KhrCadColliderSpec {
   if (input.shape.type !== "convexHull" || input.shape.borderRadius) return input;
   const points = input.shape.vertices;
@@ -383,12 +386,92 @@ export function implicitCollider(input: KhrCadColliderSpec): KhrCadColliderSpec 
   return input;
 }
 
-export function primitiveCollider(mesh: Mesh, body: Object3D): KhrCadColliderSpec | undefined {
+function boundsMatchCenteredPrimitive(
+    geometry: BufferGeometry,
+    shape: KhrImplicitShape,
+    params: Record<string, number>,
+): boolean {
+    const pos = geometry.getAttribute("position");
+    if (!pos || pos.count === 0) return false;
+    const bounds = new Box3().setFromBufferAttribute(pos as BufferAttribute);
+    const center = bounds.getCenter(new Vector3());
+    const half = bounds.getSize(new Vector3()).multiplyScalar(0.5);
+    const eps = Math.max(half.x, half.y, half.z, 1) * 1e-5 + 1e-6;
+    if (Math.abs(center.x) > eps || Math.abs(center.y) > eps || Math.abs(center.z) > eps) return false;
+    if (shape.type === "box") {
+        return (
+            Math.abs(half.x - shape.size[0] * 0.5) <= eps &&
+            Math.abs(half.y - shape.size[1] * 0.5) <= eps &&
+            Math.abs(half.z - shape.size[2] * 0.5) <= eps
+        );
+    }
+    const radialSegs = Math.max(3, Number(params.radialSegments ?? params.widthSegments ?? 16));
+    const radialMin = Math.cos(Math.PI / radialSegs);
+    if (shape.type === "sphere") {
+        const r = shape.radius;
+        const polarMin = Math.cos(Math.PI / Math.max(2, Number(params.heightSegments ?? 16)));
+        return (
+            half.x <= r + eps &&
+            half.x >= r * radialMin - eps &&
+            half.y <= r + eps &&
+            half.y >= r * polarMin - eps &&
+            half.z <= r + eps &&
+            half.z >= r * radialMin - eps
+        );
+    }
+    if (shape.type === "cylinder" || shape.type === "capsule") {
+        const r = Math.max(shape.radiusTop, shape.radiusBottom);
+        const expectedHalfY = shape.type === "capsule" ? shape.height * 0.5 + r : shape.height * 0.5;
+        return (
+            Math.abs(half.y - expectedHalfY) <= eps &&
+            half.x <= r + eps &&
+            half.x >= r * radialMin - eps &&
+            half.z <= r + eps &&
+            half.z >= r * radialMin - eps
+        );
+    }
+    return false;
+}
+
+function centeredPrimitive(g: BufferGeometry): KhrImplicitShape | undefined {
+    const p = (g as BufferGeometry & { parameters?: Record<string, number> }).parameters;
+    let candidate: KhrImplicitShape | undefined;
+    if (p && g.type === "BoxGeometry" && p.width! > 0 && p.height! > 0 && p.depth! > 0) {
+        candidate = { type: "box", size: [p.width!, p.height!, p.depth!] };
+    } else if (
+        p &&
+        g.type === "SphereGeometry" &&
+        p.radius! > 0 &&
+        p.phiLength === Math.PI * 2 &&
+        p.thetaStart === 0 &&
+        p.thetaLength === Math.PI
+    ) {
+        candidate = { type: "sphere", radius: p.radius! };
+    } else if (
+        p &&
+        g.type === "CylinderGeometry" &&
+        p.height! > 0 &&
+        p.thetaLength === Math.PI * 2 &&
+        !p.openEnded &&
+        p.radiusTop! >= 0 &&
+        p.radiusBottom! >= 0 &&
+        (p.radiusTop! > 0 || p.radiusBottom! > 0)
+    ) {
+        candidate = { type: "cylinder", radiusTop: p.radiusTop!, radiusBottom: p.radiusBottom!, height: p.height! };
+    } else if (p && g.type === "CapsuleGeometry" && p.radius! > 0 && p.height! > 0) {
+        candidate = { type: "capsule", radiusTop: p.radius!, radiusBottom: p.radius!, height: p.height! };
+    }
+    if (!candidate || !p || !boundsMatchCenteredPrimitive(g, candidate, p)) return undefined;
+    return candidate;
+}
+
+export function primitiveCollider(mesh: Mesh, body: Object3D): KhrColliderSpec | undefined {
   const g = mesh.geometry;
   const declared = g.userData.cadPrimitive as
     | { shape: KhrImplicitShape; localPosition: Vec3; localQuaternion: Quat }
     | undefined;
-  if (!declared) return undefined;
+  const shape = declared?.shape ?? centeredPrimitive(g);
+  if (!shape) return undefined;
   body.updateWorldMatrix(true, false);
   mesh.updateWorldMatrix(true, false);
   const relative = body.matrixWorld.clone().invert().multiply(mesh.matrixWorld);
@@ -399,10 +482,12 @@ export function primitiveCollider(mesh: Mesh, body: Object3D): KhrCadColliderSpe
   if (scale.distanceToSquared(new Vector3(1, 1, 1)) > 1e-12) {
     throw new RangeError("Bake CAD scale before authoring colliders");
   }
-  pos.add(new Vector3(...declared.localPosition).applyQuaternion(q));
-  q.multiply(new Quaternion(...declared.localQuaternion));
+  if (declared) {
+    pos.add(new Vector3(...declared.localPosition).applyQuaternion(q));
+    q.multiply(new Quaternion(...declared.localQuaternion));
+  }
   return {
-    shape: structuredClone(declared.shape),
+    shape: structuredClone(shape),
     localPosition: pos.toArray() as Vec3,
     localQuaternion: q.normalize().toArray() as unknown as Quat,
   };

@@ -977,3 +977,174 @@ export function patchGlbJsonChunk(source: ArrayBuffer | ArrayBufferView, mutator
     }
     return out;
 }
+
+export interface GltfNodeJson {
+    name?: string;
+    mesh?: number;
+    children?: number[];
+    translation?: number[];
+    rotation?: number[];
+    scale?: number[];
+    extras?: Record<string, unknown>;
+    extensions?: Record<string, unknown>;
+    [key: string]: unknown;
+}
+
+export interface GltfAccessorJson {
+    bufferView?: number;
+    byteOffset?: number;
+    componentType: number;
+    count: number;
+    type: string;
+    min?: number[];
+    max?: number[];
+}
+
+export interface GltfBufferViewJson {
+    buffer: number;
+    byteOffset?: number;
+    byteLength: number;
+    byteStride?: number;
+}
+
+export interface GltfMeshJson {
+    name?: string;
+    primitives: {
+        attributes: Record<string, number>;
+        indices?: number;
+        material?: number;
+        mode?: number;
+    }[];
+}
+
+export interface GltfRootJson {
+    asset?: { version?: string; generator?: string; extras?: Record<string, unknown> };
+    extensionsUsed?: string[];
+    extensionsRequired?: string[];
+    extensions?: Record<string, unknown>;
+    nodes?: GltfNodeJson[];
+    meshes?: GltfMeshJson[];
+    accessors?: GltfAccessorJson[];
+    bufferViews?: GltfBufferViewJson[];
+    textures?: unknown[];
+    extras?: Record<string, unknown>;
+    [key: string]: unknown;
+}
+
+function asObjRecord(value: unknown): Record<string, unknown> | null {
+    if (!value || typeof value !== "object" || Array.isArray(value)) return null;
+    return value as Record<string, unknown>;
+}
+
+function stripOmiHolder(holder: { extensions?: Record<string, unknown>; extras?: Record<string, unknown> }): void {
+    if (holder.extensions) {
+        for (const key of Object.keys(holder.extensions)) {
+            if (key.startsWith("OMI_")) delete holder.extensions[key];
+        }
+    }
+    const stuffed = asObjRecord(holder.extras?.gltfExtensions);
+    if (!stuffed) return;
+    for (const key of Object.keys(stuffed)) {
+        if (key.startsWith("OMI_")) delete stuffed[key];
+    }
+    if (Object.keys(stuffed).length === 0 && holder.extras) delete holder.extras.gltfExtensions;
+}
+
+function stripOmiExtensions(gltf: GltfRootJson): void {
+    stripOmiHolder(gltf);
+    for (const node of gltf.nodes ?? []) stripOmiHolder(node);
+    if (gltf.extensionsUsed) {
+        const used = gltf.extensionsUsed.filter((name) => !name.startsWith("OMI_"));
+        if (used.length === 0) delete gltf.extensionsUsed;
+        else gltf.extensionsUsed = used;
+    }
+    if (gltf.extensionsRequired) {
+        const required = gltf.extensionsRequired.filter((name) => !name.startsWith("OMI_"));
+        if (required.length === 0) delete gltf.extensionsRequired;
+        else gltf.extensionsRequired = required;
+    }
+}
+
+export function patchLegacyGlbJsonChunk(originalBuffer: ArrayBuffer, mutator: (gltf: GltfRootJson) => void): ArrayBuffer {
+    return patchGlbJsonChunk(originalBuffer, (rawGltf) => {
+        const gltf = rawGltf as GltfRootJson;
+        mutator(gltf);
+        stripOmiExtensions(gltf);
+    });
+}
+
+export function finiteNumberArray(value: readonly number[], length?: number): boolean {
+    return (length === undefined || value.length === length) && value.every(Number.isFinite);
+}
+
+export function nearScalar(actual: number, expected: number, tolerance = 1e-5): boolean {
+    return Number.isFinite(actual) && Math.abs(actual - expected) <= tolerance * Math.max(1, Math.abs(expected));
+}
+
+export function validateExpectedPayload(actual: unknown, expected: unknown, path: string, errors: string[]): void {
+    if (typeof expected === "number") {
+        if (typeof actual !== "number" || !nearScalar(actual, expected)) {
+            errors.push(`${path} expected ${expected}, got ${String(actual)}`);
+        }
+        return;
+    }
+    if (typeof expected === "string" || typeof expected === "boolean" || expected === null) {
+        if (actual !== expected) errors.push(`${path} expected ${String(expected)}, got ${String(actual)}`);
+        return;
+    }
+    if (Array.isArray(expected)) {
+        if (!Array.isArray(actual) || actual.length !== expected.length) {
+            errors.push(`${path} expected ${expected.length} entries`);
+            return;
+        }
+        for (let i = 0; i < expected.length; i++) validateExpectedPayload(actual[i], expected[i], `${path}[${i}]`, errors);
+        return;
+    }
+    if (typeof expected === "object" && expected !== null) {
+        if (typeof actual !== "object" || actual === null) {
+            errors.push(`${path} is missing`);
+            return;
+        }
+        for (const [key, value] of Object.entries(expected)) {
+            if (value !== undefined) validateExpectedPayload((actual as Record<string, unknown>)[key], value, `${path}.${key}`, errors);
+        }
+    }
+}
+
+export function parseRawGlbJsonDocument<T = Record<string, unknown>>(buffer: ArrayBuffer | Uint8Array): T {
+    return parseGlbJson(buffer) as unknown as T;
+}
+
+export function extractGlbJsonManifest(buffer: ArrayBuffer): { manifestJson: string; extensionsUsed: string[] } {
+    if (buffer.byteLength < 20) return { manifestJson: "{}", extensionsUsed: [] };
+    const parsed = parseRawGlbJsonDocument<{ extensionsUsed?: string[] }>(buffer);
+    return {
+        manifestJson: JSON.stringify(parsed, null, 2),
+        extensionsUsed: Array.isArray(parsed.extensionsUsed) ? parsed.extensionsUsed : [],
+    };
+}
+
+export function validateRawGlbJointReferences(buffer: ArrayBuffer): string[] {
+    const errors: string[] = [];
+    try {
+        const doc = parseRawGlbJsonDocument<{
+            nodes?: Array<{
+                name?: string;
+                extensions?: { KHR_physics_rigid_bodies?: { joint?: { connectedNode?: unknown } } };
+            }>;
+        }>(buffer);
+        const nodes = doc.nodes ?? [];
+        for (let index = 0; index < nodes.length; index++) {
+            const node = nodes[index];
+            const joint = node?.extensions?.KHR_physics_rigid_bodies?.joint;
+            if (!joint) continue;
+            const connected = joint.connectedNode;
+            if (typeof connected !== "number" || !Number.isInteger(connected) || connected < 0 || connected >= nodes.length) {
+                errors.push(`Joint "${node?.name ?? `node_${index}`}" targets missing connectedNode index ${String(connected)}`);
+            }
+        }
+    } catch (err) {
+        errors.push(`Invalid GLB JSON: ${err instanceof Error ? err.message : String(err)}`);
+    }
+    return errors;
+}

@@ -1,4 +1,4 @@
-import type { KhrCombineMode, KhrImplicitShape, QuatTuple, Vec3Tuple } from "@khr3/core";
+import type { KhrCombineMode, KhrColliderShape, QuatTuple, Vec3Tuple } from "@khr3/core";
 import type { BufferGeometry, Material } from "three";
 
 export type Vec2 = [number, number];
@@ -20,12 +20,7 @@ export interface KhrCadColliderMaterial {
   notCollideWithSystems?: string[];
 }
 
-export type KhrCadColliderShape =
-  | KhrImplicitShape
-  | { type: "convexHull"; vertices: Float32Array; meshNodeName?: string; borderRadius?: number }
-  | { type: "trimesh"; vertices: Float32Array; indices: Uint32Array; meshNodeName?: string; borderRadius?: number }
-  | { type: "convexMesh"; vertices: Float32Array; indices: Uint32Array; meshNodeName?: string; borderRadius?: number }
-  | { type: "convexDecomposition"; vertices: Float32Array; indices: Uint32Array; meshNodeName?: string };
+export type KhrCadColliderShape = KhrColliderShape;
 
 export interface KhrCadColliderSpec extends KhrCadColliderMaterial {
   shape: KhrCadColliderShape;
