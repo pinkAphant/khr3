@@ -40,10 +40,8 @@ def _npm() -> list[str]:
         if not found:
             raise RuntimeError("Install khr3[node] or npm to install @khr3/cad") from None
         return [found]
-    cli = next(root.rglob("npm/bin/npm-cli.js"), None)
-    if cli is None:
-        raise RuntimeError("The khr3[node] runtime has no npm")
-    return [node(), str(cli)]
+    # Where nodejs_wheel.npm() runs npm from, on every platform.
+    return [node(), str(root / "lib" / "node_modules" / "npm" / "bin" / "npm-cli.js")]
 
 
 def install() -> Path:

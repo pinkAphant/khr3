@@ -109,7 +109,8 @@ def compile_many(documents: Iterable[KhrCadDocument],
                           stdin=subprocess.PIPE, stdout=subprocess.PIPE) as worker:
         assert worker.stdin and worker.stdout
         if not worker.stdout.readline():
-            raise RuntimeError(f"KHR3 compiler failed to start from {root}")
+            raise RuntimeError(f"KHR3 compiler failed to start from {root}. "
+                               "Run `python -m khr3 install` to reinstall @khr3/cad.")
         for i, doc in enumerate(documents):
             try:
                 request = json.dumps([doc, overrides or {}], allow_nan=False, ensure_ascii=False)
