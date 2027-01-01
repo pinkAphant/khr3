@@ -20,7 +20,7 @@ class TrainContractTests(unittest.TestCase):
         self.assertEqual(TASKS['python'],
                          'Return Python using khr3 0.43.0. Define doc in SI meters and glb = '
                          'compile_glb(doc).')
-        self.assertIn('recipe', TASKS)
+        self.assertEqual(set(TASKS), {'jamit_cad', 'physics', 'python', 'vision_python'})
         self.assertEqual(BASE_MODEL, 'Qwen/Qwen3.5-2B')
         self.assertEqual(BASE_REVISION, '15852e8c16360a2fea060d615a32b45270f8a8fc')
         self.assertIs(CHAT_TEMPLATE['enable_thinking'], False)
@@ -40,7 +40,7 @@ class TrainContractTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'cad = document'):
             check_jamit_cad('doc = document("Cube", body("Cube", box(1, 1, 1)))', 'train', 1)
 
-    def test_check_accepts_jamit_cad_and_kolmo_python(self):
+    def test_check_accepts_jamit_cad_and_python(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             rows = {
@@ -51,7 +51,7 @@ class TrainContractTests(unittest.TestCase):
                      'group': 'legacy', 'split': 'train', 'photo': None},
                 ],
                 'valid': [
-                    {'task': 'recipe', 'prompt': 'asset', 'target': '{"name": "asset"}',
+                    {'task': 'physics', 'prompt': 'asset', 'target': '{"meshes": 1}',
                      'group': 'asset', 'split': 'valid', 'photo': None},
                 ],
             }
@@ -61,7 +61,7 @@ class TrainContractTests(unittest.TestCase):
             result = check(root)
             self.assertEqual(result['train']['tasks']['jamit_cad'], 1)
             self.assertEqual(result['train']['tasks']['python'], 1)
-            self.assertEqual(result['valid']['tasks']['recipe'], 1)
+            self.assertEqual(result['valid']['tasks']['physics'], 1)
 
 
 if __name__ == '__main__':

@@ -1,7 +1,9 @@
-import { COS12, SIN12 } from "@khr3/c12/rotation";
-import { toFloat } from "@khr3/c12/scalar";
 import { BufferAttribute, BufferGeometry, type Material, Quaternion, ShapeUtils, Vector2, Vector3 } from "three";
 import type { KhrCadColliderSpec, KhrCadColliderMaterial, KhrCadSolidPayload, Quat, Vec2, Vec3 } from "./types.js";
+
+/** Cosines of the twelve 30-degree steps, exact at the quarter turns and halves. */
+const R = Math.sqrt(3) / 2;
+const COS12 = [1, R, 0.5, 0, -0.5, -R, -1, -R, -0.5, 0, 0.5, R];
 
 export type SolidProfile =
   | { kind: "annulus"; diameterM: number; boreM: number; segments: number }
@@ -138,8 +140,8 @@ function radial(profile: Extract<SolidProfile, { kind: "annulus" | "arch" }>): {
   for (let i = 0; i < count; i++) {
     const yaw = (i * 12) / steps;
     const a = (2 * Math.PI * i) / steps;
-    const x = Number.isInteger(yaw) ? toFloat(COS12[yaw]!) : Math.cos(a);
-    const y = Number.isInteger(yaw) ? toFloat(SIN12[yaw]!) : Math.sin(a);
+    const x = Number.isInteger(yaw) ? COS12[yaw % 12]! : Math.cos(a);
+    const y = Number.isInteger(yaw) ? COS12[(yaw + 9) % 12]! : Math.sin(a);
     points.push([(diameterM * x) / 2, (diameterM * y) / 2]);
     if (boreM > 0) points.push([(boreM * x) / 2, (boreM * y) / 2]);
   }

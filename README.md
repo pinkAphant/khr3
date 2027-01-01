@@ -1,6 +1,6 @@
 # khr3
 
-Author, export, load, and simulate standard glTF `.glb` files with Khronos `KHR_physics_rigid_bodies` and `KHR_implicit_shapes` in Three.js, React Three Fiber, and Rapier—alongside modular 30° building grids, road networks, and editable terrain.
+Author, export, load, and simulate standard glTF `.glb` files with Khronos `KHR_physics_rigid_bodies` and `KHR_implicit_shapes` in Three.js, React Three Fiber, and Rapier. A file's `extras` arrive as `object.userData` and are saved back unchanged.
 
 ## glTF `KHR_physics_rigid_bodies` & `KHR_implicit_shapes`
 
@@ -8,12 +8,6 @@ Author, export, load, and simulate standard glTF `.glb` files with Khronos `KHR_
 - [`@khr3/r3f`](./packages/r3f) — `<KhrGlb />`, `<KhrScene />` and `<KhrCad />` components for `@react-three/fiber` and `@pinkaphant/react-three-rapier`.
 - [`@khr3/cad`](./packages/cad) — headless parametric landmark/socket/joint CAD schema compiler emitting `KHR_physics_rigid_bodies` and `KHR_implicit_shapes`.
 - [`khr3` for Python](./packages/python) — write CAD dictionaries, read embedded documents and export editable GLBs using the same compiler.
-
-## World, road, and building geometry
-
-- [`@khr3/c12`](./packages/c12) — snap modular building pieces on an exact 30° (`Z[1/2, √3]`) grid, verify structural support, and emit instance matrices.
-- [`@khr3/roads`](./packages/roads) — connect road edges, cut junctions and overpasses, bank curves, and place barriers in meters.
-- [`@khr3/world`](./packages/world) — generate seeded terrain tiles, grade roadbeds and building pads, carve downhill rivers, and populate world props.
 
 ## Quick start: author a hinged `.glb` and simulate it in Rapier
 

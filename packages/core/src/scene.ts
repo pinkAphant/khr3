@@ -332,7 +332,10 @@ function readSceneInternal<TBody = unknown, TJoint = unknown>(
     target.name ||= nodeName;
     animated.add(target);
   }
-  const scene = clone(sourceScene);
+  // A glTF scene is a THREE.Scene, so saving it again writes its userData on the scene and adds no node.
+  const copy = clone(sourceScene);
+  const scene = Object3D.prototype.copy.call(new Scene(), copy, false) as Scene;
+  for (const child of [...copy.children]) scene.add(child);
   if (animations.length && !scene.animations.length) scene.animations = [...animations];
   scene.updateMatrixWorld(true);
 

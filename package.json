@@ -7,11 +7,8 @@
   "type": "module",
   "workspaces": [
     "packages/core",
-    "packages/c12",
     "packages/cad",
-    "packages/r3f",
-    "packages/roads",
-    "packages/world"
+    "packages/r3f"
   ],
   "scripts": {
     "codegen": "node scripts/gen-python-schema.mjs",

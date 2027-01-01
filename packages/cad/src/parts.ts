@@ -1,6 +1,5 @@
 import * as THREE from 'three';
 import { toCreasedNormals } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
-import { triangleCorners, SIDE_METERS } from '@khr3/c12';
 import {
     applyBoxUVs,
     applyCadCreaseAttributes,
@@ -17,7 +16,7 @@ export { applyBoxUVs, applyCadCreaseAttributes };
 
 /**
  * Exact 0.2 mm integer vertex snap scale (5000 units per meter).
- * Use for independent details. Rotated C12 socket coordinates need full precision.
+ * Use for independent details. Rotated coordinates need full precision.
  */
 const VERTEX_SNAP_PER_METER = 5000;
 const CREASE_ANGLE_RAD = (28 * Math.PI) / 180;
@@ -34,7 +33,7 @@ export function mm(millimeters: number): number {
   return Math.round(millimeters) * 0.001;
 }
 
-/** Quantize a coordinate to the 0.2 mm shared C12 CAD vertex lattice. */
+/** Quantize a coordinate to the 0.2 mm shared CAD vertex lattice. */
 export function snapCoord(meters: number): number {
   const q = Math.round(meters * VERTEX_SNAP_PER_METER) / VERTEX_SNAP_PER_METER;
   return Object.is(q, -0) ? 0 : q;
@@ -67,7 +66,7 @@ export function snapGeometryPositions(geometry: THREE.BufferGeometry): void {
 }
 
 export interface CadPartOptions {
-  /** False for pieces whose sockets live on the exact metric C12 lattice. */
+  /** False for pieces whose sockets live on the exact metric lattice. */
   readonly snapToGrid?: boolean;
   readonly uvTileM?: number;
   readonly creaseAngleRad?: number;
@@ -372,91 +371,5 @@ export function cadExtrudePolygon(
     bevelSegments: 1,
   });
   if (transform) transform(g);
-  return finalizeCadPart(g, colorHex, options);
-}
-
-/** Ordered +Y-up equilateral C12 3.0m triangle corners in Three.js XZ plane. */
-export function orderedC12TriangleXZ(insetM = 0, bayWidthM: number = SIDE_METERS): [[number, number], [number, number], [number, number]] {
-  const c = triangleCorners();
-  const ax = c[1][0] - c[0][0];
-  const az = c[1][2] - c[0][2];
-  const bx = c[2][0] - c[0][0];
-  const bz = c[2][2] - c[0][2];
-  const ccw = az * bx - ax * bz >= 0 ? [c[0], c[1], c[2]] : [c[0], c[2], c[1]];
-  const inradius = bayWidthM / Math.sqrt(12);
-  const scale = (bayWidthM / SIDE_METERS) * Math.max(0.05, 1 - insetM / inradius);
-  return [
-    [ccw[0]![0] * scale, ccw[0]![2] * scale],
-    [ccw[1]![0] * scale, ccw[1]![2] * scale],
-    [ccw[2]![0] * scale, ccw[2]![2] * scale],
-  ];
-}
-
-/**
- * Exact C12 equilateral triangular prism between `yBottom` and `yTop`, optionally tapered
- * (`bottomInsetM` flares or rakes the underside like a chined watercraft prow).
- */
-export function cadTriFrustum(
-  yBottom: number,
-  yTop: number,
-  topInsetM: number,
-  bottomInsetM: number,
-  colorHex: string | number,
-  options?: CadPartOptions,
-  bayWidthM: number = SIDE_METERS,
-): THREE.BufferGeometry {
-  const top = orderedC12TriangleXZ(topInsetM, bayWidthM);
-  const bot = orderedC12TriangleXZ(bottomInsetM, bayWidthM);
-
-  const verts: number[] = [];
-  const pushTri = (
-    a: [number, number, number],
-    b: [number, number, number],
-    c: [number, number, number],
-  ) => {
-    verts.push(a[0], a[1], a[2], b[0], b[1], b[2], c[0], c[1], c[2]);
-  };
-
-  const t0: [number, number, number] = [top[0][0], yTop, top[0][1]];
-  const t1: [number, number, number] = [top[1][0], yTop, top[1][1]];
-  const t2: [number, number, number] = [top[2][0], yTop, top[2][1]];
-
-  const b0: [number, number, number] = [bot[0][0], yBottom, bot[0][1]];
-  const b1: [number, number, number] = [bot[1][0], yBottom, bot[1][1]];
-  const b2: [number, number, number] = [bot[2][0], yBottom, bot[2][1]];
-
-  _vA.set(t1[0] - t0[0], 0, t1[2] - t0[2]);
-  _vB.set(t2[0] - t0[0], 0, t2[2] - t0[2]);
-  const topUp = _vA.clone().cross(_vB).y >= 0;
-
-  if (topUp) {
-    pushTri(t0, t1, t2);
-    pushTri(b0, b2, b1);
-    const pairs: Array<[[number, number, number], [number, number, number], [number, number, number], [number, number, number]]> = [
-      [b0, b1, t1, t0],
-      [b1, b2, t2, t1],
-      [b2, b0, t0, t2],
-    ];
-    for (const [p0, p1, p2, p3] of pairs) {
-      pushTri(p0, p1, p2);
-      pushTri(p0, p2, p3);
-    }
-  } else {
-    pushTri(t0, t2, t1);
-    pushTri(b0, b1, b2);
-    const pairs: Array<[[number, number, number], [number, number, number], [number, number, number], [number, number, number]]> = [
-      [b1, b0, t0, t1],
-      [b2, b1, t1, t2],
-      [b0, b2, t2, t0],
-    ];
-    for (const [p0, p1, p2, p3] of pairs) {
-      pushTri(p0, p1, p2);
-      pushTri(p0, p2, p3);
-    }
-  }
-
-  const g = new THREE.BufferGeometry();
-  g.setAttribute('position', new THREE.BufferAttribute(new Float32Array(verts), 3));
-  g.computeVertexNormals();
   return finalizeCadPart(g, colorHex, options);
 }
