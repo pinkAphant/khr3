@@ -689,6 +689,52 @@ model("combine modes", "average beats minimum, which beats maximum, which beats 
   collisionFilters: [{ collisionSystems: ["floor"] }, { collisionSystems: ["ball"], collideWithSystems: ["floor"] }],
 }, [{ type: "box", box: { size: [20, 1, 20] } }, { type: "sphere", sphere: { radius: 1 } }]));
 
+// ---- what khr3 is supposed to do and does not yet. These fail until it does. ----
+
+const TILT = Math.atan(0.5), tilted = [0, 0, Math.sin(TILT / 2), Math.cos(TILT / 2)];
+model("static friction", "a box at rest on a slope holds by static friction, above its dynamic friction", async (m) => {
+  const i = m.named("box"), start = m.pose(i).p;
+  await m.advance(120);
+  const slid = m.pose(i).p.distanceTo(start);
+  assert.ok(slid < 0.05, `static 0.9 holds on a slope of 0.5, but it slid ${slid} m`);
+}, () => scene([
+  { name: "slope", rotation: tilted, ...ext({ collider: shape(0, { physicsMaterial: 0 }) }) },
+  { name: "box", rotation: tilted, translation: [-0.6 * Math.sin(TILT), 0.6 * Math.cos(TILT), 0], ...ext({ motion: { mass: 1 }, collider: shape(1, { physicsMaterial: 0 }) }) },
+], { physicsMaterials: [{ staticFriction: 0.9, dynamicFriction: 0.1 }] },
+[{ type: "box", box: { size: [40, 1, 4] } }, { type: "box", box: { size: [0.4, 0.2, 0.4] } }]));
+
+model("animated collider", "a collider follows its animated node and carries what stands on it", async (m) => {
+  await m.advance(90);
+  near(m.collider(m.named("lift")).translation().y, 2, 0.05, "the lift's collider is where its animation put it");
+  near(y(m, m.named("box")), 2.3, 0.05, "the box rode up");
+}, () => {
+  const data = Buffer.from(new Float32Array([0, 1, 0, 0, 0, 0, 2, 0]).buffer); // times, then positions
+  const glb = parseGlbJson(scene([
+    { name: "lift", ...ext({ collider: shape(0) }) },
+    { name: "box", translation: [0, 0.3, 0], ...ext({ motion: { mass: 1 }, collider: shape(1) }) },
+  ], {}, [{ type: "box", box: { size: [2, 0.2, 2] } }, { type: "box", box: { size: [0.4, 0.4, 0.4] } }]));
+  return packJsonToGlb({
+    ...glb,
+    buffers: [{ byteLength: data.length, uri: `data:application/octet-stream;base64,${data.toString("base64")}` }],
+    bufferViews: [{ buffer: 0, byteLength: 8 }, { buffer: 0, byteOffset: 8, byteLength: 24 }],
+    accessors: [
+      { bufferView: 0, componentType: 5126, count: 2, type: "SCALAR", min: [0], max: [1] },
+      { bufferView: 1, componentType: 5126, count: 2, type: "VEC3" },
+    ],
+    animations: [{ name: "rise", channels: [{ sampler: 0, target: { node: 0, path: "translation" } }], samplers: [{ input: 0, output: 1 }] }],
+  });
+});
+
+model("stretched sphere", "a sphere under uneven scale is an ellipsoid, with an ellipsoid's volume", async (m) => {
+  near(m.body(m.named("egg")).mass(), Math.PI, 1e-3, "4/3 pi (0.5)(1)(1.5) at density 1");
+}, () => scene([{ name: "egg", scale: [1, 2, 3], ...ext({ motion: {}, collider: shape(0) }) }], {}, [{ type: "sphere" }]));
+
+model("rounded tapered cylinder", "a tapered cylinder keeps its rounded edges", async (m) => {
+  const sharp = (Math.PI / 3) * (0.25 + 0.125 + 0.0625);
+  assert.ok(m.body(m.named("cup")).mass() < 0.999 * sharp, "rounding removes volume from the edges");
+}, () => scene([{ name: "cup", ...ext({ motion: {}, collider: shape(0) }) }], {},
+  [{ type: "cylinder", cylinder: { height: 1, radiusBottom: 0.5, radiusTop: 0.25 }, extras: { khr3: { borderRadius: 0.05 } } }]));
+
 // ---- the authoring path: declarative schema -> GLB -> KhrGlb ----
 
 model("declarative schema", "every shape, joint and trigger it can write mounts, with extras at each level", async (m) => {
