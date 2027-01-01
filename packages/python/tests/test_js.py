@@ -27,10 +27,11 @@ class JsRuntimeTests(unittest.TestCase):
                                               '"type": "module", "exports": {".": "./index.js", '
                                               '"./package.json": "./package.json"}}')
             (cad / "index.js").write_text("export const compileCadDocument = null;\n")
-            core = Path(tmp, "node_modules", "@khr3", "core")
+            # Nested under @khr3/cad, as npm places it when it cannot hoist it.
+            core = cad / "node_modules" / "@khr3" / "core"
             core.mkdir(parents=True)
             (core / "package.json").write_text('{"name": "@khr3/core", "type": "module", "exports": '
-                                               '{"./glb": "./x.js", "./bundle": "./x.js"}}')
+                                               '{"./glb": {"import": "./x.js"}, "./bundle": "./x.js"}}')
             (core / "x.js").write_text("export const validateKhrGlb = null, disposeSceneResources = null;\n")
             with mock.patch.dict(os.environ, {_js.ROOT_ENV: tmp}):
                 with self.assertRaisesRegex(RuntimeError, "@khr3/cad 0.0.1 .* does not match"):

@@ -1,10 +1,29 @@
 // Runs with `node --input-type=module --eval` from a directory whose node_modules holds
 // @khr3/cad, so these imports load the installed KHR3 packages, not a bundled copy.
+import { existsSync, readFileSync, realpathSync } from "node:fs";
+import { dirname, join } from "node:path";
 import { createInterface } from "node:readline";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import { compileCadDocument } from "@khr3/cad";
-import { validateKhrGlb } from "@khr3/core/glb";
-import { disposeSceneResources } from "@khr3/core/bundle";
 import cad from "@khr3/cad/package.json" with { type: "json" };
+
+// @khr3/core is @khr3/cad's dependency, so find it the way @khr3/cad does: in the nearest
+// node_modules above @khr3/cad's real directory, nested or hoisted.
+const cadDir = dirname(realpathSync(fileURLToPath(import.meta.resolve("@khr3/cad/package.json"))));
+function fromCore(subpath) {
+    for (let dir = cadDir; ; dir = dirname(dir)) {
+        const core = join(dir, "node_modules", "@khr3", "core");
+        if (existsSync(join(core, "package.json"))) {
+            const target = JSON.parse(readFileSync(join(core, "package.json"), "utf8")).exports?.[subpath];
+            const file = typeof target === "string" ? target : target?.import;
+            if (!file) throw Error(`@khr3/core in ${core} does not export ${subpath}`);
+            return import(pathToFileURL(join(core, file)).href);
+        }
+        if (dirname(dir) === dir) throw Error(`@khr3/cad in ${cadDir} cannot find @khr3/core`);
+    }
+}
+const { validateKhrGlb } = await fromCore("./glb");
+const { disposeSceneResources } = await fromCore("./bundle");
 
 // The first line names the @khr3/cad version. Then one request per line; each response
 // header precedes exactly length binary bytes.

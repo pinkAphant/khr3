@@ -115,7 +115,8 @@ def compile_many(documents: Iterable[KhrCadDocument],
         if not _js.compatible(version):
             raise RuntimeError(
                 f"{_js.PACKAGE} {version} in {root} does not match khr3 {SCHEMA_VERSION}. "
-                f"Run `python -m khr3 install` or set ${_js.ROOT_ENV}.")
+                f"Update it with `python -m khr3 install --root {root}`, or run "
+                f"`python -m khr3 install` and set ${_js.ROOT_ENV}={_js.cache_root()}.")
         for i, doc in enumerate(documents):
             try:
                 request = json.dumps([doc, overrides or {}], allow_nan=False, ensure_ascii=False)
