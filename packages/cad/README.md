@@ -6,7 +6,7 @@ Compile JSON CAD documents into Three.js scenes and glTF 2.0 `.glb` files carryi
 npm install @khr3/cad three
 ```
 
-- `@khr3/cad` runs in Node or the browser on `three` and `@khr3/core` without React or a DOM. Pass an initialized Rapier module for native mass properties.
+- `@khr3/cad` runs in Node or the browser on `three`, `@khr3/core`, and `@khr3/c12` without React or a DOM. Pass an initialized Rapier module for native mass properties.
 - `@khr3/r3f` exports `<KhrCad />` for `@react-three/fiber` and `@pinkaphant/react-three-rapier` with live joint simulation, landmark drag handles, two-stage `maxForce` latches, and `forceImpulse()` / `torqueImpulse()` breakaway thresholds.
 
 ## Authoring units
@@ -154,10 +154,15 @@ Use `@khr3/cad/ascii` to compile a text drawing into an editable CAD document.
 Pass a glyph dictionary to `createDrawingCompiler`. Each entry supplies its
 ASCII expansion and a function that constructs solids at the drawing pitch.
 `@khr3/cad/drawing` records the shared vertex table behind separate moving
-panels. `@khr3/cad/parts` constructs vertex-colored solids.
+panels. `@khr3/cad/parts` constructs vertex-colored solids and C12 sections.
 
 `@khr3/cad/hull` lofts station sections in meters and computes closed convex
 displacement cells. Station widths are half-beams. Use the returned cell
 vertices with the convex shape input of `@khr3/cad/hydro` for buoyancy.
 The solver integrates clipped volume and first moments against local water
 planes. Apply forces before each rigid body step. Fluid density is in kg/m³.
+
+`@khr3/cad/aero` includes section-based airfoils, articulated rotors and
+landing gear. `@khr3/cad/fittings` builds seats, helm controls, propellers
+and deck fittings. For garment conforming and bind-pose weight transfer use
+`@khr3/cad/skinning` with the optional `three-mesh-bvh` peer installed.

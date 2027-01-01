@@ -60,10 +60,10 @@ are outside the document.
 To build from the repository root run `npm ci`, `npm run build` and
 `python -m build packages/python`.
 
-## Training
+## Kolmo training
 
 The optional trainer uses Python and Qwen3.5-2B at revision `15852e8c16360a2fea060d615a32b45270f8a8fc`. The CAD compiler does not require the training dependencies.
-Run these commands from packages/python with your dataset in training/data.
+Run these commands from packages/python with the private Kolmo archive extracted into training/data.
 
     python -m khr3.train --data training/data --check
     python -m pip install ".[train]"
@@ -71,5 +71,6 @@ The trainer extra includes torchvision, which the Qwen3.5 processor requires.
     python -m khr3.train --data training/data --steps 32
     python -m khr3.train --probe --probe-out jamit-probe
 
-The first command checks split groups, references and target syntax offline. Training requires CUDA and access to the model or a cached snapshot. Set BASE_MODEL to a local checkpoint directory to use it. Hub loads pin `BASE_REVISION` unless that variable is overridden. Training and Jamit CAD inference share `TASKS`, `CHAT_TEMPLATE` with `enable_thinking=False`, and the pinned revision. The `jamit_cad` task returns compact KHR3 0.43.0 constructor Python ending in `cad = document(...)`, without imports or compiler calls. The default run is a 32-step pilot with one diagnostic loss sample per task. It writes khr3-adapter in the working directory. Use a new working directory for separate experiments. `--probe` loads the pinned base on Apple MPS, measures first-token and completion time, and checks save/reload of a temporary untrained adapter.
+The first command checks split groups, references and target syntax offline. Training requires CUDA and access to the model or a cached snapshot. Set BASE_MODEL to a local checkpoint directory to use it. Hub loads pin `BASE_REVISION` unless that variable is overridden. Training and Jamit CAD inference share `TASKS`, `CHAT_TEMPLATE` with `enable_thinking=False`, and the pinned revision. The `jamit_cad` task returns compact KHR3 0.43.0 constructor Python ending in `cad = document(...)`, without imports or compiler calls. Existing Kolmo tasks are unchanged. The default run is a 32-step pilot with one diagnostic loss sample per task. It writes kolmo-adapter in the working directory. Use a new working directory for separate experiments. `--probe` loads the pinned base on Apple MPS, measures first-token and completion time, and checks save/reload of a temporary untrained adapter.
 
+For Kaggle, import training/Kolmo.ipynb and attach the extracted archive as private input. The dataset and model weights are separate from the published wheel.

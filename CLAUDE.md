@@ -14,12 +14,6 @@ Upstream Rapier does not have them. This repository does not use upstream Rapier
 - The one hull is for a round shape under uneven scale, which is no longer round.
 - `ShapeTypes` in the conformance test fails if either is replaced.
 
-## No game content
-
-The packages are `core`, `cad` and `r3f`. They take in a glTF file or a CAD document and keep what the author put
-in it: `object.userData` is the file's `extras`, unread and unchanged. No building kits, world or road generators,
-vehicle parts or game tasks. `packages/core/test/extras.test.mjs` is the example.
-
 ## One of each
 
 - One decoder: `packages/core/src/decode.ts`, run by the GLTFLoader plugin.

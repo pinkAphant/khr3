@@ -116,7 +116,7 @@ jobs:
       # One at a time in this order, so that no package reaches npm before the ones it depends on.
       max-parallel: 1
       matrix:
-        package: [core, cad, r3f]
+        package: [core, c12, cad, r3f, roads, world]
     steps:
       - uses: actions/setup-node@v6
         with:
