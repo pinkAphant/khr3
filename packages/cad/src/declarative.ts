@@ -737,14 +737,15 @@ function evalCondition(when: unknown, ctx: LowerCtx): boolean {
   return evalCadMeasurement(ctx.document, sub, "ratio") !== 0;
 }
 
-function deepInterpolateExtras(value: unknown, ctx: LowerCtx): unknown {
-  if (typeof value === "string") return interpolateString(value, ctx);
-  if (Array.isArray(value)) return value.map((v) => deepInterpolateExtras(v, ctx));
+function lowerExtras(value: unknown, ctx: LowerCtx): unknown {
+  if (Array.isArray(value)) return value.map((v) => lowerExtras(v, ctx));
   if (isPlainObject(value)) {
-    if ("$cad" in value && "unit" in value) return value;
+    if (Object.hasOwn(value, "$cad") && Object.hasOwn(value, "unit") && Object.keys(value).length === 2) {
+      return { $cad: lowerExpr(value.$cad, ctx), unit: value.unit };
+    }
     const out: Record<string, unknown> = Object.create(null);
     for (const [k, v] of Object.entries(value)) {
-      out[k] = deepInterpolateExtras(v, ctx);
+      out[k] = lowerExtras(v, ctx);
     }
     return out;
   }
@@ -1384,7 +1385,7 @@ function lowerSockets(
         id: interpolateString(String(sk.id), ctx),
         ...(Array.isArray(sk.at) ? { at: lowerVec3(sk.at, ctx) } : {}),
         ...(quat ? { quat } : {}),
-        ...(isPlainObject(sk.extras) ? { extras: deepInterpolateExtras(sk.extras, ctx) as Record<string, unknown> } : {}),
+        ...(isPlainObject(sk.extras) ? { extras: lowerExtras(sk.extras, ctx) as Record<string, unknown> } : {}),
       };
     });
   }
@@ -1397,7 +1398,7 @@ function lowerSockets(
       id: cleanId,
       ...(Array.isArray(sk.at) ? { at: lowerVec3(sk.at, ctx) } : {}),
       ...(quat ? { quat } : {}),
-      ...(isPlainObject(sk.extras) ? { extras: deepInterpolateExtras(sk.extras, ctx) as Record<string, unknown> } : {}),
+      ...(isPlainObject(sk.extras) ? { extras: lowerExtras(sk.extras, ctx) as Record<string, unknown> } : {}),
     };
   });
 }
@@ -1438,7 +1439,7 @@ function lowerTriggers(
       ...(Array.isArray(tr.collisionSystems) ? { collisionSystems: tr.collisionSystems as string[] } : {}),
       ...(Array.isArray(tr.collideWithSystems) ? { collideWithSystems: tr.collideWithSystems as string[] } : {}),
       ...(Array.isArray(tr.notCollideWithSystems) ? { notCollideWithSystems: tr.notCollideWithSystems as string[] } : {}),
-      ...(isPlainObject(tr.extras) ? { extras: deepInterpolateExtras(tr.extras, ctx) as Record<string, unknown> } : {}),
+      ...(isPlainObject(tr.extras) ? { extras: lowerExtras(tr.extras, ctx) as Record<string, unknown> } : {}),
     };
   });
 }
@@ -1488,7 +1489,7 @@ function lowerBody(b: DeclarativeBodySpec, ctx: LowerCtx): KhrCadBodySpec | null
     ...(sockets && sockets.length > 0 ? { sockets } : {}),
     ...(triggers && triggers.length > 0 ? { triggers } : {}),
     ...(joint ? { joint } : {}),
-    ...(isPlainObject(b.extras) ? { extras: deepInterpolateExtras(b.extras, ctx) as Record<string, unknown> } : {}),
+    ...(isPlainObject(b.extras) ? { extras: lowerExtras(b.extras, ctx) as Record<string, unknown> } : {}),
   };
 }
 
@@ -1940,7 +1941,7 @@ export function lowerDeclarative(
 
   const mergedExtras =
     resolved.extras || isPlainObject(recipe.extras)
-      ? (deepInterpolateExtras(
+      ? (lowerExtras(
           { ...(resolved.extras ?? {}), ...(isPlainObject(recipe.extras) ? (recipe.extras as Record<string, unknown>) : {}) },
           ctx,
         ) as Record<string, unknown>)

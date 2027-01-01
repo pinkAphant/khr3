@@ -1204,9 +1204,11 @@ export function compileCadDocument(
     });
   }
 
+  // The editor renders this scene directly. Three.js carries userData into glTF extras.
+  if (document.extras) builder.scene.userData = resolveCadExtras(document.extras, env);
+
   const buildSceneExtras = (embedDocument: boolean): Record<string, unknown> | undefined => {
-    const extras = document.extras && resolveCadExtras(document.extras, env);
-    if (!embedDocument) return extras;
+    if (!embedDocument) return undefined;
     // Display preferences belong to the author's editor. Equivalent measurements
     // must have identical physical interchange, including the editable defaults.
     const source = structuredClone(document);
@@ -1215,7 +1217,6 @@ export function compileCadDocument(
       id, typeof input === "object" && "value" in input ? values[id] : structuredClone(input),
     ]));
     return {
-      ...extras,
       khrCad: { document: source, values: { ...values },
         ...(Object.keys(inputs).length ? { overrides: inputs } : {}) },
     };

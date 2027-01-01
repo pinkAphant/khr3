@@ -687,7 +687,7 @@ export function createKhrAsset(name = "Asset", assetOptions: KhrAssetOptions = {
 
       applyLocalPose(bodyNode, options.position, options.quaternion);
       const isStaticFixed = options.motion === undefined || options.motion === "fixed";
-      if (options.extras && isStaticFixed && !options.joint) {
+      if (options.extras) {
         bodyNode.userData = { ...bodyNode.userData, ...structuredClone(options.extras) };
       }
       for (const n of stagedNames) usedNames.add(n);
@@ -730,6 +730,7 @@ export function createKhrAsset(name = "Asset", assetOptions: KhrAssetOptions = {
           [...(options.position ?? [0, 0, 0])] as Vec3,
           [...(options.quaternion ?? [0, 0, 0, 1])] as Quat,
         );
+        if (options.extras) mesh.userData = { ...mesh.userData, ...structuredClone(options.extras) };
         usedNames.add(trimmed);
         (options.parent ?? scene).add(mesh);
         specs.push({
@@ -749,6 +750,7 @@ export function createKhrAsset(name = "Asset", assetOptions: KhrAssetOptions = {
       const node = new Object3D();
       node.name = trimmed;
       applyLocalPose(node, options.position, options.quaternion);
+      if (options.extras) node.userData = structuredClone(options.extras);
       usedNames.add(trimmed);
       (options.parent ?? scene).add(node);
       specs.push({

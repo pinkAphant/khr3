@@ -161,9 +161,17 @@ test("explicit overrides, degree slots and angular limits share one SI value", (
 test("explicit socket and trigger metadata bindings follow overrides through GLB reload", async () => {
   const doc = rig(true);
   const extras = { tuning: { radius: { $cad: "width / 2", unit: "m" }, label: "$width" } };
+  doc.extras = extras;
+  doc.bodies[1].extras = extras;
   doc.bodies[1].sockets[0].extras = extras;
   doc.triggers[0].extras = extras;
   const c = compileCadDocument(doc, { width: 120 });
+  for (const scene of [c.scene, c.toBundle(false).scene]) {
+    for (const node of [scene, ...["Slide", "Grip", "Sense"].map(name => scene.getObjectByName(name))]) {
+      assert.deepEqual(node.userData.tuning, { radius: 0.6, label: "$width" });
+      assert.equal(node.userData.extras, undefined);
+    }
+  }
   const parsed = await parseKhrGlb(await c.toGlb());
   for (const name of ["Grip", "Sense"]) {
     const root = name === "Grip" ? parsed.bodies.find(b => b.object.name === "Slide").object : parsed.scene;

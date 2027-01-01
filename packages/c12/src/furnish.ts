@@ -7,7 +7,8 @@
  * Manual placement and procedural auto-furnishing execute the exact same `canPlaceFurnishing` query.
  */
 import type { PlacedAperture } from "./footprint.js";
-import { canonicalEdgeKey, exactVecKey, type PlacementIndex } from "./piecePlacement.js";
+import { canonicalEdgeKey, createPlacementIndex, exactVecKey, type PlacementIndex } from "./piecePlacement.js";
+import { placePiece } from "./building/placement.js";
 import { resolveConditionalPieces } from "./conditional.js";
 import {
     type AperturePieceKind,
@@ -847,6 +848,37 @@ export function mountAperture<ItemId extends string = string>(
     };
     interior.apertures.set(entity.id, entity);
     return { ok: true, aperture: entity };
+}
+
+/** Replace one insert at its existing socket. Keep shell-only indexes shell-only.
+ * Commit only after checking socket compatibility and the new clearance volume.
+ * A renderer can replace the insert GLB on success without rebuilding its frame. */
+export function replaceAperture<ItemId extends string>(
+    interior: BuildingInterior<ItemId>,
+    id: string,
+    kind: AperturePieceKind,
+    options: { swingSign?: 1 | -1; spec?: PlaceableVolumeSpec } = {},
+): ReturnType<typeof mountAperture> {
+    const old = interior.apertures.get(id);
+    if (!old) return { ok: false, reason: "Unknown aperture id" };
+    if (!isAperturePieceKind(kind)) return { ok: false, reason: "Expected an aperture kind" };
+    const indexed = interior.index.pieces.find(p => p.id === id);
+    if (indexed && indexed.kind !== old.kind) return { ok: false, reason: "Aperture id conflicts with indexed piece" };
+    const index = createPlacementIndex(interior.index.pieces.filter(p => p.id !== id));
+    const piece = { id, kind, pose: old.c12Pose };
+    const placement = placePiece(index, piece);
+    if (!placement.ok) return { ok: false, reason: placement.reason };
+    const apertures = new Map(interior.apertures);
+    apertures.delete(id);
+    const result = mountAperture(
+        { ...interior, index, apertures },
+        { ...piece, framePieceId: old.framePieceId },
+        options,
+    );
+    if (!result.ok) return result;
+    if (indexed) Object.assign(interior.index, index);
+    interior.apertures.set(id, result.aperture);
+    return result;
 }
 
 function itemBaseFootprintXZ(spec: PlaceableVolumeSpec): {

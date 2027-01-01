@@ -1,6 +1,7 @@
 import * as THREE from "three";
 import { ConvexGeometry } from "three/examples/jsm/geometries/ConvexGeometry.js";
 import { patchGlbJsonChunk } from "./glb.js";
+import { compileKhrScene } from "./scene.js";
 import { exportKhrGlb } from "./exporter.js";
 import type { KhrExportNodeSpec, KhrJointLimit } from "./schema.js";
 import {
@@ -77,15 +78,26 @@ function buildColliderMaterialProps(col: KhrColliderSpec) {
     return { friction, staticFriction, dynamicFriction, restitution, frictionCombine, restitutionCombine };
 }
 
-/** Serialize the mounted graph with its physics, then restore temporary
- * collider meshes and preview attributes even if the writer rejects it. */
-export async function exportKhrBundle<T extends KhrBodySpec>(
+/** Both projections must see the same anchors, sensor nodes and body-local frames. */
+function projectBundle<T extends KhrBodySpec, R>(
     bundle: KhrAssetBundle & { bodies: T[] },
-    options: BundleExportOptions<T> = {},
-): Promise<ArrayBuffer> {
-    const geoSwap = prepareExportGeometries(bundle.scene);
+    options: BundleExportOptions<T>,
+    project: (nodes: KhrExportNodeSpec[], meshes: ReadonlyMap<string, THREE.Mesh>) => R,
+): R {
     const tempColNodes: THREE.Object3D[] = [];
     const colliderMeshes = new Map<string, THREE.Mesh<THREE.BufferGeometry, THREE.MeshBasicMaterial>>();
+
+    function restore() {
+        for (const mesh of colliderMeshes.values()) {
+            mesh.removeFromParent();
+            mesh.geometry.dispose();
+            mesh.material.dispose();
+        }
+        for (const node of tempColNodes) {
+            node.removeFromParent();
+        }
+        bundle.scene.updateMatrixWorld(true);
+    }
 
     try {
         const usedNames = new Set<string>();
@@ -139,6 +151,7 @@ export async function exportKhrBundle<T extends KhrBodySpec>(
                         }),
                     );
                     mesh.name = nodeName;
+                    mesh.userData = { ...options.colliderOnlyExtras, khrColliderOnly: true };
                     mesh.position.fromArray(col.localPosition);
                     mesh.quaternion.fromArray(col.localQuaternion);
                     colliderMeshes.set(nodeName, mesh);
@@ -284,30 +297,48 @@ export async function exportKhrBundle<T extends KhrBodySpec>(
             else exportNodes.push({ nodeName, trigger: merged });
         }
         bundle.scene.updateMatrixWorld(true);
-        const bytes = await exportKhrGlb(bundle.scene, exportNodes, options.sceneExtras);
-        if (!colliderMeshes.size) return bytes;
-        // A `geometry.node` collider reads the node's own mesh, so keep it non-rendering in standard glTF viewers.
-        return patchGlbJsonChunk(bytes, (gltf) => {
-            const used = new Set<string>(Array.isArray(gltf.extensionsUsed) ? gltf.extensionsUsed : []);
-            used.add("KHR_node_visibility");
-            gltf.extensionsUsed = [...used];
-            for (const node of gltf.nodes ?? []) {
-                if (node.name && colliderMeshes.has(node.name)) {
-                    node.extras = { ...node.extras, ...options.colliderOnlyExtras, khrColliderOnly: true };
-                    node.extensions = { ...node.extensions, KHR_node_visibility: { visible: false } };
+        const result = project(exportNodes, colliderMeshes);
+        if (result instanceof Promise) return result.finally(restore) as R;
+        restore();
+        return result;
+    } catch (error) {
+        restore();
+        throw error;
+    }
+}
+
+/** Compile an independent runtime scene without a file writer, binary buffer or loader. */
+export function compileKhrBundleScene<TBody = unknown, TJoint = unknown, T extends KhrBodySpec = KhrBodySpec>(
+    bundle: KhrAssetBundle & { bodies: T[] },
+    options: BundleExportOptions<T> = {},
+) {
+    return projectBundle(bundle, options, nodes =>
+        compileKhrScene<TBody, TJoint>(bundle.scene, nodes, options.sceneExtras));
+}
+
+export async function exportKhrBundle<T extends KhrBodySpec>(
+    bundle: KhrAssetBundle & { bodies: T[] },
+    options: BundleExportOptions<T> = {},
+): Promise<ArrayBuffer> {
+    const geoSwap = prepareExportGeometries(bundle.scene);
+    try {
+        return await projectBundle(bundle, options, async (exportNodes, meshes) => {
+            const bytes = await exportKhrGlb(bundle.scene, exportNodes, options.sceneExtras);
+            if (!meshes.size) return bytes;
+            // A `geometry.node` collider reads the node's own mesh, so keep it non-rendering in standard glTF viewers.
+            return patchGlbJsonChunk(bytes, (gltf) => {
+                const used = new Set<string>(Array.isArray(gltf.extensionsUsed) ? gltf.extensionsUsed : []);
+                used.add("KHR_node_visibility");
+                gltf.extensionsUsed = [...used];
+                for (const node of gltf.nodes ?? []) {
+                    if (node.name && meshes.has(node.name)) {
+                        node.extras = { ...node.extras, ...options.colliderOnlyExtras, khrColliderOnly: true };
+                        node.extensions = { ...node.extensions, KHR_node_visibility: { visible: false } };
+                    }
                 }
-            }
+            });
         });
     } finally {
-        for (const mesh of colliderMeshes.values()) {
-            mesh.removeFromParent();
-            mesh.geometry.dispose();
-            mesh.material.dispose();
-        }
-        for (const node of tempColNodes) {
-            node.removeFromParent();
-        }
         geoSwap.restore();
-        bundle.scene.updateMatrixWorld(true);
     }
 }

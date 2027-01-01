@@ -13,6 +13,7 @@ license-files = ["LICENSE", "THREE-LICENSE"]
 keywords = ["glTF", "GLB", "CAD", "physics"]
 
 [project.optional-dependencies]
+train = ["torch>=2.4", "transformers>=5.3,<6", "peft>=0.18", "accelerate>=1", "Pillow>=10"]
 node = ["nodejs-wheel-binaries>=24,<25"]
 
 [project.urls]

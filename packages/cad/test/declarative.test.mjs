@@ -63,3 +63,12 @@ test("presentation units never change canonical GLB bytes", async () => {
   const edited = input => compileCadDocument(native.document, {length: input}).toGlb();
   assert.deepEqual(await edited(1250), await edited({value: 125, unit: "cm"}));
 });
+
+test("only explicit metadata bindings evaluate, including schema constants", () => {
+  const source = parseDeclarativeSchema(schema);
+  source.constants = { divisor: 2 };
+  source.extras = { tags: ["$width", null, { $cad: "width / divisor", unit: "m" }] };
+  const {document, compiled} = compileDeclarative(source, {archetype:"base"});
+  assert.deepEqual(compiled.scene.userData.tags, ["$width", null, 0.2]);
+  assert.deepEqual(compileCadDocument(document, {width:60}).scene.userData.tags, ["$width", null, 0.3]);
+});

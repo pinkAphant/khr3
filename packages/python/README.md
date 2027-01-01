@@ -52,3 +52,16 @@ are outside the document.
 
 To build from the repository root run `npm ci`, `npm run build` and
 `python -m build packages/python`.
+
+## Kolmo training
+
+The optional trainer uses Python and Qwen3.5-2B. The CAD compiler does not require the training dependencies.
+Run these commands from packages/python with the private Kolmo archive extracted into training/data.
+
+    python -m khr3.train --data training/data --check
+    python -m pip install ".[train]"
+    python -m khr3.train --data training/data --steps 32
+
+The first command checks split groups, references and target syntax offline. Training requires CUDA and access to the model or a cached snapshot. Set BASE_MODEL to a local checkpoint directory to use it. The default run is a 32-step pilot with one diagnostic loss sample per task. It writes kolmo-adapter in the working directory. Use a new working directory for separate experiments.
+
+For Kaggle, import training/Kolmo.ipynb and attach the extracted archive as private input. The dataset and model weights are separate from the published wheel.

@@ -883,3 +883,35 @@ test("previewConditionalDelta matches a full rebuild for every roof, wall, and s
   }
   assert.ok(changed > 100, `poses exercised real changes (${changed})`);
 });
+
+for (const indexed of [true, false]) {
+  test(`swap a wall insert atomically (indexed=${indexed})`, async () => {
+    const { replaceAperture } = await import("../dist/index.js");
+    const index = createPlacementIndex();
+    const pad = latticePose(0, 0, 0);
+    const edge = worldSockets("FoundationSquare", pad).find(s => s.kind === "edge");
+    const pose = {pos: edge.mid, yaw: edge.yaw};
+    const insert = {id: "insert", kind: "DoubleDoor", pose, framePieceId: "frame"};
+    assert.ok(placePiece(index, {id:"pad", kind:"FoundationSquare", pose:pad}).ok);
+    assert.ok(placePiece(index, {id:"frame", kind:"WallFrame", pose}).ok);
+    if (indexed) assert.ok(placePiece(index, insert).ok);
+    const interior = createBuildingInterior(index, indexed ? [] : [insert]);
+    const before = interior.apertures.get("insert");
+    assert.ok(before);
+    assert.equal(replaceAperture(interior, "missing", "DoubleDoor").ok, false);
+    assert.equal(replaceAperture(interior, "insert", "DoorLeaf").ok, false);
+    assert.equal(interior.apertures.get("insert"), before);
+    assert.equal(index.frameInsertByEdgeKey.size, Number(indexed));
+    for (const kind of ["GarageDoor", "DoubleDoor"]) {
+      const result = replaceAperture(interior, "insert", kind);
+      assert.ok(result.ok, result.reason);
+      assert.equal(result.aperture.kind, kind);
+      assert.deepEqual(result.aperture.c12Pose, pose);
+      assert.equal(result.aperture.framePieceId, before.framePieceId);
+      assert.equal(interior.apertures.size, 1);
+      assert.equal(index.pieces.length, 2 + Number(indexed));
+      assert.equal(index.pieces.find(p => p.id === "frame").kind, "WallFrame");
+      assert.equal(index.pieces.find(p => p.id === "insert")?.kind, indexed ? kind : undefined);
+    }
+  });
+}
