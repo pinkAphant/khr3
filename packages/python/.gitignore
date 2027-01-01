@@ -5,3 +5,7 @@ training/data/
 training/kolmo-kaggle.zip
 training/c12-data/
 training/kolmo-c12-kaggle.zip
+jamit-probe/
+kolmo-adapter/
+kolmo-checkpoint/
+*.safetensors
