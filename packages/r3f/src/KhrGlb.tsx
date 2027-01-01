@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useSyncExternalStore, type RefObject, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, type RefObject, useState } from "react";
 import { useLoader, useThree } from "@react-three/fiber";
 import { GLTFLoader } from "three/addons/loaders/GLTFLoader.js";
 import { DRACOLoader } from "three/addons/loaders/DRACOLoader.js";
@@ -17,6 +17,10 @@ import {
   RoundConeCollider,
   RoundCuboidCollider,
   RoundCylinderCollider,
+  EllipsoidCollider,
+  RoundTaperedCylinderCollider,
+  ScaledTaperedCapsuleCollider,
+  ScaledTaperedCylinderCollider,
   TaperedCapsuleCollider,
   TaperedCylinderCollider,
   TrimeshCollider,
@@ -27,13 +31,10 @@ import {
   type RapierRigidBody,
 } from "@pinkaphant/react-three-rapier";
 import type RAPIER from "@pinkaphant/rapier3d-simd-compat";
-import { Matrix4, type Object3D, Quaternion, type Skeleton, type SkinnedMesh, Vector3 } from "three";
-import { extractColliderBuffers, registerKhrPlugins, type KhrCompoundLimit, type KhrImplicitShape, cloneTree } from "@khr3/core";
+import { type Object3D, Quaternion, type Skeleton, type SkinnedMesh, Vector3 } from "three";
+import { extractColliderBuffers, registerKhrPlugins, cloneTree } from "@khr3/core";
 import type {
-  KhrCombineMode,
-  KhrColliderDesc,
   KhrColliderProps,
-  KhrParsedCollider,
   KhrCollisionFilter,
   KhrGlbHandlers,
   KhrGlbLoaderOptions,
@@ -58,31 +59,6 @@ function nearEqualScale(a: number, b: number): boolean {
   return Math.abs(a - b) <= SCALE_UNIFORM_TOL * Math.max(a, b);
 }
 
-function roundHull(
-  shape: Extract<KhrImplicitShape, { type: "sphere" | "capsule" | "cylinder" }>,
-  scale: Vector3,
-): Float32Array {
-  const points: number[] = [];
-  function ring(radius: number, y: number) {
-    for (let i = 0; i < 32; i++) {
-      const angle = (i * Math.PI) / 16;
-      points.push(scale.x * radius * Math.cos(angle), scale.y * y, scale.z * radius * Math.sin(angle));
-    }
-  }
-  function sphere(radius: number, center: number) {
-    for (let i = -8; i <= 8; i++) {
-      const a = (i * Math.PI) / 16;
-      ring(radius * Math.cos(a), center + radius * Math.sin(a));
-    }
-  }
-  if (shape.type === "sphere") sphere(shape.radius, 0);
-  else {
-    const end = shape.type === "cylinder" ? ring : sphere;
-    end(shape.radiusTop, shape.height / 2);
-    end(shape.radiusBottom, -shape.height / 2);
-  }
-  return new Float32Array(points);
-}
 type Round = { height?: number; radiusTop?: number; radiusBottom?: number };
 const _center = new Vector3();
 const _inertia = new Vector3();
@@ -93,9 +69,6 @@ interface CompiledCollisionFilter {
   systems: readonly string[];
   collideWith: ReadonlySet<string> | null;
   notCollideWith: ReadonlySet<string> | null;
-  modes: Modes;
-  version: readonly [Rule, Rule];
-  twin: boolean;
 }
 
 const worldFilters = new WeakMap<RAPIER.World, Map<number, CompiledCollisionFilter>>();
@@ -109,12 +82,8 @@ function getWorldFilters(world: RAPIER.World): Map<number, CompiledCollisionFilt
   return map;
 }
 
-function compileCollisionFilter(
-  filter: KhrCollisionFilter,
-  rest: Pick<CompiledCollisionFilter, "modes" | "version" | "twin">,
-): CompiledCollisionFilter {
+function compileCollisionFilter(filter: KhrCollisionFilter): CompiledCollisionFilter {
   return {
-    ...rest,
     systems: filter.collisionSystems ?? [],
     collideWith: filter.collideWithSystems ? new Set(filter.collideWithSystems) : null,
     notCollideWith: filter.notCollideWithSystems ? new Set(filter.notCollideWithSystems) : null,
@@ -142,68 +111,8 @@ function pairAllows(
   a: CompiledCollisionFilter | undefined,
   b: CompiledCollisionFilter | undefined,
 ): boolean {
-  if (!filterAllows(a, b ? b.systems : []) || !filterAllows(b, a ? a.systems : [])) return false;
-  // Against a collider khr3 did not mount, only the original counts. Otherwise exactly one version of each meets.
-  if (!a || !b) return !(a ?? b)?.twin;
-  return [0, 1].every((k) =>
-    a.version[k] === ruleAgainst(a.modes[k], b.modes[k]) && b.version[k] === ruleAgainst(b.modes[k], a.modes[k]));
+  return filterAllows(a, b?.systems ?? []) && filterAllows(b, a?.systems ?? []);
 }
-
-// The spec's priority, strongest first. An unset mode yields to any other.
-const PRIORITY: readonly KhrCombineMode[] = ["average", "minimum", "maximum", "multiply"];
-type Modes = [friction: KhrCombineMode | undefined, restitution: KhrCombineMode | undefined];
-
-/** The rule a collider must carry against a partner so that Rapier, which applies the larger of two rules, applies the spec's. */
-function ruleAgainst(own: KhrCombineMode | undefined, other: KhrCombineMode | undefined): Rule {
-  const want = PRIORITY.find((mode) => mode === own || mode === other);
-  return own && want ? Math.min(rules[own], rules[want]) : Rule.Average;
-}
-
-/** Modes used by every mounted asset in a world, as `0average` (friction) or `1average` (restitution). */
-const worldModes = new WeakMap<RAPIER.World, { counts: Map<string, number>; listeners: Set<() => void>; text: string }>();
-
-function useWorldModes(world: RAPIER.World, own: string): string[] {
-  let store = worldModes.get(world);
-  if (!store) worldModes.set(world, (store = { counts: new Map(), listeners: new Set(), text: "" }));
-  const { counts, listeners } = store;
-  const subscribe = useCallback((listener: () => void) => {
-    listeners.add(listener);
-    return () => void listeners.delete(listener);
-  }, [listeners]);
-  const text = useSyncExternalStore(subscribe, () => store.text);
-  useEffect(() => {
-    const add = (by: number) => {
-      for (const mode of own.split(" ").filter(Boolean)) {
-        const count = (counts.get(mode) ?? 0) + by;
-        if (count) counts.set(mode, count);
-        else counts.delete(mode);
-      }
-      store.text = [...counts.keys()].sort().join(" ");
-      for (const listener of listeners) listener();
-    };
-    add(1);
-    return () => add(-1);
-  }, [store, counts, listeners, own]);
-  return [...new Set(`${own} ${text}`.split(" ").filter(Boolean))];
-}
-
-function modesOf(item: KhrParsedCollider, asset: KhrParsedAsset): Modes {
-  const index = (item.data as KhrColliderDesc).physicsMaterial;
-  const material = index === undefined ? undefined : asset.physics.physicsMaterials?.[index];
-  return [material?.frictionCombine, material?.restitutionCombine];
-}
-
-/** Every pair of rules a collider needs in this world. The first is its own. Each other one is mounted as a massless twin. */
-function versionsOf(modes: Modes, present: string[]): [Rule, Rule][] {
-  const [friction, restitution] = modes.map((own, k) => [...new Set([
-    ruleAgainst(own, undefined),
-    ...present.filter((m) => m[0] === String(k)).map((m) => ruleAgainst(own, m.slice(1) as KhrCombineMode)),
-  ])]) as [Rule[], Rule[]];
-  return friction.flatMap((f) => restitution.map((r): [Rule, Rule] => [f, r]));
-}
-
-/** Colliders that exist only to carry another combine rule. They weigh nothing. */
-const twins = new WeakSet<RAPIER.Collider>();
 
 function KhrFilterHooks(): null {
   const { world, rapier } = useRapier();
@@ -246,7 +155,7 @@ function applyBodyMotion(
   body.setAdditionalMassProperties(0, ZERO_VEC, ZERO_VEC, IDENTITY_QUAT, false);
   for (let i = 0; i < body.numColliders(); i++) {
     const c = body.collider(i);
-    if (!c.isSensor() && !twins.has(c)) c.setDensity(1);
+    if (!c.isSensor()) c.setDensity(1);
   }
   body.recomputeMassPropertiesFromColliders();
 
@@ -259,7 +168,7 @@ function applyBodyMotion(
   if (motion.mass !== undefined && motion.mass > 0 && original > 0 && !hasExplicitFrame) {
     for (let i = 0; i < body.numColliders(); i++) {
       const c = body.collider(i);
-      if (!c.isSensor() && !twins.has(c)) c.setDensity(motion.mass / original);
+      if (!c.isSensor()) c.setDensity(motion.mass / original);
     }
     body.recomputeMassPropertiesFromColliders();
     return;
@@ -438,11 +347,7 @@ const _p1 = new Vector3();
 const _p2 = new Vector3();
 const _q1 = new Quaternion();
 const _q2 = new Quaternion();
-const _rel = new Quaternion();
-const _u = new Vector3();
-const _v = new Vector3();
 const _w = new Vector3();
-const _m = new Matrix4();
 const UNIT_X = new Vector3(1, 0, 0);
 
 /** Where a node sits on its body's node, in world units. */
@@ -452,86 +357,6 @@ function onBody(node: Object3D, frame: Object3D, position: Vector3, quaternion: 
   const inverse = frame.getWorldQuaternion(quaternion).invert();
   node.getWorldPosition(position).sub(frame.getWorldPosition(_w)).applyQuaternion(inverse);
   inverse.multiply(node.getWorldQuaternion(_q2));
-}
-
-/** Rotation whose X and Y axes are the two directions. */
-const facing = (x: Vector3, y: Vector3, out: Quaternion) =>
-  out.setFromRotationMatrix(_m.makeBasis(x, y, _w.crossVectors(x, y).normalize()));
-
-/**
- * One limit as its own Rapier joint. Before each step the joint is turned so that its X axis lies along the
- * distance, or about the rotation, that the limit measures. X then carries the limit, or its spring while past it.
- */
-function KhrLimit({ link, limit, mountedScene }: Pick<KhrJointProps, "link" | "mountedScene"> & { limit: KhrCompoundLimit }): null {
-  const { world, rapier } = useRapier();
-  const mounted = useRef<{ joint: RAPIER.ImpulseJoint; b1: RapierRigidBody; b2: RapierRigidBody } | null>(null);
-  const release = useCallback(() => {
-    const joint = mounted.current?.joint;
-    mounted.current = null;
-    if (joint && world.getImpulseJoint(joint.handle) === joint) world.removeImpulseJoint(joint, true);
-  }, [world]);
-  useEffect(() => release, [release]);
-
-  useBeforePhysicsStep(() => {
-    const b1 = link.first.ref.current, b2 = link.second.ref.current;
-    if (!b1 || !b2 || !link.ref.current?.isEnabled()) return release();
-    if (mounted.current?.b1 !== b1 || mounted.current.b2 !== b2) {
-      release();
-      const made = world.createImpulseJoint(rapier.JointData.generic(ZERO_VEC, ZERO_VEC, UNIT_X, 0 as RAPIER.JointAxesMask), b1, b2, true);
-      made.setContactsEnabled(link.contacts);
-      mounted.current = { joint: made, b1, b2 };
-    }
-    const { joint } = mounted.current;
-    const { type, axes, min, max, stiffness, damping } = limit;
-    const angular = type === "angular", size = mountScale(mountedScene), unit = angular ? 1 : size;
-    const frameA = _q1.copy(b1.rotation() as Quaternion).multiply(link.a.quaternion);
-    const frameB = _q2.copy(b2.rotation() as Quaternion).multiply(link.b.quaternion);
-    const turnA = new Quaternion(), turnB = new Quaternion();
-    _u.set(0, 0, 0).setComponent(axes[0]!, 1);
-    let value: number;
-    if (!angular) {
-      _p1.copy(link.a.position).multiplyScalar(size).applyQuaternion(b1.rotation() as Quaternion).add(b1.translation());
-      _p2.copy(link.b.position).multiplyScalar(size).applyQuaternion(b2.rotation() as Quaternion).add(b2.translation());
-      _v.copy(_p2).sub(_p1).applyQuaternion(_rel.copy(frameA).invert());
-      value = _v.getComponent(axes[0]!);
-      if (axes.length > 1) {
-        for (let i = 0; i < 3; i++) if (!axes.includes(i)) _v.setComponent(i, 0);
-        value = _v.length();
-        if (value > 1e-9) _u.copy(_v).divideScalar(value);
-      }
-      turnA.setFromUnitVectors(UNIT_X, _u);
-    } else {
-      const rel = _rel.copy(frameA).invert().multiply(frameB);
-      if (rel.w < 0) rel.set(-rel.x, -rel.y, -rel.z, -rel.w);
-      _v.set(rel.x, rel.y, rel.z);
-      if (axes.length === 2) {
-        // A cone: the swing of the free axis, whatever the twist about it.
-        const free = [0, 1, 2].find((i) => !axes.includes(i))!;
-        const from = new Vector3().setComponent(free, 1), to = from.clone().applyQuaternion(rel);
-        value = from.angleTo(to);
-        _v.crossVectors(from, to);
-        if (_v.length() > 1e-9) _u.copy(_v).normalize();
-        facing(_u, from, turnA);
-        facing(_u, to, turnB).premultiply(rel.invert());
-      } else {
-        const sine = axes.length === 1 ? _v.getComponent(axes[0]!) : _v.length();
-        value = 2 * Math.asin(Math.max(-1, Math.min(1, sine)));
-        if (axes.length === 3 && sine > 1e-9) _u.copy(_v).divideScalar(sine);
-        turnB.copy(turnA.setFromUnitVectors(UNIT_X, _u));
-      }
-    }
-    joint.setLocalFrame1(_p1.copy(link.a.position).multiplyScalar(size), turnA.premultiply(link.a.quaternion));
-    joint.setLocalFrame2(_p2.copy(link.b.position).multiplyScalar(size), turnB.premultiply(link.b.quaternion));
-
-    const axis = angular ? 3 : 0, { raw } = world.impulseJoints;
-    const lo = Math.max(-F32_MAX, min * unit), hi = Math.min(F32_MAX, max * unit);
-    if (stiffness === Infinity) return raw.jointSetLimits(joint.handle, axis, lo, hi);
-    raw.jointConfigureMotorModel(joint.handle, axis, rapier.MotorModel.ForceBased as number);
-    raw.jointConfigureMotor(joint.handle, axis, value < lo ? lo : hi, 0, stiffness, damping);
-    // A motor without stiffness or damping is a rigid brake, so switch it off inside the limit by its force.
-    raw.jointSetMotorMaxForce(joint.handle, axis, value < lo || value > hi ? F32_MAX : 0);
-  });
-  return null;
 }
 
 function KhrJoint({ link, nodes, mountedScene, warn }: KhrJointProps) {
@@ -562,7 +387,7 @@ function KhrJoint({ link, nodes, mountedScene, warn }: KhrJointProps) {
     joint: RAPIER.ImpulseJoint;
     b1: RapierRigidBody;
     b2: RapierRigidBody;
-    sig: number;
+    sig: string;
     linkRef: { current: RAPIER.ImpulseJoint | null };
   } | null>(null);
 
@@ -592,7 +417,7 @@ function KhrJoint({ link, nodes, mountedScene, warn }: KhrJointProps) {
     for (let ax = 0; ax < 6; ax++) if (axisBounds[ax]) boundedMask |= 1 << ax;
     let drivenMask = 0;
     for (const d of drives) drivenMask |= 1 << (d.axis + (d.type === "angular" ? 3 : 0));
-    const sig = lockedAxes | (boundedMask << 6) | (drivenMask << 12);
+    const sig = JSON.stringify([lockedAxes, boundedMask, drivenMask, link.compound]);
 
     let cur = mountedRef.current;
     if (
@@ -633,6 +458,20 @@ function KhrJoint({ link, nodes, mountedScene, warn }: KhrJointProps) {
         raw.jointSetLimits(joint.handle, ax, lo, hi);
       }
     }
+    let coupled = 0;
+    for (const limit of link.compound) {
+      if (!limit.axes.length) continue;
+      const linear = limit.type === "linear";
+      const axes = limit.axes.map((axis) => axis + (linear ? 0 : 3));
+      const first = Math.min(...axes);
+      const unit = linear ? size : 1;
+      if (axes.length > 1) for (const axis of axes) coupled |= 1 << axis;
+      raw.jointSetLimits(joint.handle, first, Math.max(-F32_MAX, limit.min * unit), Math.min(F32_MAX, limit.max * unit));
+      if (Number.isFinite(limit.stiffness)) {
+        raw.jointSetLimitSpring(joint.handle, first, limit.stiffness, limit.damping);
+      }
+    }
+    raw.jointSetCoupledAxes(joint.handle, coupled, true);
     for (const d of drives) {
       const ax = d.axis + (d.type === "angular" ? 3 : 0);
       const unit = ax < 3 ? size : 1;
@@ -650,18 +489,17 @@ function KhrJoint({ link, nodes, mountedScene, warn }: KhrJointProps) {
       raw.jointSetMotorMaxForce(
         joint.handle,
         ax,
-        // Without stiffness or damping a Rapier motor is a rigid brake. The spec's drive then applies no force.
-        !d.stiffness && !d.damping ? 0 : d.maxForce !== undefined && Number.isFinite(d.maxForce) ? Math.min(d.maxForce, F32_MAX) : F32_MAX,
+        d.maxForce !== undefined && Number.isFinite(d.maxForce) ? Math.min(d.maxForce, F32_MAX) : F32_MAX,
       );
     }
   });
 
   useEffect(() => releaseMounted, [releaseMounted, world]);
 
-  return link.compound.map((limit, i) => <KhrLimit key={i} link={link} limit={limit} mountedScene={mountedScene} />);
+  return null;
 }
 
-function KhrCollider({ item, asset, frame, onResize, version, twin = false, hooked, onIntersectionEnter, onIntersectionExit, onCollisionEnter, onCollisionExit, onContactForce }: KhrColliderProps) {
+function KhrCollider({ item, asset, frame, onResize, onIntersectionEnter, onIntersectionExit, onCollisionEnter, onCollisionExit, onContactForce }: KhrColliderProps) {
   const { world, rapier } = useRapier();
   const { data, sensor, position, quaternion } = item;
   const [resized, setResized] = useState<Vector3>();
@@ -669,13 +507,7 @@ function KhrCollider({ item, asset, frame, onResize, version, twin = false, hook
   const geo = data.geometry;
   const shape = geo.shape === undefined ? undefined : asset.shapes?.[geo.shape];
   const filter = data.collisionFilter === undefined ? undefined : asset.physics.collisionFilters?.[data.collisionFilter];
-  const [frictionRule, restitutionRule] = version;
-  const compiledFilter = useMemo(
-    () => (filter || hooked
-      ? compileCollisionFilter(filter ?? {}, { modes: modesOf(item, asset), version: [frictionRule, restitutionRule], twin })
-      : undefined),
-    [filter, hooked, item, asset, frictionRule, restitutionRule, twin],
-  );
+  const compiledFilter = useMemo(() => filter && compileCollisionFilter(filter), [filter]);
 
   const bound = useRef<RAPIER.Collider | null>(null);
   const bind = useCallback(
@@ -683,12 +515,11 @@ function KhrCollider({ item, asset, frame, onResize, version, twin = false, hook
       // react-three-rapier never calls ref(null), so retire the previous handle here.
       if (bound.current) worldFilters.get(world)?.delete(bound.current.handle);
       bound.current = col;
-      if (col && twin) twins.add(col);
       if (!col || !compiledFilter) return;
       col.setActiveHooks(col.activeHooks() | rapier.ActiveHooks.FILTER_CONTACT_PAIRS | rapier.ActiveHooks.FILTER_INTERSECTION_PAIRS);
       getWorldFilters(world).set(col.handle, compiledFilter);
     },
-    [world, rapier, compiledFilter, twin],
+    [world, rapier, compiledFilter],
   );
   // An animated collider follows its node on its body. Each copy of it does.
   useBeforePhysicsStep(() => {
@@ -723,16 +554,6 @@ function KhrCollider({ item, asset, frame, onResize, version, twin = false, hook
   const uniform = circular && nearEqualScale(x, y);
   const radial = 0.5 * (x + z);
   const buffers = useMemo(() => extractColliderBuffers({ ...item, scale }, asset), [item, scale, asset]);
-  // A round shape under uneven scale is no longer round. Use the hull of its scaled surface.
-  const hullPoints = useMemo(() => {
-    if (shape?.type === "sphere" && !uniform) return roundHull({ type: "sphere", radius: shape.sphere!.radius! }, scale);
-    if ((shape?.type === "capsule" && !uniform) || (shape?.type === "cylinder" && !circular)) {
-      const { height, radiusTop, radiusBottom } = (shape.type === "capsule" ? shape.capsule : shape.cylinder) as Required<Round>;
-      return roundHull({ type: shape.type, height, radiusTop, radiusBottom }, scale);
-    }
-    return undefined;
-  }, [shape, scale, circular, uniform]);
-
   function skip(reason: string) {
     return asset.warn(`Node ${item.index} (${item.name}): skipped ${sensor ? "trigger" : "collider"} — ${reason}`);
   }
@@ -740,8 +561,7 @@ function KhrCollider({ item, asset, frame, onResize, version, twin = false, hook
   const ends = shape?.type === "cylinder" ? shape.cylinder : undefined;
   const fits = shape?.type === "box"
     ? rounded < Math.min(...shape.box!.size!) * x / 2
-    : ends && (ends.radiusTop === ends.radiusBottom || !ends.radiusTop || !ends.radiusBottom) &&
-      rounded < Math.min(ends.height! / 2, Math.max(ends.radiusTop!, ends.radiusBottom!)) * x;
+    : ends && rounded < Math.min(ends.height! / 2, ends.radiusTop! || Infinity, ends.radiusBottom! || Infinity) * x;
   // A rounding that Rapier cannot build keeps the collider, with its edges sharp.
   const border = rounded > 0 && uniform && fits ? rounded : 0;
   if (rounded > 0 && !border) asset.warn(`Node ${item.index} (${item.name}): borderRadius ignored, because its shape or scale does not allow it`);
@@ -757,10 +577,13 @@ function KhrCollider({ item, asset, frame, onResize, version, twin = false, hook
     ...(sensor
       ? { density: 0, activeCollisionTypes: DEFAULT | KINEMATIC_FIXED | KINEMATIC_KINEMATIC, onIntersectionEnter, onIntersectionExit }
       : { onCollisionEnter, onCollisionExit, onContactForce }),
-    ...(material && { friction: material.dynamicFriction, restitution: material.restitution }),
-    ...(twin && { density: 0 }),
-    frictionCombineRule: frictionRule,
-    restitutionCombineRule: restitutionRule,
+    ...(material && {
+      friction: material.dynamicFriction,
+      staticFriction: material.staticFriction,
+      restitution: material.restitution,
+    }),
+    frictionCombineRule: material?.frictionCombine ? rules[material.frictionCombine] : Rule.Unset,
+    restitutionCombineRule: material?.restitutionCombine ? rules[material.restitutionCombine] : Rule.Unset,
   };
 
   if (buffers === "infinite plane") return <HalfSpaceCollider {...props} args={[{ x: 0, y: 1, z: 0 }]} />;
@@ -772,7 +595,6 @@ function KhrCollider({ item, asset, frame, onResize, version, twin = false, hook
       <TrimeshCollider {...props} args={[buffers.points, buffers.indices, rapier.TriMeshFlags.FIX_INTERNAL_EDGES]} />
     );
   }
-  if (hullPoints) return <ConvexHullCollider {...props} args={[hullPoints]} />;
 
   switch (shape?.type) {
     case "box": {
@@ -781,11 +603,21 @@ function KhrCollider({ item, asset, frame, onResize, version, twin = false, hook
       if (border === 0) return <CuboidCollider {...props} args={[hx, hy, hz]} />;
       return <RoundCuboidCollider {...props} args={[hx - border, hy - border, hz - border, border]} />;
     }
-    case "sphere":
-      return <BallCollider {...props} args={[shape.sphere!.radius! * radial]} />;
+    case "sphere": {
+      const radius = shape.sphere!.radius!;
+      return uniform ? <BallCollider {...props} args={[radius * radial]} />
+        : <EllipsoidCollider {...props} args={[radius * x, radius * y, radius * z]} />;
+    }
     case "capsule":
     case "cylinder": {
       const round = (shape.type === "capsule" ? shape.capsule : shape.cylinder) as Required<Round>;
+      if ((shape.type === "capsule" && !uniform) || !circular) {
+        const args: [number, number, number, number, number, number] = [
+          round.height / 2, round.radiusBottom, round.radiusTop, x, y, z,
+        ];
+        return shape.type === "capsule" ? <ScaledTaperedCapsuleCollider {...props} args={args} />
+          : <ScaledTaperedCylinderCollider {...props} args={args} />;
+      }
       const half = (round.height * y) / 2;
       // A mirrored node arrives here as a half turn and a negative X scale, so the ends keep their places.
       const top = round.radiusTop * radial, bottom = round.radiusBottom * radial;
@@ -803,6 +635,15 @@ function KhrCollider({ item, asset, frame, onResize, version, twin = false, hook
       }
       const wide = Math.max(top, bottom);
       if (top === bottom) return <RoundCylinderCollider {...props} args={[half - border, wide - border, border]} />;
+      if (top && bottom) {
+        // Inset both caps and the sloping side by the same normal distance.
+        // Evaluate the inset side at the new cap heights before dilating it.
+        const slope = (top - bottom) / (2 * half);
+        const inset = border * Math.hypot(1, slope);
+        const lower = bottom + border * slope - inset;
+        const upper = top - border * slope - inset;
+        return <RoundTaperedCylinderCollider {...props} args={[half - border, lower, upper, border]} />;
+      }
       // Rapier cones point up. Turn one that points down over.
       const turned = bottom === 0 ? { quaternion: quaternion.clone().multiply(new Quaternion(1, 0, 0, 0)).toArray() } : {};
       return <RoundConeCollider {...props} {...turned} args={[half - border, wide - border, border]} />;
@@ -826,11 +667,6 @@ export function KhrScene({
 }: KhrSceneProps) {
   const { rapier, world } = useRapier();
   const instance = useMemo(() => cloneParsedAsset(asset), [asset]);
-  const own = useMemo(() => [...new Set(instance.bodies.flatMap((b) => b.colliders.flatMap((item) =>
-    item.sensor ? [] : modesOf(item, instance).flatMap((mode, k) => (mode ? [`${k}${mode}`] : [])))))].sort().join(" "), [instance]);
-  const present = useWorldModes(world, own);
-  // Two modes of one kind in a world are what makes the priority matter.
-  const hooked = ["0", "1"].some((k) => present.filter((mode) => mode[0] === k).length > 1);
   const started = useRef(new WeakSet<RapierRigidBody>());
 
   function rebuildMass(ref: KhrParsedBody["ref"]) {
@@ -893,7 +729,7 @@ export function KhrScene({
 
   return (
     <group {...props} ref={ref} dispose={null}>
-      {(filtered || hooked) && <KhrFilterHooks />}
+      {filtered && <KhrFilterHooks />}
       <primitive object={instance.scene} />
       {instance.bodies.map(({ object, motion, animated, position, rotation, colliders, ref: bodyRef }) => (
         <RigidBody
@@ -918,13 +754,9 @@ export function KhrScene({
           lockTranslations={Boolean(motion && !animated && !motion.isKinematic && motion.mass === 0)}
         >
           {motion && !animated && <primitive object={object} />}
-          {colliders
-            .flatMap((item, i) => (item.sensor ? [[Rule.Average, Rule.Average] as [Rule, Rule]] : versionsOf(modesOf(item, instance), present))
-              .map((version, v) => ({ key: `${v}:${i}`, item, version, twin: v > 0 })))
-            .sort((a, b) => Number(a.twin) - Number(b.twin))
-            .map(({ key, ...collider }) => (
-              <KhrCollider key={key} asset={instance} hooked={hooked} frame={object} onResize={() => rebuildMass(bodyRef)} {...collider} {...handlers} />
-            ))}
+          {colliders.map((item, i) => (
+            <KhrCollider key={i} item={item} asset={instance} frame={object} onResize={() => rebuildMass(bodyRef)} {...handlers} />
+          ))}
         </RigidBody>
       ))}
       {instance.joints.map((link) => (

@@ -126,10 +126,7 @@ function checkMounted(m) {
   const parts = new Set(nodes.flatMap((n) => n.trigger?.nodes ?? []));
   const carried = nodes.filter((n) => !n.motion && animated.has(n.i) && !parts.has(n.i) && m.motionOwner(n.i) === undefined);
   assert.equal(moving, dynamic.length + carried.length, "bodies with motion");
-  // A file that mixes combine modes may mount a massless copy of a collider for a second rule.
-  const modes = (key) => new Set((tables.physicsMaterials ?? []).map((material) => material[key]).filter(Boolean)).size;
-  if (modes("frictionCombine") < 2 && modes("restitutionCombine") < 2) assert.equal(solidCount, solids.length, "colliders");
-  else assert.ok(solidCount >= solids.length, "colliders");
+  assert.equal(solidCount, solids.length, "one solid per authored collider");
   assert.equal(sensorCount, sensors.length, "triggers");
   assert.equal(asset.joints.length, joints.length, "joints");
   assert.ok(asset.joints.every((j) => j.ref.current), "every joint is live");
@@ -163,10 +160,12 @@ function checkMounted(m) {
     assert.ok(c, `${name} collider`);
     const material = tables.physicsMaterials?.[collider.physicsMaterial];
     if (material) {
+      near(c.staticFriction(), material.staticFriction ?? 0.6, 1e-6, `${name} static friction`);
       near(c.friction(), material.dynamicFriction ?? 0.6, 1e-6, `${name} friction`);
       near(c.restitution(), material.restitution ?? 0, 1e-6, `${name} restitution`);
       for (const [key, got] of [["frictionCombine", c.frictionCombineRule()], ["restitutionCombine", c.restitutionCombineRule()]]) {
-        assert.equal(got, RAPIER.CoefficientCombineRule[RULE[material[key] ?? "average"]], `${name} ${key}`);
+        const expected = material[key] === undefined ? "Unset" : RULE[material[key]];
+        assert.equal(got, RAPIER.CoefficientCombineRule[expected], `${name} ${key}`);
       }
     }
     const shape = shapes[collider.geometry.shape];
@@ -677,6 +676,7 @@ model("mirrored taper", "a negative Y scale swaps the ends of a tapered shape", 
   ["capsule", "cylinder"].map((type) => ({ type, [type]: { height: 1, radiusBottom: 0.5, radiusTop: 0.25 } }))));
 
 model("combine modes", "average beats minimum, which beats maximum, which beats multiply", async (m) => {
+  m.world.colliders.forEach((c) => assert.equal(c.frictionCombineRule(), RAPIER.CoefficientCombineRule.Unset));
   const top = [0, 0, 0], hit = [false, false, false];
   for (let f = 0; f < 110; f++) {
     await m.advance(1);
@@ -783,12 +783,11 @@ model("animated part", "an animated collider moves on the simulated body it belo
   { name: "arm", translation: [0, 1, 0], ...ext({ collider: shape(0) }) },
 ], [CUBE]));
 
-model("animated mixed modes", "every copy of an animated collider follows it, whatever combine rule it carries", async (m) => {
+model("animated mixed modes", "animated colliders follow their nodes without copies for mixed combine modes", async (m) => {
   await play(m, m.asset.nodes.get(m.named("base")).owner.object)(90);
   const heights = [];
   m.world.colliders.forEach((c) => heights.push(Math.round(c.translation().y * 1000) / 1000));
-  assert.deepEqual([...new Set(heights)].sort(), [-5, 0, 2], `colliders at ${heights}`);
-  assert.ok(heights.filter((h) => h === 2).length > 1, `the lift has a copy: ${heights}`);
+  assert.deepEqual(heights.sort((a, b) => a - b), [-5, 0, 2], "one collider per node");
 }, () => {
   const { json, rest } = readGlb(rising(1, [0, 0, 0], [0, 2, 0], [
     { name: "base", children: [1], ...ext({ motion: { isKinematic: true }, collider: shape(0) }) },

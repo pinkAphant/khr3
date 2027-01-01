@@ -56,16 +56,10 @@ export type KhrGlbHandlers = {
 export type KhrColliderProps = KhrGlbHandlers & {
   item: KhrParsedCollider;
   asset: KhrParsedAsset;
-  /** Friction and restitution rule this collider carries. */
-  version: [RAPIER.CoefficientCombineRule, RAPIER.CoefficientCombineRule];
   /** The body's node. Animated colliders sit on the body as their nodes sit on this one. */
   frame: Object3D;
   /** An animation resized the collider, so the body's mass properties need building again. */
   onResize: () => void;
-  /** A copy that only carries another rule. */
-  twin?: boolean;
-  /** Whether the world mixes combine modes, so that pairs must be matched by version. */
-  hooked: boolean;
 };
 
 export interface KhrJointProps {

@@ -243,7 +243,7 @@ export type KhrJointAxisBounds = [
   [number, number] | undefined,
 ];
 
-/** A limit one Rapier joint axis cannot hold: soft, or measured over several axes at once. */
+/** A spring limit or a limit measured over several axes of one joint. */
 export interface KhrCompoundLimit {
   type: "linear" | "angular";
   axes: number[];
@@ -260,7 +260,7 @@ export interface CompiledKhrJointLimits {
   compound: KhrCompoundLimit[];
 }
 
-/** Sort a joint's limits into what one Rapier joint holds and the rest. Masks and bounds index X, Y, Z, then rotations. */
+/** Group locks, axis bounds and compound limits for one joint. Masks and bounds index X, Y, Z, then rotations. */
 export function compileKhrJointLimits(limits: readonly KhrJointLimit[] = []): CompiledKhrJointLimits {
   const axisBounds: KhrJointAxisBounds = [undefined, undefined, undefined, undefined, undefined, undefined];
   const out: CompiledKhrJointLimits = { lockedAxes: 0, axisBounds, compound: [] };

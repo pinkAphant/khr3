@@ -236,7 +236,7 @@ test("r3f 7: 1-ULP TRS uniform scale stays analytical, hull fallbacks carry exac
   jitterTapered.scale.set(0.26224279403686523, 0.26224276423454285, 0.26224279403686523);
   root.add(jitterTapered);
 
-  // Intentional anisotropy above SCALE_UNIFORM_TOL=1e-6 (e.g. 2e-5 relative difference) routes to roundHull + roundHullMassProperties
+  // Intentional anisotropy above SCALE_UNIFORM_TOL=1e-6 (e.g. 2e-5 relative difference) uses the exact scaled capsule
   const anisoTapered = new THREE.Object3D();
   anisoTapered.name = "AnisoTapered";
   anisoTapered.position.set(1.5, 0, 0);
@@ -350,8 +350,9 @@ test("r3f 7: 1-ULP TRS uniform scale stays analytical, hull fallbacks carry exac
   assert.equal(jitterBody.numColliders(), 1, "1-ULP TRS uniform scale (<= 1e-6) mounts single native TaperedCapsuleCollider");
 
   const anisoBody = byName("AnisoTapered");
-  assert.equal(anisoBody.numColliders(), 1, "2e-5 anisotropy (> 1e-6) routes to roundHull ConvexHullCollider");
-  assert.ok(Math.abs(anisoBody.mass() - 0.3772) < 0.01, `Parry native ConvexHull mass=${anisoBody.mass()}`);
+  assert.equal(anisoBody.numColliders(), 1);
+  assert.equal(anisoBody.collider(0).shapeType(), RAPIER.ShapeType.ScaledTaperedCapsule);
+  assert.ok(Math.abs(anisoBody.mass() - 0.3772) < 0.01, `Parry scaled capsule mass=${anisoBody.mass()}`);
 
   const frustumBody = byName("Frustum");
   assert.equal(frustumBody.numColliders(), 1, "Frustum mounts single native TaperedCylinderCollider");
@@ -359,10 +360,10 @@ test("r3f 7: 1-ULP TRS uniform scale stays analytical, hull fallbacks carry exac
   assert.ok(Math.abs(frustumBody.mass() - exactFrustumV) < 1e-5, `Exact Parry TaperedCylinder volume: ${frustumBody.mass()} vs ${exactFrustumV}`);
   assert.ok(Math.abs(frustumBody.localCom().y - 3 / 28) < 1e-5, "Exact Parry frustum centerY = 3/28");
 
-  // Verify offset child triaxial ellipsoid collider derives mass & CoM natively from Parry ConvexHull
+  // Verify offset child triaxial ellipsoid collider derives mass & CoM natively from Parry scaled capsule
   const ellBody = byName("EllipsoidBody");
   const exactEllV = (4 / 3) * Math.PI * 0.5 * 1.0 * 1.5;
-  assert.ok(Math.abs(ellBody.mass() - exactEllV) / exactEllV < 0.02, "Parry native 32-gon triaxial ellipsoid volume");
+  assert.ok(Math.abs(ellBody.mass() - exactEllV) / exactEllV < 1e-5, "Parry triaxial ellipsoid volume");
   assert.ok(
     Math.hypot(ellBody.localCom().x - 1.2, ellBody.localCom().y - -0.4, ellBody.localCom().z - 0.8) < 1e-4,
     "offset child ellipsoid CoM in body frame",

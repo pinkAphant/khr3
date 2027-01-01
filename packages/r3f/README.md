@@ -8,11 +8,13 @@ npm install @khr3/r3f @khr3/core @react-three/fiber @pinkaphant/react-three-rapi
 
 ## Scaling and collider metadata
 
-For non-uniform scale with explicit, unlocked principal inertia, use a Rapier build that exports `scaleMassProperties` (tested with 0.21.5). The 0.21.4 package lacks this API and the loader raises an error for that operation. Uniform scale multiplies the principal moments by the squared size. Zero moments lock rotation in the authored principal frame. For a locked body under non-uniform scale the loader warns and retains each free moment that cannot be derived exactly.
+Use `@pinkaphant/rapier3d-simd-compat` 0.21.6 and `@pinkaphant/react-three-rapier` 2.2.6 together. Nonuniformly scaled spheres, capsules and cylinders use native curved shapes. For explicit, unlocked principal inertia, Rapier applies Parry’s fixed-mass scaling through `scaleMassProperties`. Uniform scale multiplies the principal moments by the squared size. Zero moments lock rotation in the authored principal frame. For a locked body under non-uniform scale the loader warns and retains each free moment that cannot be derived exactly.
 
 A box or cylinder shape may carry `extras.khr3.borderRadius`, which rounds its edges and needs a uniform scale. Otherwise the edges stay sharp, with a warning.
 
-Every joint limit in the spec holds: on one, two or three axes, hard or soft. A limit one Rapier joint cannot hold gets a helper joint of its own, so `link.ref` does not report the force that limit carries.
+Each authored joint mounts as one Rapier joint. Distance and cone limits couple their axes while drives keep their individual axes. Soft limits use stiffness and damping on the same joint.
+
+Each collider carries its own static and dynamic friction. Omitted combine modes use `Unset`, so an explicit mode on the other collider takes precedence.
 
 ## Load a `.glb` from a URL
 
