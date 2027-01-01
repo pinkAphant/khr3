@@ -15,7 +15,8 @@ const tests = spawnSync("npm", ["test", "-w", "@khr3/core", "-w", "@khr3/cad", "
   cwd: root, encoding: "utf8", shell: process.platform === "win32",
   env: { ...process.env, KHR3_GLB_DIR: dir, NODE_OPTIONS: `--import ${capture}` },
 });
-if (tests.status !== 0) throw Error(`Tests failed\n${tests.stdout}${tests.stderr}`);
+// A failing test does not hide the report on the GLBs, but it still fails this run.
+if (tests.status !== 0) console.log(`${tests.stdout}${tests.stderr}`);
 
 const files = fs.readdirSync(dir).sort();
 if (files.length === 0) throw Error("The tests wrote no GLB");
@@ -33,4 +34,5 @@ for (const file of files) {
 }
 fs.rmSync(dir, { recursive: true });
 console.log(`${files.length} GLBs, ${errors} errors, ${warnings} warnings`);
-process.exitCode = errors || warnings ? 1 : 0;
+if (tests.status !== 0) console.log("Tests failed, see above");
+process.exitCode = errors || warnings || tests.status !== 0 ? 1 : 0;

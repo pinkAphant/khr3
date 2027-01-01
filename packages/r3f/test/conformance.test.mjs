@@ -713,16 +713,20 @@ model("animated collider", "a collider follows its animated node and carries wha
     { name: "lift", ...ext({ collider: shape(0) }) },
     { name: "box", translation: [0, 0.3, 0], ...ext({ motion: { mass: 1 }, collider: shape(1) }) },
   ], {}, [{ type: "box", box: { size: [2, 0.2, 2] } }, { type: "box", box: { size: [0.4, 0.4, 0.4] } }]));
+  const chunk = Buffer.alloc(8 + data.length);
+  chunk.writeUInt32LE(data.length, 0);
+  chunk.writeUInt32LE(0x004e4942, 4); // "BIN"
+  data.copy(chunk, 8);
   return packJsonToGlb({
     ...glb,
-    buffers: [{ byteLength: data.length, uri: `data:application/octet-stream;base64,${data.toString("base64")}` }],
+    buffers: [{ byteLength: data.length }],
     bufferViews: [{ buffer: 0, byteLength: 8 }, { buffer: 0, byteOffset: 8, byteLength: 24 }],
     accessors: [
       { bufferView: 0, componentType: 5126, count: 2, type: "SCALAR", min: [0], max: [1] },
       { bufferView: 1, componentType: 5126, count: 2, type: "VEC3" },
     ],
     animations: [{ name: "rise", channels: [{ sampler: 0, target: { node: 0, path: "translation" } }], samplers: [{ input: 0, output: 1 }] }],
-  });
+  }, chunk);
 });
 
 model("stretched sphere", "a sphere under uneven scale is an ellipsoid, with an ellipsoid's volume", async (m) => {
