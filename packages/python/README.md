@@ -1,10 +1,17 @@
 # khr3
 
 Author parametric CAD in Python. A document is a JSON-compatible dictionary.
-The wheel includes the matching KHR3 compiler. Authoring and reading embedded
-documents use Python 3.11+ alone. GLB export runs on Node.js 22+.
-Install the optional `khr3[node]` extra for a Python-managed Node 24 runtime,
-or use `khr3` with Node on PATH.
+Authoring and reading embedded documents use Python 3.11+ alone. GLB export
+runs the latest [@khr3/cad](https://github.com/pinkAphant/khr3/tree/main/packages/cad)
+npm package on Node.js 22+; the wheel carries no copy of the compiler. Install
+the optional `khr3[node]` extra for a Python-managed Node 24 runtime, or use
+`khr3` with Node and npm on PATH. The first compile installs the latest
+@khr3/cad into the user cache and compiles from there.
+
+```sh
+python -m khr3 install   # update to the latest @khr3/cad
+python -m khr3 where     # the directory @khr3/cad runs from
+```
 
 ```python
 from pathlib import Path

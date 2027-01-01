@@ -2,15 +2,13 @@
 from __future__ import annotations
 
 import json
-import os
-import shutil
 import struct
 import subprocess
 from collections.abc import Iterable, Iterator
 from importlib.resources import files
-from pathlib import Path
 from typing import Any, NotRequired, TypedDict, cast
 
+from . import _js
 from ._schema import (
     SCHEMA_VERSION,
     SOLID_KINDS,
@@ -21,6 +19,8 @@ from ._schema import (
     KhrCadExpr,
     KhrCadParam,
     KhrCadSolid,
+    KhrCadSolidBox,
+    KhrCadSolidCapsule,
 )
 
 __version__ = SCHEMA_VERSION
@@ -36,19 +36,19 @@ def solid(kind: str, **fields: Any) -> KhrCadSolid:
     """Pass through the fields of any solid supported by this schema version."""
     if kind not in SOLID_KINDS:
         raise ValueError(f"Unknown CAD solid {kind!r}")
-    return dict(kind=kind, **fields)
+    return cast(KhrCadSolid, dict(kind=kind, **fields))
 
 
-def box(x: KhrCadExpr, y: KhrCadExpr, z: KhrCadExpr, **fields: Any) -> KhrCadSolid:
-    return solid("box", size=[x, y, z], **fields)
+def box(x: KhrCadExpr, y: KhrCadExpr, z: KhrCadExpr, **fields: Any) -> KhrCadSolidBox:
+    return cast(KhrCadSolidBox, solid("box", size=[x, y, z], **fields))
 
 
 def capsule(height: KhrCadExpr, radius_bottom: KhrCadExpr, radius_top: KhrCadExpr | None = None,
-            **fields: Any) -> KhrCadSolid:
+            **fields: Any) -> KhrCadSolidCapsule:
     """Height is the distance between sphere centres. The bottom cap is on -Y."""
     if radius_top is not None:
         fields["radiusTop"] = radius_top
-    return solid("capsule", height=height, radiusBottom=radius_bottom, **fields)
+    return cast(KhrCadSolidCapsule, solid("capsule", height=height, radiusBottom=radius_bottom, **fields))
 
 
 def body(id: str, *solids: KhrCadSolid, **fields: Any) -> KhrCadBodySpec:
@@ -86,22 +86,11 @@ def read_glb(data: bytes) -> CadRecord:
     raise ValueError("GLB has no embedded KhrCadDocument")
 
 
-def _node() -> str:
-    try:
-        root = files("nodejs_wheel")
-    except ModuleNotFoundError:
-        node = shutil.which("node")
-        if not node:
-            raise RuntimeError("Install khr3[node] or Node.js 22+ to compile GLBs") from None
-        return node
-    return str(root / "node.exe" if os.name == "nt" else root / "bin" / "node")
-
-
 def _check(doc: KhrCadDocument) -> None:
     if not doc.get("bodies"):
         raise ValueError("CAD document has no bodies")
     for b in doc["bodies"]:
-        for part in b["solids"]:
+        for part in cast(list[dict[str, Any]], b["solids"]):
             while True:
                 kind = part.get("kind")
                 if kind not in SOLID_KINDS:
@@ -113,13 +102,15 @@ def _check(doc: KhrCadDocument) -> None:
 
 def compile_many(documents: Iterable[KhrCadDocument],
                  overrides: dict[str, KhrCadExpr] | None = None) -> Iterator[bytes]:
-    """Stream validated GLBs in input order through one compiler process."""
-    compiler = Path(__file__).with_name("_compiler.mjs")
-    if not compiler.is_file():
-        compiler = Path(__file__).parents[2] / "compiler.mjs"
-    with subprocess.Popen([_node(), str(compiler)], stdin=subprocess.PIPE,
-                          stdout=subprocess.PIPE) as worker:
+    """Stream validated GLBs in input order through one @khr3/cad process."""
+    root = _js.ensure()
+    runner = files("khr3").joinpath("_runner.mjs").read_text(encoding="utf-8")
+    with subprocess.Popen([_js.node(), "--input-type=module", "--eval", runner], cwd=root,
+                          stdin=subprocess.PIPE, stdout=subprocess.PIPE) as worker:
         assert worker.stdin and worker.stdout
+        if not worker.stdout.readline():
+            raise RuntimeError(f"KHR3 compiler failed to start from {root}. "
+                               "Run `python -m khr3 install` to reinstall @khr3/cad.")
         for i, doc in enumerate(documents):
             try:
                 request = json.dumps([doc, overrides or {}], allow_nan=False, ensure_ascii=False)
@@ -141,6 +132,6 @@ def compile_many(documents: Iterable[KhrCadDocument],
 
 
 def compile_glb(doc: KhrCadDocument, overrides: dict[str, KhrCadExpr] | None = None) -> bytes:
-    """Compile and validate one editable GLB using the bundled KHR3 compiler."""
+    """Compile and validate one editable GLB with the latest @khr3/cad."""
     data, = compile_many([doc], overrides)
     return data

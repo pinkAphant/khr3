@@ -194,8 +194,73 @@ function tsTypeToPy(node) {
   return "Any";
 }
 
+/** Discriminant property of each union alias that becomes one TypedDict per member. */
+const VARIANT_UNIONS = new Map([
+  ["KhrCadSolid", "kind"],
+  ["SolidProfileExpr", "kind"],
+  ["KhrCadSweepSectionExpr", "kind"],
+  ["KhrCadSweepPathExpr", "kind"],
+  ["KhrSchemaShape", "type"],
+]);
+
+const pascal = (s) => s.replace(/(^|[^A-Za-z0-9])([A-Za-z0-9])/g, (_, __, c) => c.toUpperCase());
+
+/** Fields of property signatures; glTFid references are indices even though TypeScript spells them number. */
+function fieldsOf(owner, members) {
+  const fields = [];
+  for (const m of members) {
+    if (!ts.isPropertySignature(m) || !m.name) continue;
+    const fieldName = m.name.getText().replace(/^["']|["']$/g, "");
+    const index = ["KhrGeometryDesc", "KhrColliderDesc", "KhrNodeJoint"].includes(owner)
+      && m.type?.kind === ts.SyntaxKind.NumberKeyword;
+    fields.push({ name: fieldName, optional: Boolean(m.questionToken), pyType: index ? "int" : tsTypeToPy(m.type) });
+  }
+  return fields;
+}
+
+/** Split `{...} & Named & {...}` into its inline members and the wanted interfaces it extends. */
+function flattenIntersection(node) {
+  while (ts.isParenthesizedTypeNode(node)) node = node.type;
+  const parts = ts.isIntersectionTypeNode(node) ? node.types : [node];
+  const members = [];
+  const bases = [];
+  for (let part of parts) {
+    while (ts.isParenthesizedTypeNode(part)) part = part.type;
+    if (ts.isTypeLiteralNode(part)) members.push(...part.members);
+    else if (ts.isTypeReferenceNode(part) && WANTED_INTERFACES.has(part.typeName.getText())) bases.push(part.typeName.getText());
+    else return null;
+  }
+  return { members, bases };
+}
+
+/** One `{tag, members, bases}` per member of a discriminated union, or null when it is not one. */
+function unionVariants(node, discriminant) {
+  while (ts.isParenthesizedTypeNode(node)) node = node.type;
+  let shared = { members: [], bases: [] };
+  if (ts.isIntersectionTypeNode(node)) {
+    const union = node.types.map((t) => (ts.isParenthesizedTypeNode(t) ? t.type : t)).find(ts.isUnionTypeNode);
+    if (!union) return null;
+    const rest = flattenIntersection(ts.factory.createIntersectionTypeNode(node.types.filter((t) => t !== union && t.type !== union)));
+    if (!rest) return null;
+    shared = rest;
+    node = union;
+  }
+  if (!ts.isUnionTypeNode(node)) return null;
+  const variants = [];
+  for (const member of node.types) {
+    const flat = flattenIntersection(member);
+    if (!flat) return null;
+    const tags = [...collectDiscriminants(ts.factory.createTypeLiteralNode(flat.members), discriminant)];
+    if (tags.length !== 1) return null;
+    variants.push({ tag: tags[0], members: [...flat.members, ...shared.members], bases: [...flat.bases, ...shared.bases] });
+  }
+  return variants;
+}
+
 const aliases = new Map();
 const interfaces = new Map();
+const variantClasses = new Map();
+const variantAliases = new Map();
 const constants = new Map();
 
 for (const rel of SOURCES) {
@@ -208,7 +273,6 @@ for (const rel of SOURCES) {
     if (ts.isTypeAliasDeclaration(stmt) && !WANTED_INTERFACES.has(stmt.name.text)) {
       const name = stmt.name.text;
       if (!WANTED_ALIASES.has(name)) continue;
-      aliases.set(name, stmt.type);
       if (name === "KhrCadSolid") constants.set("SOLID_KINDS", [...collectDiscriminants(stmt.type, "kind")]);
       if (name === "SolidProfileExpr") constants.set("PROFILE_KINDS", [...collectDiscriminants(stmt.type, "kind")]);
       if (name === "KhrCadSweepSectionExpr") constants.set("SWEEP_SECTION_KINDS", [...collectDiscriminants(stmt.type, "kind")]);
@@ -216,6 +280,20 @@ for (const rel of SOURCES) {
       if (name === "KhrSchemaShape") constants.set("SHAPE_TYPES", [...collectDiscriminants(stmt.type, "type")]);
       if (name === "FaceDir") constants.set("FACE_DIRS", collectStringLiterals(stmt.type) ?? []);
       if (name === "KhrCombineMode") constants.set("COMBINE_MODES", collectStringLiterals(stmt.type) ?? []);
+      const discriminant = VARIANT_UNIONS.get(name);
+      const variants = discriminant && unionVariants(stmt.type, discriminant);
+      if (discriminant && !variants) throw Error(`${rel}: ${name} is no longer a union discriminated by ${discriminant}`);
+      if (variants) {
+        const names = [];
+        for (const v of variants) {
+          const className = name + pascal(v.tag);
+          variantClasses.set(className, { bases: v.bases, fields: fieldsOf(className, v.members) });
+          names.push(className);
+        }
+        variantAliases.set(name, names.join(" | "));
+      } else {
+        aliases.set(name, tsTypeToPy(stmt.type));
+      }
     } else if (ts.isInterfaceDeclaration(stmt) || (ts.isTypeAliasDeclaration(stmt) && ts.isTypeLiteralNode(stmt.type))) {
       const name = stmt.name.text;
       if (!WANTED_INTERFACES.has(name)) continue;
@@ -228,17 +306,10 @@ for (const rel of SOURCES) {
           }
         }
       }
-      const fields = [];
-      for (const m of (stmt.members ?? stmt.type.members)) {
-        if (!ts.isPropertySignature(m) || !m.name) continue;
-        const fieldName = m.name.getText().replace(/^["']|["']$/g, "");
-        const optional = Boolean(m.questionToken);
-        // glTFid references are indices even though TypeScript spells them number.
-        const index = ["KhrGeometryDesc", "KhrColliderDesc", "KhrNodeJoint"].includes(name)
-          && m.type?.kind === ts.SyntaxKind.NumberKeyword;
-        const pyType = index ? "int" : tsTypeToPy(m.type);
-        fields.push({ name: fieldName, optional, pyType });
-        if (name === "KhrCadJointSpec" && fieldName === "kind" && m.type) {
+      const members = stmt.members ?? stmt.type.members;
+      const fields = fieldsOf(name, members);
+      for (const m of members) {
+        if (name === "KhrCadJointSpec" && ts.isPropertySignature(m) && m.name?.getText() === "kind" && m.type) {
           const kinds = collectStringLiterals(m.type);
           if (kinds) constants.set("JOINT_KINDS", kinds);
         }
@@ -247,6 +318,20 @@ for (const rel of SOURCES) {
     }
   }
 }
+
+for (const [name, kind] of VARIANT_UNIONS) {
+  if (!variantAliases.has(name)) throw Error(`Missing discriminated union ${name} (by ${kind})`);
+}
+
+// Python evaluates aliases, bases and functional TypedDicts eagerly. Names used before they
+// are defined (later classes, recursive unions) go in string annotations, which keep
+// NotRequired visible to TypedDict and resolve with typing.get_type_hints.
+const known = new Set([...aliases.keys(), ...interfaces.keys(), ...variantClasses.keys(), ...variantAliases.keys()]);
+const defined = new Set();
+const lazy = (pyType) => {
+  const refs = pyType.match(/[A-Za-z_][A-Za-z0-9_]*/g) ?? [];
+  return refs.some((r) => known.has(r) && !defined.has(r)) ? JSON.stringify(pyType) : pyType;
+};
 
 const out = [
   '"""AUTO-GENERATED from TypeScript schemas in @khr3/core and @khr3/cad.',
@@ -265,38 +350,50 @@ for (const [k, vals] of constants.entries()) {
 }
 out.push("");
 
-for (const [name, typeNode] of aliases.entries()) {
-  out.push(`${name}: TypeAlias = ${tsTypeToPy(typeNode)}`);
+for (const [name, pyType] of aliases.entries()) {
+  out.push(`${name}: TypeAlias = ${lazy(pyType)}`);
+  defined.add(name);
 }
 out.push("");
 
-for (const [name, { bases, fields }] of interfaces.entries()) {
+function emitClass(name, { bases, fields }) {
+  for (const b of bases) if (!defined.has(b)) throw Error(`${name} extends ${b} before it is defined`);
   const needsFunctional = fields.some((f) => RESERVED_PY.has(f.name) || !/^[A-Za-z_][A-Za-z0-9_]*$/.test(f.name));
+  const typed = (f) => (f.optional ? `NotRequired[${lazy(f.pyType)}]` : lazy(f.pyType));
   if (needsFunctional) {
+    if (bases.length > 0) throw Error(`${name} needs the functional TypedDict form and cannot extend ${bases}`);
     out.push(`${name} = TypedDict(${JSON.stringify(name)}, {`);
-    for (const f of fields) {
-      const wrapped = f.optional ? `NotRequired[${f.pyType}]` : f.pyType;
-      out.push(`    ${JSON.stringify(f.name)}: ${wrapped},`);
-    }
+    for (const f of fields) out.push(`    ${JSON.stringify(f.name)}: ${typed(f)},`);
     out.push("})");
   } else {
-    const inherit = bases.length > 0 ? bases.join(", ") : "TypedDict";
-    out.push(`class ${name}(${inherit}):`);
-    if (fields.length === 0) {
-      out.push("    pass");
-    } else {
-      for (const f of fields) {
-        const wrapped = f.optional ? `NotRequired[${f.pyType}]` : f.pyType;
-        out.push(`    ${f.name}: ${wrapped}`);
-      }
-    }
+    out.push(`class ${name}(${bases.length > 0 ? bases.join(", ") : "TypedDict"}):`);
+    if (fields.length === 0) out.push("    pass");
+    for (const f of fields) out.push(`    ${f.name}: ${typed(f)}`);
   }
   out.push("");
+  defined.add(name);
 }
 
+for (const [name, spec] of interfaces.entries()) emitClass(name, spec);
+for (const [name, spec] of variantClasses.entries()) emitClass(name, spec);
+for (const [name, union] of variantAliases.entries()) {
+  out.push(`${name}: TypeAlias = ${union}`);
+  defined.add(name);
+}
+out.push("");
+
 const targetPath = path.join(ROOT, "packages/python/src/khr3/_schema.py");
-fs.mkdirSync(path.dirname(targetPath), { recursive: true });
-fs.writeFileSync(targetPath, out.join("\n"), "utf8");
-console.log(
-  `Generated ${path.relative(ROOT, targetPath)} (${aliases.size} aliases, ${interfaces.size} TypedDicts, ${constants.size} constants, v${rootPkg.version})`,
-);
+const generated = out.join("\n");
+const summary = `${aliases.size + variantAliases.size} aliases, ${interfaces.size + variantClasses.size} TypedDicts, ${constants.size} constants, v${rootPkg.version}`;
+if (process.argv.includes("--check")) {
+  const current = fs.existsSync(targetPath) ? fs.readFileSync(targetPath, "utf8") : "";
+  if (current !== generated) {
+    console.error(`${path.relative(ROOT, targetPath)} is out of date with the TypeScript schemas. Run \`npm run codegen\`.`);
+    process.exit(1);
+  }
+  console.log(`${path.relative(ROOT, targetPath)} matches the TypeScript schemas (${summary})`);
+} else {
+  fs.mkdirSync(path.dirname(targetPath), { recursive: true });
+  fs.writeFileSync(targetPath, generated, "utf8");
+  console.log(`Generated ${path.relative(ROOT, targetPath)} (${summary})`);
+}
