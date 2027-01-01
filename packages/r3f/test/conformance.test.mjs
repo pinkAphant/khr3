@@ -14,9 +14,9 @@ import { fileURLToPath } from "node:url";
 import { act } from "react";
 import RAPIER from "@pinkaphant/rapier3d-simd-compat";
 import { useRapier } from "@pinkaphant/react-three-rapier";
-import { Quaternion, Texture, Vector3 } from "three";
+import { AnimationMixer, LoopOnce, Quaternion, Texture, Vector3 } from "three";
 import { compileDeclarative } from "../../cad/dist/declarative.js";
-import { packJsonToGlb, parseGlbJson } from "../../core/dist/glb.js";
+import { packJsonToGlb, parseGlbJson, readGlb } from "../../core/dist/glb.js";
 import { KhrGlb } from "../dist/index.js";
 import { createElement, mount, physics, Stepper } from "./helpers/r3f.mjs";
 
@@ -120,7 +120,12 @@ function checkMounted(m) {
   let moving = 0, solidCount = 0, sensorCount = 0;
   world.bodies.forEach((b) => { if (!b.isFixed()) moving++; });
   world.colliders.forEach((c) => (c.isSensor() ? sensorCount++ : solidCount++));
-  assert.equal(moving, dynamic.length, "bodies with motion");
+  // An animated static collider needs a body that moves with it.
+  const animated = new Set((json.animations ?? []).flatMap(({ channels }) => channels.map(({ target }) => target.node)));
+  // Parts of a compound trigger already have a body, the trigger's.
+  const parts = new Set(nodes.flatMap((n) => n.trigger?.nodes ?? []));
+  const carried = nodes.filter((n) => !n.motion && animated.has(n.i) && !parts.has(n.i) && m.motionOwner(n.i) === undefined);
+  assert.equal(moving, dynamic.length + carried.length, "bodies with motion");
   // A file that mixes combine modes may mount a massless copy of a collider for a second rule.
   const modes = (key) => new Set((tables.physicsMaterials ?? []).map((material) => material[key]).filter(Boolean)).size;
   if (modes("frictionCombine") < 2 && modes("restitutionCombine") < 2) assert.equal(solidCount, solids.length, "colliders");
@@ -131,6 +136,10 @@ function checkMounted(m) {
 
   for (const { i, name, motion } of dynamic) {
     const b = m.body(i);
+    if (animated.has(i)) {
+      assert.ok(b.isKinematic(), `${name} follows its animation`);
+      continue;
+    }
     assert.equal(b.isKinematic(), motion.isKinematic === true, `${name} isKinematic`);
     near(b.gravityScale(), motion.gravityFactor ?? 1, 1e-6, `${name} gravityFactor`);
     if (!motion.isKinematic && motion.mass) near(b.mass(), motion.mass, 1e-4 * motion.mass, `${name} mass`);
@@ -703,31 +712,103 @@ model("static friction", "a box at rest on a slope holds by static friction, abo
 ], { physicsMaterials: [{ staticFriction: 0.9, dynamicFriction: 0.1 }] },
 [{ type: "box", box: { size: [40, 1, 4] } }, { type: "box", box: { size: [0.4, 0.2, 0.4] } }]));
 
-model("animated collider", "a collider follows its animated node and carries what stands on it", async (m) => {
-  await m.advance(90);
-  near(m.collider(m.named("lift")).translation().y, 2, 0.05, "the lift's collider is where its animation put it");
-  near(y(m, m.named("box")), 2.3, 0.05, "the box rode up");
-}, () => {
-  const data = Buffer.from(new Float32Array([0, 1, 0, 0, 0, 0, 2, 0]).buffer); // times, then positions
-  const glb = parseGlbJson(scene([
-    { name: "lift", ...ext({ collider: shape(0) }) },
-    { name: "box", translation: [0, 0.3, 0], ...ext({ motion: { mass: 1 }, collider: shape(1) }) },
-  ], {}, [{ type: "box", box: { size: [2, 0.2, 2] } }, { type: "box", box: { size: [0.4, 0.4, 0.4] } }]));
+/** A GLB whose clip "rise" moves one node from `from` to `to` in a second. */
+const rising = (node, from, to, nodes, shapes) => {
+  const data = Buffer.from(new Float32Array([0, 1, ...from, ...to]).buffer); // times, then positions
   const chunk = Buffer.alloc(8 + data.length);
   chunk.writeUInt32LE(data.length, 0);
   chunk.writeUInt32LE(0x004e4942, 4); // "BIN"
   data.copy(chunk, 8);
   return packJsonToGlb({
-    ...glb,
+    ...parseGlbJson(scene(nodes, {}, shapes)),
     buffers: [{ byteLength: data.length }],
     bufferViews: [{ buffer: 0, byteLength: 8 }, { buffer: 0, byteOffset: 8, byteLength: 24 }],
     accessors: [
       { bufferView: 0, componentType: 5126, count: 2, type: "SCALAR", min: [0], max: [1] },
       { bufferView: 1, componentType: 5126, count: 2, type: "VEC3" },
     ],
-    animations: [{ name: "rise", channels: [{ sampler: 0, target: { node: 0, path: "translation" } }], samplers: [{ input: 0, output: 1 }] }],
+    animations: [{ name: "rise", channels: [{ sampler: 0, target: { node, path: "translation" } }], samplers: [{ input: 0, output: 1 }] }],
   }, chunk);
+};
+/** Play the clip as an app does, one frame of animation before each frame of physics. Returns how to go on. */
+function play(m, root = m.asset.scene) {
+  const mixer = new AnimationMixer(root), action = mixer.clipAction(m.asset.animations[0]);
+  action.setLoop(LoopOnce).clampWhenFinished = true;
+  action.play();
+  return async (frames) => {
+    for (let i = 0; i < frames; i++) {
+      mixer.update(1 / 60);
+      await m.advance(1);
+    }
+  };
+}
+const SLAB = { type: "box", box: { size: [2, 0.2, 2] } }, CUBE = { type: "box", box: { size: [0.4, 0.4, 0.4] } };
+
+model("animated collider", "a static collider follows its animated node and carries what stands on it", async (m) => {
+  const run = play(m);
+  await run(30);
+  near(m.collider(m.named("lift")).translation().y, 1, 0.05, "halfway");
+  near(m.body(m.named("box")).linvel().y, 2, 0.1, "the lift carries the box at its own speed");
+  await run(150);
+  near(m.collider(m.named("lift")).translation().y, 2, 1e-3, "the top");
+  near(y(m, m.named("box")), 2.3, 0.02, "the box stands on it");
+}, () => rising(0, [0, 0, 0], [0, 2, 0], [
+  { name: "lift", ...ext({ collider: shape(0) }) },
+  { name: "box", translation: [0, 0.3, 0], ...ext({ motion: { mass: 1 }, collider: shape(1) }) },
+], [SLAB, CUBE]));
+
+model("animated parent", "a collider follows the animated node above it, even one without a name", async (m) => {
+  await play(m)(90);
+  near(m.collider(m.named("lift")).translation().y, 2.5, 1e-3, "its own half metre above the parent");
+}, () => rising(0, [0, 0, 0], [0, 2, 0], [
+  { children: [1] },
+  { name: "lift", translation: [0, 0.5, 0], ...ext({ collider: shape(0) }) },
+], [SLAB]));
+
+model("animated body", "an animation has priority over the simulation of its rigid body", async (m) => {
+  const crate = m.named("crate");
+  await play(m)(90);
+  near(y(m, crate), 2, 1e-3, "gravity does not pull the body off its animation");
+  near(m.pose(crate).p.y, 2, 1e-3, "nor its visuals");
+}, () => rising(0, [0, 0, 0], [0, 2, 0], [{ name: "crate", ...ext({ motion: { mass: 1 }, collider: shape(0) }) }], [CUBE]));
+
+model("animated part", "an animated collider moves on the simulated body it belongs to", async (m) => {
+  const arm = m.named("arm"), owner = m.asset.nodes.get(arm).owner;
+  await play(m, owner.object)(90);
+  const offset = new Vector3().copy(m.collider(arm).translation()).sub(m.body(arm).translation()).applyQuaternion(rot(m.body(arm)).invert());
+  assert.ok(offset.distanceTo(new Vector3(0, 2, 0)) < 1e-3, `offset ${offset.toArray()}`);
+  assert.ok(y(m, arm) < -5, "the body itself still falls");
+}, () => rising(1, [0, 1, 0], [0, 2, 0], [
+  { name: "torso", children: [1], ...ext({ motion: { mass: 1 }, collider: shape(0) }) },
+  { name: "arm", translation: [0, 1, 0], ...ext({ collider: shape(0) }) },
+], [CUBE]));
+
+model("animated mixed modes", "every copy of an animated collider follows it, whatever combine rule it carries", async (m) => {
+  await play(m, m.asset.nodes.get(m.named("base")).owner.object)(90);
+  const heights = [];
+  m.world.colliders.forEach((c) => heights.push(Math.round(c.translation().y * 1000) / 1000));
+  assert.deepEqual([...new Set(heights)].sort(), [-5, 0, 2], `colliders at ${heights}`);
+  assert.ok(heights.filter((h) => h === 2).length > 1, `the lift has a copy: ${heights}`);
+}, () => {
+  const { json, rest } = readGlb(rising(1, [0, 0, 0], [0, 2, 0], [
+    { name: "base", children: [1], ...ext({ motion: { isKinematic: true }, collider: shape(0) }) },
+    { name: "lift", ...ext({ collider: shape(0, { physicsMaterial: 0 }) }) },
+    { name: "floor", translation: [0, -5, 0], ...ext({ collider: shape(0, { physicsMaterial: 1 }) }) },
+  ], [SLAB]));
+  json.extensions[KEY] = { physicsMaterials: [{ frictionCombine: "multiply" }, { frictionCombine: "average" }] };
+  return packJsonToGlb(json, rest);
 });
+
+model("animated compound part", "a part of a compound trigger follows its animation", async (m) => {
+  await play(m)(90);
+  const at = [];
+  m.world.colliders.forEach((c) => c.isSensor() && at.push(c.translation().y));
+  assert.equal(at.length, 1);
+  near(at[0], 2, 1e-3, "the sensor is where its node is");
+}, () => rising(1, [0, 0, 0], [0, 2, 0], [
+  { name: "zone", children: [1], ...ext({ trigger: { nodes: [1] } }) },
+  { name: "part", ...ext({ trigger: { geometry: { shape: 0 } } }) },
+], [SLAB]));
 
 model("stretched sphere", "a sphere under uneven scale is an ellipsoid, with an ellipsoid's volume", async (m) => {
   near(m.body(m.named("egg")).mass(), Math.PI, 1e-3, "4/3 pi (0.5)(1)(1.5) at density 1");

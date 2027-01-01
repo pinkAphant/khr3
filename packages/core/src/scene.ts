@@ -7,6 +7,7 @@ import {
   Mesh,
   Object3D,
   Points,
+  PropertyBinding,
   Quaternion,
   Scene,
   SkinnedMesh,
@@ -320,8 +321,18 @@ function readSceneInternal<TBody = unknown, TJoint = unknown>(
   }
 
   sourceScene.updateMatrixWorld(true);
-  const scene = clone(sourceScene);
   const animations = sourceAnimations?.length ? [...sourceAnimations] : [...sourceScene.animations];
+  const animated = new Set<Object3D>();
+  for (const { name } of animations.flatMap((clip) => clip.tracks)) {
+    const { nodeName, propertyName } = PropertyBinding.parseTrackName(name);
+    if (!["position", "quaternion", "rotation", "scale"].includes(propertyName)) continue;
+    const target = PropertyBinding.findNode(sourceScene, nodeName) as Object3D | null;
+    if (!target) continue;
+    // Tracks find a nameless node by its uuid, which a clone does not keep. Its name it does.
+    target.name ||= nodeName;
+    animated.add(target);
+  }
+  const scene = clone(sourceScene);
   if (animations.length && !scene.animations.length) scene.animations = [...animations];
   scene.updateMatrixWorld(true);
 
@@ -345,10 +356,22 @@ function readSceneInternal<TBody = unknown, TJoint = unknown>(
     }
   }
 
-  function makeBody(object: Object3D, motion?: KhrMotion): KhrParsedBody<TBody> {
+  const physical = new Set<number>();
+  rawNodes.forEach(({ extensions }, idx) => {
+    const { collider, trigger, joint } = extensions?.KHR_physics_rigid_bodies ?? {};
+    if (collider || trigger || joint) physical.add(idx);
+    if (joint) physical.add(joint.connectedNode);
+  });
+  function carriesPhysics(source: Object3D): boolean {
+    const index = parser.associations.get(source)?.nodes;
+    return (index !== undefined && physical.has(index)) || source.children.some(carriesPhysics);
+  }
+
+  function makeBody(object: Object3D, motion?: KhrMotion, follows = false): KhrParsedBody<TBody> {
     const b: KhrParsedBody<TBody> = {
       object,
       motion,
+      ...(follows ? { animated: true } : {}),
       colliders: [],
       ref: { current: null },
       position: object.getWorldPosition(new Vector3()),
@@ -359,8 +382,13 @@ function readSceneInternal<TBody = unknown, TJoint = unknown>(
     return b;
   }
 
+  /** Nodes an animation moves relative to their body. */
+  const movingNodes = new Set<number>();
   const fixed = makeBody(scene);
-  function walk(source: Object3D, node: Object3D, owner: KhrParsedBody<TBody>) {
+  /** `moving`: an animation moves this node, or one between it and its body. */
+  function walk(source: Object3D, node: Object3D, owner: KhrParsedBody<TBody>, moving: boolean) {
+    const follows = animated.has(source);
+    moving ||= follows;
     const assoc = parser.associations.get(source);
     if (assoc?.meshes !== undefined && !meshes.has(assoc.meshes)) {
       meshes.set(assoc.meshes, source);
@@ -373,8 +401,12 @@ function readSceneInternal<TBody = unknown, TJoint = unknown>(
       }
       const ext: KhrNodePhysicsExt = rawNodes[index]?.extensions?.KHR_physics_rigid_bodies ?? {};
       const { collider, trigger, joint } = ext;
-      if (ext.motion || (trigger && "nodes" in trigger && owner === fixed)) owner = makeBody(node, ext.motion);
+      if (ext.motion || (owner === fixed && ((trigger && "nodes" in trigger) || (follows && carriesPhysics(source))))) {
+            owner = makeBody(node, ext.motion, follows);
+        moving = false;
+      }
       nodes.set(index, { source, node, owner });
+      if (moving) movingNodes.add(index);
       if (trigger && "nodes" in trigger) {
         compoundTriggers.push({
           index,
@@ -393,7 +425,7 @@ function readSceneInternal<TBody = unknown, TJoint = unknown>(
         const sz = Math.hypot(e[8]!, e[9]!, e[10]!);
         if (sx > 1e-6 && sy > 1e-6 && sz > 1e-6) {
           const scale = node.getWorldScale(new Vector3());
-          const pose = { ...local(owner, node), scale, name: node.name, index };
+          const pose = { ...local(owner, node), scale, name: node.name, index, ...(moving ? { animated: true } : {}) };
           if (collider) owner.colliders.push({ ...pose, data: collider, sensor: false });
           if (standaloneTrigger) owner.colliders.push({ ...pose, data: standaloneTrigger, sensor: true });
         }
@@ -401,10 +433,10 @@ function readSceneInternal<TBody = unknown, TJoint = unknown>(
       if (joint) links.push({ index, data: joint });
     }
     for (let i = 0; i < source.children.length; i++) {
-      walk(source.children[i]!, node.children[i]!, owner);
+      walk(source.children[i]!, node.children[i]!, owner, moving);
     }
   }
-  walk(sourceScene, scene, fixed);
+  walk(sourceScene, scene, fixed, false);
 
   for (const compound of compoundTriggers) {
     for (const childIdx of compound.childIndices) {
@@ -421,6 +453,7 @@ function readSceneInternal<TBody = unknown, TJoint = unknown>(
           scale,
           name: compound.name || entry.node.name,
           index: childIdx,
+          ...(movingNodes.has(childIdx) || entry.owner !== compound.owner ? { animated: true } : {}),
           data: {
             geometry: childTrig.geometry,
             collisionFilter: compound.collisionFilter ?? childTrig.collisionFilter,
@@ -472,8 +505,8 @@ function readSceneInternal<TBody = unknown, TJoint = unknown>(
     ];
   });
 
-  for (const { motion, object, scale } of bodies) {
-    if (!motion) continue;
+  for (const { motion, animated: follows, object, scale } of bodies) {
+    if (!motion || follows) continue;
     object.removeFromParent();
     object.position.set(0, 0, 0);
     object.quaternion.identity();

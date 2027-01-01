@@ -380,6 +380,7 @@ function cloneParsedAsset(asset: KhrParsedAsset): KhrParsedAsset {
       rotation: b.rotation,
       scale: b.scale,
       colliders: b.colliders,
+      animated: b.animated,
     };
     bodyMap.set(b, next);
     return next;
@@ -660,6 +661,17 @@ function KhrCollider({ item, asset, version, twin = false, hooked, onIntersectio
     },
     [world, rapier, compiledFilter, twin],
   );
+  // An animated collider follows its node on its body. Each copy of it does.
+  useBeforePhysicsStep(() => {
+    const collider = bound.current, body = collider?.parent();
+    if (!item.animated || !collider || !body) return;
+    const { node } = asset.nodes.get(item.index)!;
+    node.updateWorldMatrix(true, false);
+    const toBody = _q1.copy(body.rotation() as Quaternion).invert();
+    collider.setTranslationWrtParent(node.getWorldPosition(_p1).sub(body.translation()).applyQuaternion(toBody));
+    collider.setRotationWrtParent(toBody.multiply(node.getWorldQuaternion(_q2)));
+  });
+
   useLayoutEffect(() => {
     if (bound.current) bind(bound.current);
     return () => {
@@ -784,13 +796,33 @@ export function KhrScene({
 
   useEffect(() => {
     const size = mountScale(instance.scene);
-    for (const { ref: bodyRef, motion, scale } of instance.bodies) {
+    for (const { ref: bodyRef, motion, animated, scale } of instance.bodies) {
       const body = bodyRef.current;
-      if (!motion || !body) continue;
+      if (!motion || animated || !body) continue;
       applyBodyMotion(rapier, body, motion, scale.clone().multiplyScalar(size), !started.current.has(body));
       started.current.add(body);
     }
   }, [instance, rapier]);
+
+  // While an animation moves a node, its body or collider goes where the node is.
+  const placed = useRef(new WeakSet<RapierRigidBody>());
+  useBeforePhysicsStep(() => {
+    for (const { ref: { current: body }, object, animated } of instance.bodies) {
+      if (body && animated) {
+        object.updateWorldMatrix(true, false);
+        object.getWorldPosition(_p1);
+        object.getWorldQuaternion(_q1);
+        if (!placed.current.has(body)) {
+          // The first pose of a clip may be far from the file's. Start there, without the speed of the jump.
+          placed.current.add(body);
+          body.setTranslation(_p1, true);
+          body.setRotation(_q1, true);
+        }
+        body.setNextKinematicTranslation(_p1);
+        body.setNextKinematicRotation(_q1);
+      }
+    }
+  });
 
   useEffect(() => {
     onAsset?.(instance);
@@ -819,14 +851,16 @@ export function KhrScene({
     <group {...props} ref={ref} dispose={null}>
       {(filtered || hooked) && <KhrFilterHooks />}
       <primitive object={instance.scene} />
-      {instance.bodies.map(({ object, motion, position, rotation, colliders, ref: bodyRef }) => (
+      {instance.bodies.map(({ object, motion, animated, position, rotation, colliders, ref: bodyRef }) => (
         <RigidBody
           key={object.uuid}
           ref={bodyRef as RefObject<RapierRigidBody>}
           name={object.name}
           colliders={false}
           type={
-            !motion
+            animated
+              ? "kinematicPosition"
+              : !motion
               ? "fixed"
               : !motion.isKinematic
                 ? "dynamic"
@@ -837,9 +871,9 @@ export function KhrScene({
           position={position.toArray()}
           quaternion={rotation.toArray()}
           gravityScale={motion?.gravityFactor ?? 1}
-          lockTranslations={Boolean(motion && !motion.isKinematic && motion.mass === 0)}
+          lockTranslations={Boolean(motion && !animated && !motion.isKinematic && motion.mass === 0)}
         >
-          {motion && <primitive object={object} />}
+          {motion && !animated && <primitive object={object} />}
           {colliders
             .flatMap((item, i) => (item.sensor ? [[Rule.Average, Rule.Average] as [Rule, Rule]] : versionsOf(modesOf(item, instance), present))
               .map((version, v) => ({ key: `${v}:${i}`, item, version, twin: v > 0 })))

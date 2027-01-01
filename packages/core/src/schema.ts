@@ -213,6 +213,8 @@ export interface KhrParsedCollider {
   position: Vector3;
   quaternion: Quaternion;
   scale: Vector3;
+  /** An animation in the file moves it on its body. */
+  animated?: boolean;
 }
 
 export interface KhrParsedBody<TBody = unknown> {
@@ -223,6 +225,8 @@ export interface KhrParsedBody<TBody = unknown> {
   rotation: Quaternion;
   scale: Vector3;
   colliders: KhrParsedCollider[];
+  /** An animation in the file moves its node. `object` then stays in the scene, and the body follows it. */
+  animated?: boolean;
 }
 
 export interface KhrLocalFrame {
