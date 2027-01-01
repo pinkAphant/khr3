@@ -115,7 +115,7 @@ test("core 3: exportKhrGlb preserves scene/node userData and spec extras end-to-
   });
 });
 
-test("core 5: Kolmo pickup.glb preserves all 9 bodies, 8 hinge joints, scene tune/ikSockets extras, and 4 wheel ecctrl userData structs", async () => {
+test("core 5: pickup.glb preserves all 9 bodies, 8 hinge joints, scene tune/ikSockets extras, and 4 wheel ecctrl userData structs", async () => {
   const bytes = fs.readFileSync(path.join(fixturesDir, "pickup.glb"));
   const loaded = await loadKhrGlb(bytes);
   assert.equal(loaded.bodies.length, 9);
