@@ -110,6 +110,7 @@ export function segmentsIntersect2(a: Vec2, b: Vec2, c: Vec2, d: Vec2): boolean 
 /** Ear-clipping triangulation of a simple 2D polygon; pushes 3 vertex indices per triangle and returns triangle count. */
 export function triangulatePolygon2(outIds: number[], flat: readonly number[], n: number): number {
     if (n < 3) return 0;
+    const start = outIds.length;
     let signedArea2 = 0;
     for (let i = 0; i < n; i++) {
         const j = (i + 1) % n;
@@ -152,7 +153,10 @@ export function triangulatePolygon2(outIds: number[], flat: readonly number[], n
                 break;
             }
         }
-        if (!clipped) return 0;
+        if (!clipped) {
+            outIds.length = start;
+            return 0;
+        }
     }
     if (verts.length === 3) {
         const a = pt(verts[0]), b = pt(verts[1]), c = pt(verts[2]);

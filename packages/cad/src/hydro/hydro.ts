@@ -12,6 +12,7 @@
  */
 import { Vector3 } from "three";
 import { ConvexHull } from "three/addons/math/ConvexHull.js";
+import { roundHullMassProperties } from "../mass.js";
 import { quatToMat3 } from "./math.js";
 
 const TWO_PI = Math.PI * 2;
@@ -480,32 +481,43 @@ function frustumSoup(bottom: number, top: number, hh: number, sides: number): So
     return indexedSoup(vertices, faces);
 }
 
-function capsuleSoup(r: number, hh: number, sides: number, rings: number): Soup {
+/** Hull of two spheres on the y axis: `bottom` at y = -hh, `top` at y = hh. Needs |bottom - top| < 2 hh. */
+function capsuleSoup(bottom: number, top: number, hh: number, sides: number, rings: number): Soup {
     const f = areaCorrection(sides);
-    // Ring k of the lower hemisphere sits at latitude -90deg + k * 90deg / rings (k = rings is the equator, joined to
-    // the cylinder). The slab between two rings is a frustum of area-preserving polygons, so its volume is
-    // (dy / 3) * pi * (a^2 + a b + b^2) for equivalent radii a and b. Walking down from the equator, where the radius is
-    // the capsule's, each ring radius is set so that this equals the sphere's exact slab volume. The volume below every
-    // ring plane is then exact, which a plain inscribed ring stack (always too small, worst between the rings) is not.
-    const u = (k: number): number => r * Math.sin(-Math.PI / 2 + (k * Math.PI) / (2 * rings));
-    const rho = new Array<number>(rings + 1).fill(0);
-    rho[rings] = r;
-    for (let k = rings; k >= 2; k--) {
-        const dy = u(k) - u(k - 1);
-        const slab = Math.PI * (r * r * dy - (u(k) ** 3 - u(k - 1) ** 3) / 3);
-        const disc = (12 * slab) / (Math.PI * dy) - 3 * rho[k]! * rho[k]!;
-        if (!(disc > 0)) throw new RangeError(`capsule ring ${k - 1} cannot be sized (sides ${sides}, capRings ${rings})`);
-        rho[k - 1] = (-rho[k]! + Math.sqrt(disc)) / 2;
-    }
+    // The cone between the spheres touches both at this latitude: 0 for equal radii, above the equator when the bottom is larger.
+    const tangent = Math.asin((bottom - top) / (2 * hh));
+    // Ring k of a cap of radius r sits at distance u(k) from the sphere centre toward the cone, from the pole (k = 0) to the
+    // tangent ring (k = n). The slab between two rings is a frustum of area-preserving polygons, so its volume is
+    // (dy / 3) * pi * (a^2 + a b + b^2) for equivalent radii a and b. Walking from the tangent ring, where the radius is
+    // exact, each ring radius is set so that this equals the sphere's exact slab volume. The volume beyond every ring
+    // plane is then exact, which a plain inscribed ring stack (always too small, worst between the rings) is not.
+    const cap = (r: number, latitude: number): { u: number[]; rho: number[] } => {
+        if (r === 0) return { u: [0], rho: [0] };
+        const arc = Math.PI / 2 + latitude;
+        const n = Math.max(1, Math.round((rings * arc) / (Math.PI / 2)));
+        const u = Array.from({ length: n + 1 }, (_, k) => r * Math.sin(-Math.PI / 2 + (k * arc) / n));
+        const rho = new Array<number>(n + 1).fill(0);
+        rho[n] = r * Math.cos(latitude);
+        for (let k = n; k >= 2; k--) {
+            const dy = u[k]! - u[k - 1]!;
+            const slab = Math.PI * (r * r * dy - (u[k]! ** 3 - u[k - 1]! ** 3) / 3);
+            const disc = (12 * slab) / (Math.PI * dy) - 3 * rho[k]! * rho[k]!;
+            if (!(disc > 0)) throw new RangeError(`capsule ring ${k - 1} cannot be sized (sides ${sides}, capRings ${rings})`);
+            rho[k - 1] = (-rho[k]! + Math.sqrt(disc)) / 2;
+        }
+        return { u, rho };
+    };
+    const lower = cap(bottom, tangent);
+    const upper = cap(top, -tangent);
     const ringY: number[] = [];
     const ringR: number[] = [];
-    for (let k = 1; k <= rings; k++) {
-        ringY.push(-hh + u(k));
-        ringR.push(rho[k]! * f);
+    for (let k = 1; k < lower.u.length; k++) {
+        ringY.push(-hh + lower.u[k]!);
+        ringR.push(lower.rho[k]! * f);
     }
-    for (let j = 0; j < rings; j++) {
-        ringY.push(hh - u(rings - j));
-        ringR.push(rho[rings - j]! * f);
+    for (let k = upper.u.length - 1; k >= 1; k--) {
+        ringY.push(hh - upper.u[k]!);
+        ringR.push(upper.rho[k]! * f);
     }
     const nr = ringY.length;
     const v: number[] = [];
@@ -514,12 +526,12 @@ function capsuleSoup(r: number, hh: number, sides: number, rings: number): Soup 
             v.push(ringR[k]! * Math.cos((TWO_PI * i) / sides), ringY[k]!, ringR[k]! * Math.sin((TWO_PI * i) / sides));
         }
     }
-    const bottom = nr * sides;
-    v.push(0, -hh - r, 0);
-    const top = bottom + 1;
-    v.push(0, hh + r, 0);
+    const south = nr * sides;
+    v.push(0, -hh - bottom, 0);
+    const north = south + 1;
+    v.push(0, hh + top, 0);
     const faces: number[][] = [];
-    for (let i = 0; i < sides; i++) faces.push([bottom, (i + 1) % sides, i]);
+    for (let i = 0; i < sides; i++) faces.push([south, (i + 1) % sides, i]);
     for (let k = 0; k < nr - 1; k++) {
         for (let i = 0; i < sides; i++) {
             const j = (i + 1) % sides;
@@ -527,7 +539,7 @@ function capsuleSoup(r: number, hh: number, sides: number, rings: number): Soup 
         }
     }
     const last = (nr - 1) * sides;
-    for (let i = 0; i < sides; i++) faces.push([top, last + i, last + ((i + 1) % sides)]);
+    for (let i = 0; i < sides; i++) faces.push([north, last + i, last + ((i + 1) % sides)]);
     return indexedSoup(v, faces);
 }
 
@@ -749,15 +761,6 @@ function positive(v: number, what: string): number {
     return v;
 }
 
-function sameRadius(top: number, bottom: number, type: string): number {
-    positive(top, `${type}.radiusTop`);
-    positive(bottom, `${type}.radiusBottom`);
-    if (Math.abs(top - bottom) > 1e-6 * Math.max(top, bottom)) {
-        throw new RangeError(`tapered ${type} (radiusTop ${top} !== radiusBottom ${bottom}) is not supported`);
-    }
-    return top;
-}
-
 export function buildCells(entries: readonly HydroShapeEntry[], options: BuildCellsOptions = {}): HydroCell[] {
     const sides = options.sides ?? 24;
     const rings = options.capRings ?? 6;
@@ -767,6 +770,16 @@ export function buildCells(entries: readonly HydroShapeEntry[], options: BuildCe
     if (!Number.isInteger(defaultSlices) || defaultSlices < 1) throw new RangeError(`slices must be an integer >= 1, got ${defaultSlices}`);
 
     const cells: HydroCell[] = [];
+    const pushSphere = (r: number, x: number, y: number, z: number, rotation: Float64Array): void => {
+        cells.push({
+            offset: Float64Array.of(x, y, z),
+            rotation,
+            volume: (4 / 3) * Math.PI * r * r * r,
+            radius: r,
+            sphereRadius: r,
+            poly: null,
+        });
+    };
     for (let e = 0; e < entries.length; e++) {
         const entry = entries[e]!;
         const pos = entry.position ?? [0, 0, 0];
@@ -783,15 +796,7 @@ export function buildCells(entries: readonly HydroShapeEntry[], options: BuildCe
         let trueVolume = 0;
         switch (shape.type) {
             case "sphere": {
-                const r = positive(shape.radius, "sphere.radius");
-                cells.push({
-                    offset: Float64Array.of(pos[0], pos[1], pos[2]),
-                    rotation: rot,
-                    volume: (4 / 3) * Math.PI * r * r * r,
-                    radius: r,
-                    sphereRadius: r,
-                    poly: null,
-                });
+                pushSphere(positive(shape.radius, "sphere.radius"), pos[0], pos[1], pos[2], rot);
                 continue;
             }
             case "box": {
@@ -805,10 +810,19 @@ export function buildCells(entries: readonly HydroShapeEntry[], options: BuildCe
                 break;
             }
             case "capsule": {
-                const r = sameRadius(shape.radiusTop, shape.radiusBottom, "capsule");
                 const hh = positive(shape.height, "capsule.height") / 2;
-                soup = capsuleSoup(r, hh, sides, rings);
-                trueVolume = Math.PI * r * r * 2 * hh + (4 / 3) * Math.PI * r * r * r;
+                const { radiusBottom, radiusTop } = shape;
+                if (![radiusBottom, radiusTop].every(r => Number.isFinite(r) && r >= 0) || Math.max(radiusBottom, radiusTop) === 0) {
+                    throw new RangeError("capsule radii must be finite and nonnegative with at least one positive radius");
+                }
+                if (Math.abs(radiusBottom - radiusTop) >= shape.height) {
+                    // The larger sphere contains the smaller one, so the hull is that sphere.
+                    const y = radiusBottom > radiusTop ? -hh : hh;
+                    pushSphere(Math.max(radiusBottom, radiusTop), pos[0] + rot[1]! * y, pos[1] + rot[4]! * y, pos[2] + rot[7]! * y, rot);
+                    continue;
+                }
+                soup = capsuleSoup(radiusBottom, radiusTop, hh, sides, rings);
+                trueVolume = roundHullMassProperties(shape).volume;
                 break;
             }
             case "convexHull": {

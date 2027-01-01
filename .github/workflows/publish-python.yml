@@ -33,6 +33,11 @@ jobs:
       - run: npm ci
       - run: npm run codegen && git diff --exit-code packages/python/src/khr3/_schema.py
       - run: npm run build -w @khr3/core -w @khr3/c12 -w @khr3/cad
+      - name: Compile with this checkout's packages, not the published ones
+        run: |
+          mkdir -p "$RUNNER_TEMP/packages" "$HOME/.cache/khr3/js"
+          npm pack -w @khr3/core -w @khr3/c12 -w @khr3/cad --ignore-scripts --pack-destination "$RUNNER_TEMP/packages"
+          npm install --prefix "$HOME/.cache/khr3/js" --no-audit --no-fund "$RUNNER_TEMP"/packages/*.tgz
       - run: python -m pip install --upgrade build twine check-wheel-contents
       - run: python -m build packages/python --outdir dist-python
       - run: python -m twine check --strict dist-python/*

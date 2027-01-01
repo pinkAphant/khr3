@@ -7,6 +7,7 @@ export {
   type KhrColliderShape,
   type KhrCollisionFilter,
   type KhrCombineMode,
+  type KhrCompoundLimit,
   type KhrExportJointTarget,
   type KhrExportNodeFields,
   type KhrExportNodeSpec,
@@ -20,7 +21,6 @@ export {
   type KhrJointLimit,
   type KhrLocalFrame,
   type KhrMeshBuffers,
-  type KhrHeightfield,
   type KhrMotion,
   type KhrNodeJoint,
   type KhrNodePhysicsExt,
@@ -42,7 +42,9 @@ export {
   compileKhrScene,
   createKhrLoaderPlugin,
   extractColliderBuffers,
+  loadKhrGlb,
   readScene,
+  registerKhrPlugins,
 } from "./scene.js";
 export {
   createKhrExporterPlugin,

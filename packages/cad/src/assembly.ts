@@ -184,21 +184,13 @@ function ensureMaterialForGeometry(mat: Material, geometry: BufferGeometry): Mat
   return cached;
 }
 
-function meshOptions(shape: Extract<KhrCadColliderShape, { vertices: Float32Array }>) {
-  validateCollider(shape);
-  return {
-    convexHull: shape.type === "convexHull" || shape.type === "convexMesh",
-    meshMode: shape.type === "convexMesh" || shape.type === "convexDecomposition" ? shape.type : undefined,
-    borderRadius: "borderRadius" in shape ? shape.borderRadius : undefined,
-  };
-}
-
 function makeMeshColliderNode(
   nodeName: string,
   shape: Extract<KhrCadColliderShape, { vertices: Float32Array }>,
   pos?: Vec3,
   quat?: Quat,
 ): Mesh | Points {
+  validateCollider(shape);
   const geometry = new BufferGeometry();
   geometry.setAttribute("position", new BufferAttribute(new Float32Array(shape.vertices), 3));
   if ("indices" in shape) {
@@ -264,7 +256,7 @@ export function attachColliders(
         collider: {
           meshNode: mesh,
           meshNodeName: nodeName,
-          ...meshOptions(col.shape),
+          convexHull: col.shape.type === "convexHull",
           ...matFields,
         },
       });
@@ -739,7 +731,7 @@ export function createKhrAsset(name = "Asset", assetOptions: KhrAssetOptions = {
           trigger: {
             meshNode: mesh,
             meshNodeName: trimmed,
-            ...meshOptions(options.shape),
+            convexHull: options.shape.type === "convexHull",
             ...filterFields,
           },
           ...(options.extras ? { extras: options.extras } : {}),

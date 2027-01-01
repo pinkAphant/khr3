@@ -3,7 +3,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { createHash } from "node:crypto";
 import * as c from "@khr3/c12";
-import { validateKhrGlb } from "@khr3/core/glb";
+import { loadKhrGlb } from "@khr3/core";
 
 const [, , kit, output] = process.argv;
 if (!kit || !output) throw Error("Pass the existing kit folder and output folder");
@@ -14,7 +14,7 @@ for (const {slug,c12Kind,hostKind} of pieces) {
     assert.match(slug, /^[a-z0-9_]+$/);
     const file = slug + ".glb";
     const bytes = fs.readFileSync(path.join(kit,file));
-    assert.ok(validateKhrGlb(new Uint8Array(bytes)).valid, file);
+    await loadKhrGlb(bytes); // throws if it cannot be loaded
     fs.writeFileSync(path.join(output,"kit",file),bytes);
     assets[c12Kind] ??= [];
     assets[c12Kind].push({file,hostKind,sha256:createHash("sha256").update(bytes).digest("hex")});

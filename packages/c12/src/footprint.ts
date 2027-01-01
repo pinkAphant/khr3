@@ -49,71 +49,8 @@ const exactKey = (v: ExactVec3): string => `${v.x.a}/${v.x.b}/${v.x.k}|${v.y.a}/
  * Build one `w x d` square-module structural building shell at an exact pose, `stories` tall.
  * `pieces` contains only the static structural shell; `apertures` contains the separate front `DoorLeaf`.
  */
-export function buildFootprint(id: string, rawPose: PiecePose, w: number, d: number, stories: number): Building {
-    if (!Number.isSafeInteger(w) || w < 1 || !Number.isSafeInteger(d) || d < 1 || !Number.isSafeInteger(stories) || stories < 1) {
-        throw new RangeError(`buildFootprint: w, d, stories must be positive integers, got ${w}x${d}x${stories}`);
-    }
-    const yaw = wrapYaw(rawPose.yaw);
-    const pose: PiecePose = { pos: rawPose.pos, yaw };
-    const pieces: PlacedPiece[] = [];
-    const apertures: PlacedAperture[] = [];
-    const add = (kind: PieceKind, p: PiecePose): PlacedPiece => {
-        const piece: PlacedPiece = { id: `${id}/${kind}${pieces.length}`, kind, pose: p };
-        pieces.push(piece);
-        return piece;
-    };
-    const rot = rotY(yaw);
-    const cells: PiecePose[] = [];
-    for (let i = 0; i < w; i++) {
-        for (let j = 0; j < d; j++) {
-            const local = vec(steps((2 * i - (w - 1)) * (MODULE_STEPS / 2)), steps(0), steps((2 * j - (d - 1)) * (MODULE_STEPS / 2)));
-            cells.push({ pos: vAdd(pose.pos, mApply(rot, local)), yaw });
-        }
-    }
-    const baseEdges = cells.flatMap((c) => worldSockets("FoundationSquare", c).filter((s) => s.kind === "edge"));
-    const edgeCounts = new Map<string, number>();
-    for (const e of baseEdges)
-        edgeCounts.set(exactKey(e.mid), (edgeCounts.get(exactKey(e.mid)) ?? 0) + 1);
-    const baseOuter = baseEdges.filter((e) => edgeCounts.get(exactKey(e.mid)) === 1);
-    const frontOuter = baseOuter.filter((e) => e.yaw === yaw);
-    const doorBase = frontOuter[Math.floor(frontOuter.length / 2)];
-    const stairCellIndex = stories > 1 ? 0 : null;
-    const baseStairYaw = d === 1 && w >= 2 ? wrapYaw(yaw + 3) : yaw;
-    let doorPose = pose;
-    for (let k = 0; k < stories; k++) {
-        const lift = vec(steps(0), steps(k * MODULE_STEPS), steps(0));
-        for (let idx = 0; idx < cells.length; idx++) {
-            if (k === 0)
-                add("FoundationSquare", cells[idx]!);
-            else if (idx !== stairCellIndex)
-                add("Floor", { pos: vAdd(cells[idx]!.pos, lift), yaw });
-        }
-        for (const e of baseOuter) {
-            const edgePose: PiecePose = { pos: vAdd(e.mid, lift), yaw: e.yaw };
-            if (k === 0 && e === doorBase) {
-                doorPose = edgePose;
-                const frame = add("Doorway", edgePose);
-                apertures.push({
-                    id: `${id}/DoorLeaf${apertures.length}`,
-                    kind: "DoorLeaf",
-                    framePieceId: frame.id,
-                    pose: edgePose,
-                });
-            }
-            else {
-                add("Wall", edgePose);
-            }
-        }
-        if (stairCellIndex !== null && k < stories - 1) {
-            const flightYaw = k % 2 === 1 ? wrapYaw(baseStairYaw + 6) : baseStairYaw;
-            add("Stairs", { pos: vAdd(cells[stairCellIndex]!.pos, lift), yaw: flightYaw });
-        }
-    }
-    const roofLift = vec(steps(0), steps(stories * MODULE_STEPS), steps(0));
-    for (let idx = 0; idx < cells.length; idx++) {
-        add("Roof", { pos: vAdd(cells[idx]!.pos, roofLift), yaw });
-    }
-    return { id, pose, width: w, depth: d, stories, stairCellIndex, doorPose, pieces, apertures };
+export function buildFootprint(id: string, pose: PiecePose, w: number, d: number, stories: number): Building {
+    return buildHouseBlueprint(id, pose, w, d, { stories, windows: false, partitionRooms: false });
 }
 
 /**
@@ -136,6 +73,7 @@ export function buildHouseBlueprint(
     const populateApertures = options.populateApertures ?? true;
     const windowShutters = options.windowShutters ?? false;
     const roofStyle = options.roof ?? "flat";
+    if (roofStyle === "gable" && (w < 2 || w % 2 !== 0)) throw new RangeError(`buildHouseBlueprint: a gable roof needs an even width, got ${w}`);
 
     const yaw = wrapYaw(rawPose.yaw);
     const pose: PiecePose = { pos: rawPose.pos, yaw };
@@ -253,7 +191,7 @@ export function buildHouseBlueprint(
     }
 
     const roofLift = vec(steps(0), steps(stories * MODULE_STEPS), steps(0));
-    if (roofStyle === "gable" && w >= 2 && w % 2 === 0) {
+    if (roofStyle === "gable") {
         const halfW = w / 2;
         for (let tier = 0; tier < halfW; tier++) {
             const tierLift = vec(steps(0), steps((stories + tier) * MODULE_STEPS), steps(0));

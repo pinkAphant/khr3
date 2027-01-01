@@ -329,6 +329,12 @@ function parseStructuredYaml(yamlText: string): unknown {
   if (lines.length === 0) return {};
   let pos = 0;
 
+  function newKey(target: Record<string, unknown>, raw: string): string {
+    const key = String(parseYamlScalar(raw));
+    if (key in target) throw new SyntaxError(`Duplicate YAML key "${key}"`);
+    return key;
+  }
+
   function parseNestedValue(parentIndent: number): unknown {
     if (pos >= lines.length) return null;
     const next = lines[pos]!;
@@ -352,7 +358,7 @@ function parseStructuredYaml(yamlText: string): unknown {
         const colonIdx = findKeyValueColon(rest);
         if (colonIdx >= 0 && !rest.startsWith("{") && !rest.startsWith("[")) {
           const itemObj: Record<string, unknown> = Object.create(null);
-          const k = String(parseYamlScalar(rest.slice(0, colonIdx)));
+          const k = newKey(itemObj, rest.slice(0, colonIdx));
           const vStr = rest.slice(colonIdx + 1).trim();
           itemObj[k] = vStr ? parseYamlScalar(vStr) : parseNestedValue(baseIndent);
           while (pos < lines.length && lines[pos]!.indent > baseIndent) {
@@ -360,7 +366,7 @@ function parseStructuredYaml(yamlText: string): unknown {
             const subText = lines[pos]!.text;
             const sc = findKeyValueColon(subText);
             if (sc < 0) throw new SyntaxError(`Expected "key: value" in YAML line "${subText}"`);
-            const sk = String(parseYamlScalar(subText.slice(0, sc)));
+            const sk = newKey(itemObj, subText.slice(0, sc));
             const sv = subText.slice(sc + 1).trim();
             pos++;
             itemObj[sk] = sv ? parseYamlScalar(sv) : parseNestedValue(subIndent);
@@ -378,7 +384,7 @@ function parseStructuredYaml(yamlText: string): unknown {
       const t = lines[pos]!.text;
       const colonIdx = findKeyValueColon(t);
       if (colonIdx < 0) throw new SyntaxError(`Expected "key: value" in YAML line "${t}"`);
-      const k = String(parseYamlScalar(t.slice(0, colonIdx)));
+      const k = newKey(obj, t.slice(0, colonIdx));
       const vStr = t.slice(colonIdx + 1).trim();
       pos++;
       obj[k] = vStr ? parseYamlScalar(vStr) : parseNestedValue(baseIndent);
@@ -386,7 +392,10 @@ function parseStructuredYaml(yamlText: string): unknown {
     return obj;
   }
 
-  return parseBlock(0) ?? {};
+  const root = parseBlock(0) ?? {};
+  // Whatever no block claimed is indented wrongly, or is a block scalar, which this subset of YAML leaves out.
+  if (pos < lines.length) throw new SyntaxError(`Unexpected YAML line "${lines[pos]!.text}"`);
+  return root;
 }
 
 /** Parse a JSON or YAML CAD schema/recipe string (or pass through an existing object). */
@@ -530,13 +539,7 @@ function normalizeParamEntries(
 function eulerDegToQuat(rx = 0, ry = 0, rz = 0): Quat | undefined {
   if (!rx && !ry && !rz) return undefined;
   const e = new THREE.Euler(convertCadValue(rx, "deg", "rad"), convertCadValue(ry, "deg", "rad"), convertCadValue(rz, "deg", "rad"), "XYZ");
-  const q = new THREE.Quaternion().setFromEuler(e).normalize();
-  return [
-    Number(q.x.toFixed(7)),
-    Number(q.y.toFixed(7)),
-    Number(q.z.toFixed(7)),
-    Number(q.w.toFixed(7)),
-  ];
+  return new THREE.Quaternion().setFromEuler(e).normalize().toArray();
 }
 
 function resolveQuat(item: Record<string, unknown>, extraRyDeg = 0): Quat | undefined {

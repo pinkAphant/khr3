@@ -773,10 +773,10 @@ export class BuoyancySolver {
 // ---------------------------------------------------------------------------------------------------------------
 
 /** Rapier's ShapeType values, pinned by a test against the installed Rapier (they are not contiguous). */
-export const RAPIER_SHAPE_TYPE = { ball: 0, cuboid: 1, capsule: 2, convexPolyhedron: 9, cylinder: 10, cone: 11 } as const;
+export const RAPIER_SHAPE_TYPE = { ball: 0, cuboid: 1, capsule: 2, convexPolyhedron: 9, cylinder: 10, cone: 11, taperedCylinder: 19, taperedCapsule: 20 } as const;
 
 export interface RapierColliderLike {
-    shape: { type: number; radius?: number; halfHeight?: number; halfExtents?: Vec3Like; vertices?: ArrayLike<number> };
+    shape: { type: number; radius?: number; radiusBottom?: number; radiusTop?: number; halfHeight?: number; halfExtents?: Vec3Like; vertices?: ArrayLike<number> };
     isSensor(): boolean;
     /** Null for a collider with no parent body, which has no place in a body's frame. */
     translationWrtParent(): Vec3Like | null;
@@ -790,7 +790,7 @@ export interface RapierBodyShapes {
 
 /**
  * The hydrostatic cells of a body: one per non-sensor collider, in the body frame. Balls, cuboids, capsules,
- * cylinders, cones and convex polyhedra are supported. Anything else (trimesh, heightfield, round shapes) has no
+ * cylinders, cones, tapered cylinders, tapered capsules and convex polyhedra are supported. Anything else (trimesh, heightfield, round shapes) has no
  * well-defined displaced volume here and throws instead of being left out.
  */
 export function cellsFromRapierBody(body: RapierBodyShapes, options: BuildCellsOptions = {}): HydroCell[] {
@@ -834,12 +834,24 @@ export function cellsFromRapierBody(body: RapierBodyShapes, options: BuildCellsO
                     ...place,
                 });
                 break;
+            case RAPIER_SHAPE_TYPE.taperedCylinder:
+            case RAPIER_SHAPE_TYPE.taperedCapsule:
+                entries.push({
+                    shape: {
+                        type: sh.type === RAPIER_SHAPE_TYPE.taperedCylinder ? "cylinder" : "capsule",
+                        height: 2 * sh.halfHeight!,
+                        radiusTop: sh.radiusTop!,
+                        radiusBottom: sh.radiusBottom!,
+                    },
+                    ...place,
+                });
+                break;
             case RAPIER_SHAPE_TYPE.convexPolyhedron:
                 entries.push({ shape: { type: "convexHull", vertices: Array.from(sh.vertices!) }, ...place });
                 break;
             default:
                 throw new RangeError(
-                    `collider ${i} has Rapier shape type ${sh.type}, which has no hydrostatic cell (supported: ball, cuboid, capsule, cylinder, cone, convex polyhedron)`,
+                    `collider ${i} has Rapier shape type ${sh.type}, which has no hydrostatic cell (supported: ball, cuboid, capsule, cylinder, cone, tapered cylinder, tapered capsule, convex polyhedron)`,
                 );
         }
     }

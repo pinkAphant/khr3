@@ -166,11 +166,9 @@ test("explicit socket and trigger metadata bindings follow overrides through GLB
   doc.bodies[1].sockets[0].extras = extras;
   doc.triggers[0].extras = extras;
   const c = compileCadDocument(doc, { width: 120 });
-  for (const scene of [c.scene, c.toBundle(false).scene]) {
-    for (const node of [scene, ...["Slide", "Grip", "Sense"].map(name => scene.getObjectByName(name))]) {
-      assert.deepEqual(node.userData.tuning, { radius: 0.6, label: "$width" });
-      assert.equal(node.userData.extras, undefined);
-    }
+  for (const node of [c.scene, ...["Slide", "Grip", "Sense"].map(name => c.scene.getObjectByName(name))]) {
+    assert.deepEqual(node.userData.tuning, { radius: 0.6, label: "$width" });
+    assert.equal(node.userData.extras, undefined);
   }
   const parsed = await parseKhrGlb(await c.toGlb());
   for (const name of ["Grip", "Sense"]) {

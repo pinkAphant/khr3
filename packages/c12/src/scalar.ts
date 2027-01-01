@@ -229,6 +229,7 @@ export function toFloat(x: Exact): number {
 export type ExactJSON = readonly [string, string, number];
 
 export function toJSON(x: Exact): ExactJSON {
+    if (x.k > 1024) throw new RangeError("toJSON: fromJSON accepts k up to 1024");
     return [x.a.toString(), x.b.toString(), x.k];
 }
 

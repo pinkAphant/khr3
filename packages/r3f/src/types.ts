@@ -1,4 +1,4 @@
-import type { Ref, RefObject } from "react";
+import type { Ref } from "react";
 import type { Group, Object3D } from "three";
 import type { GLTFLoader } from "three/addons/loaders/GLTFLoader.js";
 import type { ThreeElements } from "@react-three/fiber";
@@ -20,6 +20,7 @@ import type {
 
 export type {
   CompiledKhrJointLimits,
+  KhrCombineMode,
   KhrColliderDesc,
   KhrGeometryDesc,
   KhrJointAxisBounds,
@@ -55,14 +56,16 @@ export type KhrGlbHandlers = {
 export type KhrColliderProps = KhrGlbHandlers & {
   item: KhrParsedCollider;
   asset: KhrParsedAsset;
-  density?: number;
-  onCollider?: (collider: RAPIER.Collider | null) => void;
+  /** Friction and restitution rule this collider carries. */
+  version: [RAPIER.CoefficientCombineRule, RAPIER.CoefficientCombineRule];
+  /** A copy that only carries another rule. */
+  twin?: boolean;
+  /** Whether the world mixes combine modes, so that pairs must be matched by version. */
+  hooked: boolean;
 };
 
 export interface KhrJointProps {
   link: KhrParsedJoint;
-  firstRef?: RefObject<RapierRigidBody | null>;
-  secondRef?: RefObject<RapierRigidBody | null>;
   /** Mounted `asset.scene`; joint distances follow the world scale of the group it sits in. */
   mountedScene?: Object3D;
   warn?: (message: string) => unknown;
@@ -72,8 +75,6 @@ export type KhrSceneProps = Omit<ThreeElements["group"], "children" | "ref"> &
   KhrGlbHandlers & {
     ref?: Ref<Group>;
     asset: KhrParsedAsset;
-    fixed?: boolean;
-    density?: number;
     onAsset?: (asset: KhrParsedAsset) => void;
   };
 

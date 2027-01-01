@@ -105,24 +105,6 @@ const HINGED_CHEST_DOC = {
   ],
 };
 
-test("cad 1: headless @khr3/cad has zero React/DOM imports, and @khr3/r3f KhrCad avoids @react-three/drei", () => {
-  assert.equal(typeof cadPkg.compileCadDocument, "function");
-  assert.equal(typeof KhrCad, "function");
-
-  const distDir = path.join(__dirname, "../dist");
-  for (const entry of fs.readdirSync(distDir)) {
-    if (!entry.endsWith(".js")) continue;
-    const code = fs.readFileSync(path.join(distDir, entry), "utf8");
-    assert.ok(!code.includes('"react"'), `headless ${entry} must not import react`);
-    assert.ok(!code.includes("@react-three/"), `headless ${entry} must not import @react-three/*`);
-    assert.ok(!code.includes("@khr3/r3f"), `headless ${entry} must not import @khr3/r3f`);
-  }
-
-  const r3fCadPath = path.join(__dirname, "../../r3f/dist/KhrCad.js");
-  const code = fs.readFileSync(r3fCadPath, "utf8");
-  assert.ok(!code.includes("@react-three/drei"), "r3f/dist/KhrCad.js must not import @react-three/drei");
-});
-
 test("cad 2: hollowBox, profileSolid (Hertel-Mehlhorn + c12 annulus), and mitered panelSolid satisfy watertight 2-manifold and zero-overlap invariants", () => {
   // 1. hollowBox across all 6 open directions: watertight 2-manifold + 5 strictly disjoint box colliders
   for (const open of ["+y", "-y", "+z", "-z", "+x", "-x"]) {

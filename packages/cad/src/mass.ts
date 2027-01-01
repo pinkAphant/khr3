@@ -356,49 +356,6 @@ export function roundHullMassProperties(
     return { volume: det * base.volume, centerY: ay * base.centerY, ixx: jy + jz, iyy: jx + jz, izz: jy + jx };
 }
 
-export type TaperedCapsuleParts =
-    | { kind: "ball"; radius: number; y: number; massProps: TaperedCapsuleMassProps }
-    | { kind: "capsule"; halfHeight: number; radius: number; massProps: TaperedCapsuleMassProps }
-    | {
-          kind: "tapered";
-          ball: { radius: number; y: number };
-          cone: { halfHeight: number; baseRadius: number; borderRadius: number; y: number; flipX: boolean };
-          massProps: TaperedCapsuleMassProps;
-      };
-
-export function decomposeTaperedCapsule(height: number, radiusBottom: number, radiusTop: number): TaperedCapsuleParts {
-    const halfH = height * 0.5;
-    const dr = radiusBottom - radiusTop;
-    const massProps = taperedCapsuleMassProperties(height, radiusBottom, radiusTop);
-    if (Math.abs(dr) <= 1e-6 * Math.max(radiusBottom, radiusTop)) {
-        return { kind: "capsule", halfHeight: halfH, radius: (radiusBottom + radiusTop) * 0.5, massProps };
-    }
-    if (height <= Math.abs(dr)) {
-        return radiusBottom >= radiusTop
-            ? { kind: "ball", radius: radiusBottom, y: -halfH, massProps }
-            : { kind: "ball", radius: radiusTop, y: halfH, massProps };
-    }
-    const bottomBigger = radiusBottom > radiusTop;
-    const rBig = bottomBigger ? radiusBottom : radiusTop;
-    const rSmall = bottomBigger ? radiusTop : radiusBottom;
-    const dR = rBig - rSmall;
-    const cosT = Math.sqrt(Math.max(0, (height - dR) * (height + dR))) / height;
-    const halfHCore = ((height - dR) * (height + dR)) / (2 * height);
-    const rCore = dR * cosT;
-    return {
-        kind: "tapered",
-        ball: { radius: rBig, y: bottomBigger ? -halfH : halfH },
-        cone: {
-            halfHeight: halfHCore,
-            baseRadius: rCore,
-            borderRadius: rSmall,
-            y: bottomBigger ? halfH - halfHCore : -halfH + halfHCore,
-            flipX: !bottomBigger,
-        },
-        massProps,
-    };
-}
-
 /**
  * Preserve each stock assembly's mass budget as an effective density.
  * CAD integrates closed solids by volume and thin skins by area. If a

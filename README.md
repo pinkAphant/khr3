@@ -5,7 +5,7 @@ Author, export, load, and simulate standard glTF `.glb` files with Khronos `KHR_
 ## glTF `KHR_physics_rigid_bodies` & `KHR_implicit_shapes`
 
 - [`@khr3/core`](./packages/core) — read and write `KHR_physics_rigid_bodies` and `KHR_implicit_shapes` `.glb` files in Three.js.
-- [`@khr3/r3f`](./packages/r3f) — `<KhrGlb />`, `<KhrScene />`, `<KhrCollider />`, `<KhrJoint />`, and `<KhrCad />` components for `@react-three/fiber` and `@pinkaphant/react-three-rapier`.
+- [`@khr3/r3f`](./packages/r3f) — `<KhrGlb />`, `<KhrScene />` and `<KhrCad />` components for `@react-three/fiber` and `@pinkaphant/react-three-rapier`.
 - [`@khr3/cad`](./packages/cad) — headless parametric landmark/socket/joint CAD schema compiler emitting `KHR_physics_rigid_bodies` and `KHR_implicit_shapes`.
 - [`khr3` for Python](./packages/python) — write CAD dictionaries, read embedded documents and export editable GLBs using the same compiler.
 

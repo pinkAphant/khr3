@@ -1,11 +1,11 @@
-import { snapshotSceneWithMountedSubtrees } from "./resources.js";
 import { registerHeadlessDataTexturePlugin, isolateUnloadedTextures } from "./textures.js";
-import { packJsonToGlb } from "./glb.js";
+import { type GltfJson, packJsonToGlb } from "./glb.js";
 import { ensureHeadlessFileReader } from "./fileReader.js";
 import * as THREE from "three";
 import * as WebGLTextureUtils from "three/addons/utils/WebGLTextureUtils.js";
 import { GLTFExporter, type GLTFExporterOptions, type GLTFExporterPlugin, type GLTFWriter } from "three/addons/exporters/GLTFExporter.js";
 import {
+  isObj,
   type KhrAttachmentFrame,
   type KhrCombineMode,
   type KhrExportNodeSpec,
@@ -14,14 +14,12 @@ import {
   type KhrJointLimit,
   type KhrMotion,
   type KhrSchemaShape,
-  type KhrShapeExtras,
   KhrValidationError,
   type QuatTuple,
   type Vec3Tuple,
 } from "./schema.js";
 
 const COMBINE_MODES = new Set<KhrCombineMode>(["average", "minimum", "maximum", "multiply"]);
-export const isObj = (v: unknown): v is Record<string, unknown> => typeof v === "object" && v !== null && !Array.isArray(v);
 const isFiniteNum = (v: unknown): v is number => typeof v === "number" && Number.isFinite(v);
 const isPosNum = (v: unknown): v is number => typeof v === "number" && Number.isFinite(v) && v > 0;
 const isNonNegNum = (v: unknown): v is number => typeof v === "number" && Number.isFinite(v) && v >= 0;
@@ -46,23 +44,6 @@ function readQuat(val: unknown, label: string): QuatTuple {
   return [val[0] / n, val[1] / n, val[2] / n, val[3] / n];
 }
 
-export interface MutableGltfJson {
-  scene?: number;
-  scenes?: Array<{ nodes?: number[]; extras?: Record<string, unknown>; extensions?: Record<string, unknown> }>;
-  extras?: Record<string, unknown>;
-  extensionsUsed?: string[];
-  extensions?: Record<string, unknown>;
-  nodes?: Array<{
-    name?: string;
-    mesh?: number;
-    children?: number[];
-    translation?: number[];
-    rotation?: number[];
-    extras?: Record<string, unknown>;
-    extensions?: Record<string, unknown>;
-  }>;
-}
-
 function encodeShape(shape: KhrImplicitShape, nodeName: string): KhrSchemaShape {
   if (shape.type === "box") {
     if (!Array.isArray(shape.size) || shape.size.length !== 3 || !shape.size.every(isPosNum)) {
@@ -78,7 +59,7 @@ function encodeShape(shape: KhrImplicitShape, nodeName: string): KhrSchemaShape 
     if (!isNonNegNum(shape.sizeX) || !isNonNegNum(shape.sizeZ) || (shape.sizeX === 0) !== (shape.sizeZ === 0) || typeof shape.doubleSided !== "boolean") {
       throw new KhrValidationError(`Invalid plane on "${nodeName}"`);
     }
-    return { type: "plane", plane: { sizeX: shape.sizeX, sizeZ: shape.sizeZ, doubleSided: shape.doubleSided } };
+    return { type: "plane", plane: { ...(shape.sizeX && { sizeX: shape.sizeX, sizeZ: shape.sizeZ }), doubleSided: shape.doubleSided } };
   }
   if (!isPosNum(shape.height) || !isNonNegNum(shape.radiusTop) || !isNonNegNum(shape.radiusBottom) || !(shape.radiusTop || shape.radiusBottom)) {
     throw new KhrValidationError(`Invalid ${shape.type} on "${nodeName}"`);
@@ -316,7 +297,7 @@ function attachmentFrames(
 }
 
 export interface KhrSpecPatchContext {
-  gltf: MutableGltfJson;
+  gltf: GltfJson;
   specs: readonly KhrExportNodeSpec[];
   sceneExtras?: Record<string, unknown>;
   objectToNodeIdx: ReadonlyMap<THREE.Object3D, number>;
@@ -367,7 +348,7 @@ export function applyKhrSpecsToGltf(ctx: KhrSpecPatchContext): void {
     for (const rootExt of ["KHR_physics_rigid_bodies", "KHR_implicit_shapes"] as const) {
       if (sceneDef.extensions[rootExt] !== undefined) {
         gltf.extensions ??= {};
-        gltf.extensions[rootExt] ??= sceneDef.extensions[rootExt];
+        gltf.extensions[rootExt] ??= sceneDef.extensions[rootExt] as object;
         delete sceneDef.extensions[rootExt];
         used.add(rootExt);
       }
@@ -386,43 +367,19 @@ export function applyKhrSpecsToGltf(ctx: KhrSpecPatchContext): void {
   let hasPhysics = false;
 
   const encodeGeoRef = (
-    item: KhrShapeExtras & { shape?: KhrImplicitShape; meshNode?: THREE.Object3D; meshNodeName?: string; convexHull?: boolean },
+    item: { shape?: KhrImplicitShape; meshNode?: THREE.Object3D; meshNodeName?: string; convexHull?: boolean },
     label: string,
   ): Record<string, unknown> => {
     const hasMesh = item.meshNode !== undefined || item.meshNodeName !== undefined;
-    if (Number(item.shape !== undefined) + Number(hasMesh) !== 1 || (item.shape && item.convexHull !== undefined)) {
+    if ((item.shape !== undefined) === hasMesh || (item.shape && item.convexHull !== undefined)) {
       throw new KhrValidationError(`exportKhrGlb: ${label} requires shape XOR meshNode`);
     }
-    const { meshMode, compound, heightfield, voxelSize, borderRadius } = item;
-    const modes = [meshMode !== undefined, !!compound, !!heightfield, voxelSize !== undefined].filter(Boolean).length;
-    if (item.shape) {
-      if (modes || borderRadius !== undefined) throw new KhrValidationError(`${label} cannot mix mesh options with an implicit shape`);
-      return { shape: intern(shapes, shapeMap, encodeShape(item.shape, label)) };
-    }
+    if (item.shape) return { shape: intern(shapes, shapeMap, encodeShape(item.shape, label)) };
     if (typeof item.convexHull !== "boolean") throw new KhrValidationError(`exportKhrGlb: ${label} requires boolean convexHull`);
-    if (modes > 1 || (meshMode !== undefined && meshMode !== "convexMesh" && meshMode !== "convexDecomposition") ||
-        ((compound || meshMode === "convexMesh") && !item.convexHull) ||
-        ((heightfield || voxelSize !== undefined || meshMode === "convexDecomposition") && item.convexHull)) {
-      throw new KhrValidationError(`${label} has incompatible mesh options or convexHull flag`);
-    }
-    const geo: Record<string, unknown> = { node: resolveTarget(item.meshNode, item.meshNodeName, label).idx, convexHull: item.convexHull };
-    const khr3: KhrShapeExtras = {};
-    if (borderRadius !== undefined && borderRadius !== 0) {
-      if (!isPosNum(borderRadius) || heightfield || voxelSize !== undefined || meshMode === "convexDecomposition") {
-        throw new KhrValidationError(`exportKhrGlb: ${label} invalid borderRadius`);
-      }
-      khr3.borderRadius = borderRadius;
-    }
-    if (voxelSize !== undefined) {
-      const vs = typeof voxelSize === "number" ? [voxelSize, voxelSize, voxelSize] : voxelSize;
-      if (!Array.isArray(vs) || vs.length !== 3 || !vs.every(isPosNum)) throw new KhrValidationError(`exportKhrGlb: ${label} invalid voxelSize`);
-      khr3.voxelSize = voxelSize;
-    }
-    if (meshMode) khr3.meshMode = meshMode;
-    if (compound) khr3.compound = true;
-    if (heightfield) khr3.heightfield = true;
-    if (Object.keys(khr3).length) geo.extras = { khr3 };
-    return geo;
+    const target = resolveTarget(item.meshNode, item.meshNodeName, label);
+    const mesh = nodes[target.idx]!.mesh;
+    if (mesh === undefined) throw new KhrValidationError(`exportKhrGlb: ${label} collider node "${target.label}" has no mesh`);
+    return { mesh, convexHull: item.convexHull };
   };
 
   for (const spec of specs) {
@@ -496,7 +453,7 @@ export function applyKhrSpecsToGltf(ctx: KhrSpecPatchContext): void {
   if (shapes.length > 0) {
     used.add("KHR_implicit_shapes");
     gltf.extensions ??= {};
-    gltf.extensions.KHR_implicit_shapes = { ...rawShapes, shapes };
+    gltf.extensions.KHR_implicit_shapes = { ...rawShapes, shapes: shapes as KhrSchemaShape[] };
   }
   if (hasPhysics) {
     used.add("KHR_physics_rigid_bodies");
@@ -524,7 +481,7 @@ function collectVisibleByName(root: THREE.Object3D): Map<string, THREE.Object3D[
 }
 
 interface KhrGLTFWriter extends GLTFWriter {
-  json: MutableGltfJson;
+  json: GltfJson;
   nodeMap: Map<THREE.Object3D, number>;
   extensionsUsed: Record<string, boolean>;
 }
@@ -564,33 +521,17 @@ export async function exportKhrGlb(
   options: Omit<GLTFExporterOptions, "binary"> = {},
 ): Promise<ArrayBuffer> {
   if (!isObject3D(root)) throw new KhrValidationError("exportKhrGlb: root must be a THREE.Object3D");
-  return writeGlb(root, options, specs, sceneExtras);
-}
-
-export function exportSceneToRawGlb(
-  root: THREE.Object3D,
-  options: Omit<GLTFExporterOptions, "binary"> = {},
-): Promise<ArrayBuffer> {
-  return writeGlb(root, options);
-}
-
-async function writeGlb(
-  source: THREE.Object3D,
-  options: Omit<GLTFExporterOptions, "binary">,
-  specs?: readonly KhrExportNodeSpec[],
-  sceneExtras?: Record<string, unknown>,
-): Promise<ArrayBuffer> {
   ensureHeadlessFileReader();
-  const root = snapshotSceneWithMountedSubtrees(source);
   root.updateMatrixWorld(true);
   const exporter = new GLTFExporter();
   registerHeadlessDataTexturePlugin(exporter);
   if (typeof document !== "undefined") exporter.setTextureUtils(WebGLTextureUtils);
-  if (specs) exporter.register(createKhrExporterPlugin(root, specs, sceneExtras));
+  exporter.register(createKhrExporterPlugin(root, specs, sceneExtras));
   const swaps = isolateUnloadedTextures(root);
   try {
     const res = await exporter.parseAsync(root, {
-      ...(specs ? { animations: source.animations ?? [], includeCustomExtensions: true } : {}),
+      animations: root.animations ?? [],
+      includeCustomExtensions: true,
       ...options,
       binary: true,
     });

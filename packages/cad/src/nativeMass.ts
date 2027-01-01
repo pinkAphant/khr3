@@ -1,4 +1,4 @@
-import { Quaternion, Vector3 } from "three";
+import { Quaternion } from "three";
 import type { KhrCadRapier } from "./assembly.js";
 import type { KhrCadColliderShape, Quat, Vec3 } from "./types.js";
 
@@ -10,8 +10,7 @@ export interface MassPart {
 }
 
 export function needsNativeMass(shape: KhrCadColliderShape): boolean {
-  return shape.type === "convexMesh" || shape.type === "convexDecomposition" ||
-    ("borderRadius" in shape && (shape.borderRadius ?? 0) !== 0);
+  return "borderRadius" in shape && (shape.borderRadius ?? 0) !== 0;
 }
 
 export function validateCollider(shape: KhrCadColliderShape): void {
@@ -35,11 +34,6 @@ export function validateCollider(shape: KhrCadColliderShape): void {
       if ((shape.radiusBottom === shape.radiusTop || !shape.radiusTop || !shape.radiusBottom) &&
           r < Math.min(shape.height / 2, Math.max(shape.radiusBottom, shape.radiusTop))) return;
       break;
-    case "convexHull":
-    case "convexMesh":
-      return;
-    case "trimesh":
-      if (shape.indices.length === 3) return;
   }
   throw new RangeError(`Invalid borderRadius for ${shape.type}`);
 }
@@ -73,16 +67,9 @@ function descriptor(rapier: KhrCadRapier, shape: KhrCadColliderShape, rotation: 
     case "plane":
       return null;
     case "convexHull":
-      return r ? D.roundConvexHull(shape.vertices, r) : D.convexHull(shape.vertices);
-    case "convexMesh":
-      return r ? D.roundConvexMesh(shape.vertices, shape.indices, r) : D.convexMesh(shape.vertices, shape.indices);
-    case "convexDecomposition":
-      return D.convexDecomposition(shape.vertices, shape.indices);
-    case "trimesh": {
-      if (shape.indices.length !== 3) return D.trimesh(shape.vertices, shape.indices);
-      const point = (i: number) => new Vector3().fromArray(shape.vertices, 3 * shape.indices[i]!);
-      return r ? D.roundTriangle(point(0), point(1), point(2), r) : D.triangle(point(0), point(1), point(2));
-    }
+      return D.convexHull(shape.vertices);
+    case "trimesh":
+      return D.trimesh(shape.vertices, shape.indices);
   }
 }
 

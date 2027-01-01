@@ -1,8 +1,7 @@
 import * as THREE from "three";
-import { isObj } from "./glb.js";
 import { bytesToBase64 } from "./fileReader.js";
 import { GLTFExporter } from "three/examples/jsm/exporters/GLTFExporter.js";
-import { KhrValidationError } from "./schema.js";
+import { isObj, KhrValidationError } from "./schema.js";
 
 const PNG_CRC32_TABLE = (() => {
     const table = new Uint32Array(256);
@@ -21,17 +20,6 @@ function crc32Bytes(type: Uint8Array, data: Uint8Array): number {
     return (c ^ 0xffffffff) >>> 0;
 }
 
-function adler32Bytes(data: Uint8Array): number {
-    let s1 = 1;
-    let s2 = 0;
-    const MOD = 65521;
-    for (let i = 0; i < data.length; i++) {
-        s1 = (s1 + data[i]!) % MOD;
-        s2 = (s2 + s1) % MOD;
-    }
-    return ((s2 << 16) | s1) >>> 0;
-}
-
 function writePngChunk(out: Uint8Array, offset: number, typeAscii: string, data: Uint8Array): number {
     const dv = new DataView(out.buffer, out.byteOffset, out.byteLength);
     dv.setUint32(offset, data.length, false);
@@ -45,12 +33,12 @@ function writePngChunk(out: Uint8Array, offset: number, typeAscii: string, data:
     return offset + 12 + data.length;
 }
 
-export function encodeRgba8ToPng(
+export async function encodeRgba8ToPng(
     rgba: Uint8Array | Uint8ClampedArray,
     width: number,
     height: number,
     flipY = false,
-): Uint8Array {
+): Promise<Uint8Array> {
     if (!Number.isInteger(width) || width <= 0 || !Number.isInteger(height) || height <= 0) {
         throw new KhrValidationError(`encodeRgba8ToPng: invalid dimensions ${width}x${height}`);
     }
@@ -67,28 +55,9 @@ export function encodeRgba8ToPng(
         raw[dstOffset] = 0;
         raw.set(rgba.subarray(srcY * rowStride, (srcY + 1) * rowStride), dstOffset + 1);
     }
-    const maxBlock = 65535;
-    const blockCount = Math.max(1, Math.ceil(rawLen / maxBlock));
-    const zlibLen = 2 + blockCount * 5 + rawLen + 4;
-    const idatData = new Uint8Array(zlibLen);
-    idatData[0] = 0x78;
-    idatData[1] = 0x01;
-    let zPos = 2;
-    let rPos = 0;
-    for (let b = 0; b < blockCount; b++) {
-        const len = Math.min(maxBlock, rawLen - rPos);
-        const isFinal = b === blockCount - 1;
-        idatData[zPos] = isFinal ? 0x01 : 0x00;
-        idatData[zPos + 1] = len & 0xff;
-        idatData[zPos + 2] = (len >>> 8) & 0xff;
-        const nlen = ~len & 0xffff;
-        idatData[zPos + 3] = nlen & 0xff;
-        idatData[zPos + 4] = (nlen >>> 8) & 0xff;
-        idatData.set(raw.subarray(rPos, rPos + len), zPos + 5);
-        zPos += 5 + len;
-        rPos += len;
-    }
-    new DataView(idatData.buffer, idatData.byteOffset, idatData.byteLength).setUint32(zPos, adler32Bytes(raw), false);
+    // "deflate" is the zlib format PNG asks for. Browsers and Node 18+ have it built in.
+    const zlib = new Blob([raw]).stream().pipeThrough(new CompressionStream("deflate"));
+    const idatData = new Uint8Array(await new Response(zlib).arrayBuffer());
     const ihdrData = new Uint8Array(13);
     const ihdrDv = new DataView(ihdrData.buffer);
     ihdrDv.setUint32(0, width, false);
@@ -214,6 +183,7 @@ interface GltfWriterLike {
         bufferViews?: Array<Record<string, unknown>>;
     };
     cache: { images: Map<unknown, Record<string, number>> };
+    pending: Promise<unknown>[];
     processBuffer: (buffer: ArrayBuffer) => number;
     processImage: (image: unknown, format: number, flipY: boolean, mimeType?: string) => number;
     buildMetalRoughTextureAsync: (metalnessMap: THREE.Texture | null, roughnessMap: THREE.Texture | null) => Promise<THREE.Texture>;
@@ -222,6 +192,8 @@ interface GltfWriterLike {
 export function registerHeadlessDataTexturePlugin(exporter: GLTFExporter): void {
     exporter.register((writerUnknown) => {
         const writer = writerUnknown as unknown as GltfWriterLike;
+        // Images are written one after another, so the same scene always gives the same bytes.
+        let previous: Promise<void> = Promise.resolve();
         const origProcessImage = writer.processImage.bind(writer);
         const origBuildMetalRough = writer.buildMetalRoughTextureAsync.bind(writer);
 
@@ -241,11 +213,14 @@ export function registerHeadlessDataTexturePlugin(exporter: GLTFExporter): void 
 
             const maxSize = writer.options.maxTextureSize ?? Infinity;
             const { rgba, width, height } = extractRgba8FromDataImage(image, format, maxSize);
-            const pngBytes = encodeRgba8ToPng(rgba, width, height, Boolean(flipY));
-
             if (!writer.json.images) writer.json.images = [];
             const imageDef: Record<string, unknown> = { mimeType: outMime };
-            if (writer.options.binary === true) {
+            const encoded = encodeRgba8ToPng(rgba, width, height, Boolean(flipY));
+            previous = Promise.all([encoded, previous]).then(([pngBytes]) => {
+                if (writer.options.binary !== true) {
+                    imageDef.uri = `data:${outMime};base64,${bytesToBase64(pngBytes)}`;
+                    return;
+                }
                 if (!writer.json.bufferViews) writer.json.bufferViews = [];
                 const paddedLen = (pngBytes.byteLength + 3) & ~3;
                 const paddedBuf = new ArrayBuffer(paddedLen);
@@ -257,9 +232,8 @@ export function registerHeadlessDataTexturePlugin(exporter: GLTFExporter): void 
                 };
                 writer.byteOffset += paddedLen;
                 imageDef.bufferView = writer.json.bufferViews.push(bufferViewDef) - 1;
-            } else {
-                imageDef.uri = `data:${outMime};base64,${bytesToBase64(pngBytes)}`;
-            }
+            });
+            writer.pending.push(previous);
             const index = writer.json.images.push(imageDef) - 1;
             cachedImages[key] = index;
             return index;

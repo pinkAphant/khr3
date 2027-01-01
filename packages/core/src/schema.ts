@@ -11,17 +11,14 @@ export class KhrValidationError extends Error {
   }
 }
 
+export const isObj = (v: unknown): v is Record<string, unknown> => typeof v === "object" && v !== null && !Array.isArray(v);
+
 type Round = { height?: number; radiusTop?: number; radiusBottom?: number };
 
-/** Native collider options emitted under extras.khr3. */
+/** Written under `extras.khr3` on a box or cylinder shape. */
 export interface KhrShapeExtras {
+  /** Rounds the edges inward, so the shape keeps its outer size. */
   borderRadius?: number;
-  /** POINTS are cell centers on a grid anchored at the first point. */
-  voxelSize?: number | Vec3Tuple;
-  compound?: boolean;
-  heightfield?: boolean;
-  /** Preserve indexed convex faces, or run native VHACD on a triangle mesh. */
-  meshMode?: "convexMesh" | "convexDecomposition";
 }
 
 // Also read the unnamespaced fields used by early khr3 assets.
@@ -71,11 +68,10 @@ export interface KhrMotion {
 
 export type KhrGeometryDesc = {
   convexHull?: boolean;
-  /** khr3: rounded mesh collider (Rapier roundConvexHull / roundConvexMesh). */
-  extras?: ShapeMetadata;
   shape?: number;
-  node?: number;
   mesh?: number;
+  /** Read only: khr3 before 0.45 named the node that holds the mesh instead of the mesh. */
+  node?: number;
 };
 
 export interface KhrColliderDesc {
@@ -162,7 +158,7 @@ export type KhrExportJointTarget =
 
 export interface KhrExportNodeFields {
   motion?: KhrMotion;
-  collider?: KhrShapeExtras & {
+  collider?: {
     shape?: KhrImplicitShape;
     meshNode?: Object3D;
     meshNodeName?: string;
@@ -177,7 +173,7 @@ export interface KhrExportNodeFields {
     collideWithSystems?: string[];
     notCollideWithSystems?: string[];
   };
-  trigger?: KhrShapeExtras & {
+  trigger?: {
     collisionSystems?: string[];
     collideWithSystems?: string[];
     notCollideWithSystems?: string[];
@@ -207,23 +203,6 @@ export type KhrExportNodeSpec = KhrExportNodeTarget & KhrExportNodeFields;
 export interface KhrMeshBuffers {
   points: Float32Array;
   indices: Uint32Array;
-  /** Primitive kind of a non-hull mesh collider: TRIANGLES (default), LINES/LINE_STRIP/LINE_LOOP as segment pairs, or POINTS. */
-  kind?: "triangles" | "lines" | "points";
-  /** `extras.khr3.compound` on a convexHull mesh collider: one convex hull per mesh primitive (Parry Compound). */
-  parts?: Float32Array[];
-  /** `extras.khr3.heightfield` on a regular XZ grid mesh collider (Parry HeightField). */
-  heightfield?: KhrHeightfield;
-}
-
-export interface KhrHeightfield {
-  /** Cells along Z (rows) and X (columns); heights has (nrows + 1) * (ncols + 1) entries, column-major. */
-  nrows: number;
-  ncols: number;
-  heights: Float32Array;
-  /** Grid extent along X and Z, and the height multiplier (1). */
-  scale: { x: number; y: number; z: number };
-  /** Grid center in the collider frame (Parry heightfields are centered on X/Z). */
-  center: { x: number; y: number; z: number };
 }
 
 export interface KhrParsedCollider {
@@ -260,84 +239,46 @@ export type KhrJointAxisBounds = [
   [number, number] | undefined,
 ];
 
+/** A limit one Rapier joint axis cannot hold: soft, or measured over several axes at once. */
+export interface KhrCompoundLimit {
+  type: "linear" | "angular";
+  axes: number[];
+  min: number;
+  max: number;
+  /** `Infinity` for a hard limit. */
+  stiffness: number;
+  damping: number;
+}
+
 export interface CompiledKhrJointLimits {
   lockedAxes: number;
   axisBounds: KhrJointAxisBounds;
-  springDrives?: KhrJointDrive[];
-  unsupported?: string;
+  compound: KhrCompoundLimit[];
 }
 
-export function compileKhrJointLimits(limits: readonly KhrJointLimit[] | undefined): CompiledKhrJointLimits {
-  let lockedAxes = 0;
-  let seenMask = 0;
+/** Sort a joint's limits into what one Rapier joint holds and the rest. Masks and bounds index X, Y, Z, then rotations. */
+export function compileKhrJointLimits(limits: readonly KhrJointLimit[] = []): CompiledKhrJointLimits {
   const axisBounds: KhrJointAxisBounds = [undefined, undefined, undefined, undefined, undefined, undefined];
-  const springDrives: KhrJointDrive[] = [];
-  let unsupported: string | undefined;
-
-  for (const limit of limits ?? []) {
-    const isAngular = limit.angularAxes !== undefined;
-    const axes = (isAngular ? limit.angularAxes : limit.linearAxes) ?? [];
-    const offset = isAngular ? 3 : 0;
-    const rawStiffness = limit.stiffness;
-    const rawDamping = limit.damping;
-    if (
-      (rawStiffness !== undefined && (!Number.isFinite(rawStiffness) && rawStiffness !== Infinity || rawStiffness < 0)) ||
-      (rawDamping !== undefined && (!Number.isFinite(rawDamping) || rawDamping < 0))
-    ) {
-      unsupported ??= "invalid limit stiffness/damping";
-    }
-    const finiteStiffness = rawStiffness !== undefined && Number.isFinite(rawStiffness) && rawStiffness >= 0;
-    const hasDamping = rawDamping !== undefined && Number.isFinite(rawDamping) && rawDamping > 0;
-    // Per KHR_physics_rigid_bodies, omitted stiffness defaults to +Infinity (hard limit),
-    // so damping without a finite stiffness must NOT silently downgrade to stiffness = 0.
-    const soft = finiteStiffness;
-    const dampingOnlyHard = !finiteStiffness && hasDamping;
-
-    const isZeroTarget =
-      limit.max === 0 && (limit.min === 0 || (limit.min === undefined && axes.length > 1));
-    const isPointTarget =
-      isZeroTarget ||
-      (axes.length === 1 &&
-        limit.min !== undefined &&
-        limit.max !== undefined &&
-        Number.isFinite(limit.min) &&
-        limit.min === limit.max);
-
-    if ((soft && !isPointTarget) || dampingOnlyHard) unsupported ??= "soft limits";
-
-    const locked = !soft && !dampingOnlyHard && isZeroTarget;
-    if (!locked && !soft && axes.length > 1) unsupported ??= "coupled limits";
-
-    for (const rawAx of axes) {
-      if (rawAx !== 0 && rawAx !== 1 && rawAx !== 2) continue;
-      const idx = (offset + rawAx) as 0 | 1 | 2 | 3 | 4 | 5;
-      const bit = 1 << idx;
-      if ((seenMask & bit) !== 0) unsupported ??= "overlapping joint limits";
-      seenMask |= bit;
-      if (locked) {
-        lockedAxes |= bit;
-      } else if (soft && isPointTarget) {
-        springDrives.push({
-          type: isAngular ? "angular" : "linear",
-          axis: rawAx,
-          mode: "force",
-          positionTarget: limit.min ?? 0,
-          velocityTarget: 0,
-          stiffness: finiteStiffness ? limit.stiffness! : 0,
-          damping: limit.damping ?? 0,
-        });
-      } else if (axes.length === 1) {
-        axisBounds[idx] = [limit.min ?? -Infinity, limit.max ?? Infinity];
-      }
-    }
+  const out: CompiledKhrJointLimits = { lockedAxes: 0, axisBounds, compound: [] };
+  let seen = 0;
+  for (const limit of limits) {
+    const type = limit.angularAxes ? "angular" : "linear";
+    const axes = limit.angularAxes ?? limit.linearAxes ?? [];
+    const single = axes.length === 1;
+    // Over several axes the value is a distance or an angle, which is never negative.
+    const min = single ? (limit.min ?? -Infinity) : Math.max(0, limit.min ?? 0);
+    const { max = Infinity, stiffness = Infinity, damping = 0 } = limit;
+    const zero = min === 0 && max === 0;
+    const bits = axes.map((axis) => axis + (type === "angular" ? 3 : 0));
+    const free = bits.every((bit) => (seen & (1 << bit)) === 0);
+    for (const bit of bits) seen |= 1 << bit;
+    if (free && zero && stiffness === Infinity) for (const bit of bits) out.lockedAxes |= 1 << bit;
+    else if (free && single && stiffness === Infinity) axisBounds[bits[0]!] = [min, max];
+    // Held at zero, each axis is independent.
+    else if (zero) for (const axis of axes) out.compound.push({ type, axes: [axis], min, max, stiffness, damping });
+    else out.compound.push({ type, axes: [...axes], min, max, stiffness, damping });
   }
-
-  return {
-    lockedAxes,
-    axisBounds,
-    ...(springDrives.length > 0 ? { springDrives } : {}),
-    ...(unsupported !== undefined ? { unsupported } : {}),
-  };
+  return out;
 }
 
 export interface KhrParsedJoint<TBody = unknown, TJoint = unknown> {
@@ -352,9 +293,9 @@ export interface KhrParsedJoint<TBody = unknown, TJoint = unknown> {
   limits: KhrJointLimit[];
   lockedAxes: number;
   axisBounds: KhrJointAxisBounds;
-  spherical: boolean;
+  compound: KhrCompoundLimit[];
+  /** The one free axis, 0-5, or 3 for a ball joint. */
   axis: number | undefined;
-  bounds: [number, number] | undefined;
   drives: KhrJointDrive[];
 }
 
@@ -373,7 +314,5 @@ export interface KhrParsedAsset<TBody = unknown, TJoint = unknown> {
 
 export type KhrColliderShape =
   | KhrImplicitShape
-  | { type: "convexHull"; vertices: Float32Array; meshNodeName?: string; borderRadius?: number }
-  | { type: "trimesh"; vertices: Float32Array; indices: Uint32Array; meshNodeName?: string; borderRadius?: number }
-  | { type: "convexMesh"; vertices: Float32Array; indices: Uint32Array; meshNodeName?: string; borderRadius?: number }
-  | { type: "convexDecomposition"; vertices: Float32Array; indices: Uint32Array; meshNodeName?: string };
+  | { type: "convexHull"; vertices: Float32Array; meshNodeName?: string }
+  | { type: "trimesh"; vertices: Float32Array; indices: Uint32Array; meshNodeName?: string };

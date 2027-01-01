@@ -915,3 +915,9 @@ for (const indexed of [true, false]) {
     }
   });
 }
+
+test("a gable roof on an odd width is refused instead of built flat, and every exact value written can be read", () => {
+  for (const w of [1, 3]) assert.throws(() => buildHouseBlueprint("h", latticePose(0, 0, 0), w, 2, { roof: "gable" }), /even width/);
+  assert.deepEqual(Ex.fromJSON(Ex.toJSON(exact(1, 0, 1024))), exact(1, 0, 1024));
+  assert.throws(() => Ex.toJSON(exact(1, 0, 1025)), RangeError);
+});

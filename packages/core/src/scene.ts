@@ -13,15 +13,17 @@ import {
   Texture,
   Vector3,
 } from "three";
-import { type GLTF, type GLTFLoaderPlugin, type GLTFParser } from "three/addons/loaders/GLTFLoader.js";
+import { type GLTF, GLTFLoader, type GLTFLoaderPlugin, type GLTFParser } from "three/addons/loaders/GLTFLoader.js";
 import { clone } from "three/addons/utils/SkeletonUtils.js";
-import { applyKhrSpecsToGltf, isObj, isObject3D, type MutableGltfJson } from "./exporter.js";
+import { decodePhysics } from "./decode.js";
+import { applyKhrSpecsToGltf, isObject3D } from "./exporter.js";
+import { type GltfJson, readGlb } from "./glb.js";
 import {
   compileKhrJointLimits,
+  isObj,
   type KhrExportNodeSpec,
   type KhrLocalFrame,
   type KhrMeshBuffers,
-  type KhrHeightfield,
   type KhrMotion,
   type KhrNodeJoint,
   type KhrNodePhysicsExt,
@@ -29,8 +31,6 @@ import {
   type KhrParsedBody,
   type KhrParsedCollider,
   type KhrParsedJoint,
-  type KhrRootPhysicsExt,
-  type KhrRootShapesExt,
   KhrValidationError,
 } from "./schema.js";
 
@@ -73,11 +73,55 @@ export function createKhrLoaderPlugin<TBody = unknown, TJoint = unknown>(
       name: "KHR_physics_rigid_bodies",
       ...(base?.beforeRoot ? { beforeRoot: () => base.beforeRoot!() } : {}),
       ...(base?.loadTexture ? { loadTexture: base.loadTexture } : {}),
-      afterRoot(gltf: GLTF): null {
-        gltf.userData = { ...gltf.userData, khr: readScene<TBody, TJoint>(gltf, options.src ?? "embedded glTF") };
-        return null;
+      async afterRoot(gltf: GLTF): Promise<void> {
+        const json = gltf.parser.json as GltfJson;
+        decodePhysics(json); // Refuse a bad file before following its references.
+        // GLTFLoader only builds meshes that a node renders. Physics may name others.
+        const rendered = new Set<number | undefined>();
+        gltf.scene.traverse((object) => rendered.add((gltf.parser.associations.get(object) as { meshes?: number } | undefined)?.meshes));
+        const meshes = new Map<number, Object3D>();
+        for (const node of json.nodes ?? []) {
+          const { collider, trigger } = node.extensions?.KHR_physics_rigid_bodies ?? {};
+          for (const item of [collider, trigger]) {
+            const mesh = item && "geometry" in item ? item.geometry?.mesh : undefined;
+            if (mesh !== undefined && json.meshes?.[mesh] && !rendered.has(mesh) && !meshes.has(mesh)) {
+              meshes.set(mesh, (await gltf.parser.getDependency("mesh", mesh)) as Object3D);
+            }
+          }
+        }
+        const khr = readSceneInternal<TBody, TJoint>(gltf, options.src ?? "embedded glTF", meshes);
+        gltf.userData = { ...gltf.userData, khr };
       },
     };
+  };
+}
+
+/** Load GLB bytes through the plugin. Pass a `GLTFLoader` of your own to add decoders or plugins. */
+export async function loadKhrGlb<TBody = unknown, TJoint = unknown>(
+  source: ArrayBuffer | ArrayBufferView,
+  loader = new GLTFLoader(),
+): Promise<KhrParsedAsset<TBody, TJoint>> {
+  readGlb(source);
+  const bytes = source instanceof ArrayBuffer
+    ? source
+    : (source.buffer.slice(source.byteOffset, source.byteOffset + source.byteLength) as ArrayBuffer);
+  // Parsing creates its plugins at once, so the loader can be handed back before it finishes.
+  const release = registerKhrPlugins(loader, { headlessTextures: typeof document === "undefined" });
+  let parsing: Promise<GLTF>;
+  try {
+    parsing = loader.parseAsync(bytes, "");
+  } finally {
+    release();
+  }
+  return (await parsing).userData.khr;
+}
+
+/** Register the decoder and claim both extension names, so a file may list them as required. Returns the undo. */
+export function registerKhrPlugins(loader: GLTFLoader, options?: Parameters<typeof createKhrLoaderPlugin>[0]): () => void {
+  const plugins = [createKhrLoaderPlugin(options), (): GLTFLoaderPlugin => ({ name: "KHR_implicit_shapes" })];
+  for (const plugin of plugins) loader.register(plugin);
+  return () => {
+    for (const plugin of plugins) loader.unregister(plugin);
   };
 }
 
@@ -96,15 +140,6 @@ export function compileKhrScene<TBody = unknown, TJoint = unknown>(
   specs: readonly KhrExportNodeSpec[] = [],
   sceneExtras?: Record<string, unknown>,
 ): KhrParsedAsset<TBody, TJoint> {
-  return readSceneInternal<TBody, TJoint>(compileSceneGraph(root, specs, sceneExtras), "embedded glTF");
-}
-
-/** Shared semantic graph for both the compact scene and editable assembly projections. */
-export function compileSceneGraph(
-  root: Object3D,
-  specs: readonly KhrExportNodeSpec[],
-  sceneExtras?: Record<string, unknown>,
-) {
   if (!isObject3D(root)) throw new KhrValidationError("compileKhrScene: root must be a THREE.Object3D");
   root.updateMatrixWorld(true);
   const clonedRoot = clone(root);
@@ -114,7 +149,7 @@ export function compileSceneGraph(
   const nodeIdxToCloned = new Map<number, Object3D>();
   const visibleByName = new Map<string, Object3D[]>();
   const associations = new Map<unknown, { nodes?: number; meshes?: number } | undefined>();
-  const gltfNodes: NonNullable<MutableGltfJson["nodes"]> = [];
+  const gltfNodes: NonNullable<GltfJson["nodes"]> = [];
   let meshCount = 0;
 
   const buildNode = (orig: Object3D, cloned: Object3D): number | null => {
@@ -134,7 +169,7 @@ export function compileSceneGraph(
     const hasMesh = Boolean((orig as Mesh).geometry && ((orig as Mesh).isMesh || (orig as Line).isLine || (orig as Points).isPoints));
     const meshIdx = hasMesh ? meshCount++ : undefined;
 
-    const nodeDef: NonNullable<MutableGltfJson["nodes"]>[number] = {
+    const nodeDef: NonNullable<GltfJson["nodes"]>[number] = {
       ...(orig.name ? { name: String(orig.name) } : {}),
       ...(Object.keys(extras).length > 0 ? { extras } : {}),
       ...(rawUserExt && Object.keys(rawUserExt).length > 0 ? { extensions: rawUserExt } : {}),
@@ -159,7 +194,7 @@ export function compileSceneGraph(
   const sourceScene = new Group();
   const rootIndices: number[] = [];
   const rootUserExt = isObj(root.userData?.gltfExtensions) ? cloneJsonExtras(root.userData.gltfExtensions) : undefined;
-  const sceneDef: NonNullable<MutableGltfJson["scenes"]>[number] = {
+  const sceneDef: NonNullable<GltfJson["scenes"]>[number] = {
     ...(rootUserExt && Object.keys(rootUserExt).length > 0 ? { extensions: rootUserExt } : {}),
   };
 
@@ -185,7 +220,7 @@ export function compileSceneGraph(
   }
   if (rootIndices.length > 0) sceneDef.nodes = rootIndices;
 
-  const gltf: MutableGltfJson = {
+  const gltf: GltfJson = {
     scene: 0,
     scenes: [sceneDef],
     nodes: gltfNodes,
@@ -238,19 +273,18 @@ export function compileSceneGraph(
 
   if (sceneDef.extras) sourceScene.userData = cloneJsonExtras(sceneDef.extras);
   const animations = (root.animations ?? []).map((clip) => clip.clone());
-  const json = Object.assign(gltf as RawSceneJson, {
+  const json = Object.assign(gltf, {
     asset: { version: "2.0" },
     meshes: Array.from({length: meshCount}, () => ({})),
   });
-  return { parser: { json, associations }, scene: sourceScene, animations };
+  return readSceneInternal<TBody, TJoint>({ parser: { json, associations }, scene: sourceScene, animations }, "embedded glTF");
 }
 
-interface RawSceneJson {
-  extensions?: {
-    KHR_physics_rigid_bodies?: KhrRootPhysicsExt;
-    KHR_implicit_shapes?: KhrRootShapesExt;
-  };
-  nodes?: Array<{ mesh?: number; extensions?: { KHR_physics_rigid_bodies?: KhrNodePhysicsExt } }>;
+type Associations = Map<unknown, { nodes?: number; meshes?: number } | undefined>;
+interface SceneInput {
+  parser: { json: GltfJson; associations: Associations };
+  scene: Object3D;
+  animations?: readonly AnimationClip[];
 }
 
 function local<TBody>(body: KhrParsedBody<TBody>, node: Object3D): KhrLocalFrame {
@@ -262,28 +296,19 @@ function local<TBody>(body: KhrParsedBody<TBody>, node: Object3D): KhrLocalFrame
 }
 
 export function readScene<TBody = unknown, TJoint = unknown>(
-  gltf: {
-    parser: { json: unknown; associations: Map<unknown, { nodes?: number; meshes?: number } | undefined> };
-    scene: Object3D;
-    animations?: readonly AnimationClip[];
-  },
+  gltf: { parser: { json: unknown; associations: Associations }; scene: Object3D; animations?: readonly AnimationClip[] },
   src = "embedded glTF",
 ): KhrParsedAsset<TBody, TJoint> {
-  return readSceneInternal(gltf as { parser: { json: RawSceneJson; associations: Map<unknown, { nodes?: number; meshes?: number } | undefined> }; scene: Object3D; animations?: readonly AnimationClip[] }, src);
+  return readSceneInternal(gltf as SceneInput, src);
 }
 
 function readSceneInternal<TBody = unknown, TJoint = unknown>(
-  {
-    parser,
-    scene: sourceScene,
-    animations: sourceAnimations,
-  }: {
-    parser: { json: RawSceneJson; associations: Map<unknown, { nodes?: number; meshes?: number } | undefined> };
-    scene: Object3D;
-    animations?: readonly AnimationClip[];
-  },
+  { parser, scene: sourceScene, animations: sourceAnimations }: SceneInput,
   src: string,
+  /** Meshes only physics uses, by glTF index. */
+  meshes = new Map<number, Object3D>(),
 ): KhrParsedAsset<TBody, TJoint> {
+  const { physics, shapes } = decodePhysics(parser.json);
   const warned = new Set<string>();
   const label = src.startsWith("data:") ? "embedded glTF" : src.split(/[?#]/, 1)[0];
   function warn(message: string) {
@@ -300,10 +325,7 @@ function readSceneInternal<TBody = unknown, TJoint = unknown>(
   if (animations.length && !scene.animations.length) scene.animations = [...animations];
   scene.updateMatrixWorld(true);
 
-  const physics: KhrRootPhysicsExt = parser.json.extensions?.KHR_physics_rigid_bodies ?? {};
-  const implicit: KhrRootShapesExt = parser.json.extensions?.KHR_implicit_shapes ?? {};
   const nodes = new Map<number, { source: Object3D; node: Object3D; owner: KhrParsedBody<TBody> }>();
-  const meshes = new Map<number, Object3D>();
   const bodies: KhrParsedBody<TBody>[] = [];
   const links: { index: number; data: KhrNodeJoint }[] = [];
   const compoundTriggers: {
@@ -420,35 +442,16 @@ function readSceneInternal<TBody = unknown, TJoint = unknown>(
     if (!b || a.owner === b.owner || !definition) return skip("invalid joint or connected node");
 
     const limits = definition.limits ?? [];
-    const compiled = compileKhrJointLimits(limits);
-    if (compiled.unsupported) return skip(compiled.unsupported);
 
-    const { lockedAxes, axisBounds } = compiled;
-    const freeAxes: number[] = [];
-    for (let ax = 0; ax < 6; ax++) {
-      if ((lockedAxes & (1 << ax)) === 0) freeAxes.push(ax);
-    }
-    const spherical = lockedAxes === 0b000111 && axisBounds.every((bound) => bound === undefined);
-    const axis = spherical ? 3 : freeAxes.length === 1 ? freeAxes[0] : undefined;
-    const bounds = freeAxes.length === 1 && axis !== undefined ? axisBounds[axis] : undefined;
-
+    const { lockedAxes, axisBounds, compound } = compileKhrJointLimits(limits);
+    const freeAxes = [0, 1, 2, 3, 4, 5].filter((ax) => (lockedAxes & (1 << ax)) === 0);
+    const ball = lockedAxes === 0b000111 && axisBounds.every((bound) => bound === undefined);
     const drives = (definition.drives ?? []).filter((d) => {
-      const idx = d.axis + (d.type === "angular" ? 3 : 0);
-      if (idx < 0 || idx > 5 || (lockedAxes & (1 << idx)) !== 0) {
-        warn(`Node ${index}: skipped motor on joint ${data.joint} — drive targets locked axis ${idx}`);
-        return false;
-      }
-      return true;
+      const bit = 1 << (d.axis + (d.type === "angular" ? 3 : 0));
+      if ((lockedAxes & bit) === 0) return true;
+      warn(`Node ${index}: skipped motor on joint ${data.joint} — drive targets locked ${d.type} axis ${d.axis}`);
+      return false;
     });
-    if (compiled.springDrives?.length) {
-      let explicitMask = 0;
-      for (const d of drives) explicitMask |= 1 << (d.axis + (d.type === "angular" ? 3 : 0));
-      for (const sd of compiled.springDrives) {
-        const bit = 1 << (sd.axis + (sd.type === "angular" ? 3 : 0));
-        if ((explicitMask & bit) === 0 && (lockedAxes & bit) === 0) drives.push(sd);
-      }
-    }
-
     return [
       {
         index,
@@ -462,9 +465,8 @@ function readSceneInternal<TBody = unknown, TJoint = unknown>(
         limits,
         lockedAxes,
         axisBounds,
-        spherical,
-        axis,
-        bounds,
+        compound,
+        axis: ball ? 3 : freeAxes.length === 1 ? freeAxes[0] : undefined,
         drives,
       },
     ];
@@ -479,184 +481,59 @@ function readSceneInternal<TBody = unknown, TJoint = unknown>(
     object.updateMatrix();
   }
   if (!fixed.colliders.length && !joints.some((j) => j.first === fixed || j.second === fixed)) bodies.shift();
-  return { scene, animations, nodes, meshes, bodies, joints, physics, shapes: implicit.shapes, parser, warn };
+  return { scene, animations, nodes, meshes, bodies, joints, physics, shapes, parser, warn };
 }
 
+/** Collision mesh of a finite plane or a `geometry.mesh`, in the collider's frame. A string names why there is none. */
 export function extractColliderBuffers<TBody, TJoint>(
   item: KhrParsedCollider,
   asset: KhrParsedAsset<TBody, TJoint>,
 ): KhrMeshBuffers | string | undefined {
-  const { data, scale } = item;
-  const geo = data.geometry;
-  if (!geo) return undefined;
+  const { scale, data: { geometry: geo } } = item;
   const shape = geo.shape === undefined ? undefined : asset.shapes?.[geo.shape];
-  const [x, , z] = scale.toArray().map(Math.abs);
-  if (shape?.type === "plane") {
+  if (shape) {
+    if (shape.type !== "plane") return undefined;
     const { sizeX, sizeZ, doubleSided } = shape.plane ?? {};
-    if (!sizeX || !sizeZ || !(sizeX > 0 && sizeZ > 0 && Number.isFinite(sizeX) && Number.isFinite(sizeZ))) {
-      return "infinite plane";
-    }
-    const w = (sizeX * x) / 2,
-      d = (sizeZ * z) / 2;
+    if (!sizeX || !sizeZ) return "infinite plane";
+    const w = (sizeX * Math.abs(scale.x)) / 2, d = (sizeZ * Math.abs(scale.z)) / 2;
     return {
       points: new Float32Array([-w, 0, -d, w, 0, -d, w, 0, d, -w, 0, d]),
       indices: new Uint32Array(doubleSided ? [0, 2, 1, 0, 3, 2, 0, 1, 2, 0, 2, 3] : [0, 2, 1, 0, 3, 2]),
     };
   }
-  const target =
-    geo.shape !== undefined
-      ? undefined
-      : geo.node !== undefined
-        ? asset.nodes.get(geo.node)?.source
-        : geo.mesh !== undefined
-          ? asset.meshes.get(geo.mesh)
-          : undefined;
-  if (!target) return undefined;
+  const target = geo.node === undefined ? asset.meshes.get(geo.mesh!) : asset.nodes.get(geo.node)?.source;
+  if (!target) return "missing collider mesh";
 
-  const vertices: number[] = [];
-  const indices: number[] = [];
+  const points: number[] = [], indices: number[] = [];
   const v = new Vector3();
-  let kind: "triangles" | "lines" | "points" | undefined;
-  const options = geo.extras?.khr3 ?? geo.extras;
-  const compound = Boolean(options?.compound);
-  const mode = options?.meshMode;
-  if (mode !== undefined && (compound || options?.heightfield || options?.voxelSize !== undefined ||
-      (mode !== "convexMesh" && mode !== "convexDecomposition") || !!geo.convexHull !== (mode === "convexMesh"))) {
-    return "incompatible collider meshMode";
-  }
-  const indexed = mode !== undefined;
-  const keepFaces = !geo.convexHull || indexed;
-  const parts: Float32Array[] = [];
-  function collect(part: Object3D, transform: Matrix4): string | undefined {
-    const isLine = Boolean((part as Line).isLine);
-    const isPoints = Boolean((part as Points).isPoints);
-    if (indexed && (isLine || isPoints)) return "meshMode requires indexed triangles";
-    if (!geo.convexHull && (isLine || isPoints)) {
-      const partKind = isLine ? "lines" : "points";
-      if (kind && kind !== partKind) return "collider mesh mixes triangle, line and point primitives";
-      kind = partKind;
-      const { index, attributes } = (part as Line | Points).geometry;
-      if (!attributes.position) return "mesh primitive has no POSITION";
-      const offset = vertices.length / 3;
-      for (let i = 0; i < attributes.position.count; i++) {
-        v.fromBufferAttribute(attributes.position, i).applyMatrix4(transform);
-        vertices.push(v.x, v.y, v.z);
+  let bare = false;
+  function collect(part: Object3D, transform: Matrix4): void {
+    const { isMesh, geometry } = part as Mesh;
+    // A hull encloses every primitive. A concave collider uses only the triangles.
+    if (isMesh || (geo.convexHull && ((part as Line).isLine || (part as Points).isPoints))) {
+      const { index, attributes: { position } } = geometry;
+      if (!position) return void (bare = true);
+      // Morph targets count. Skinning does not: a collider is its mesh, and physics may be all that uses it.
+      const still = isMesh ? new Mesh(geometry) : undefined;
+      if (still) still.morphTargetInfluences = (part as Mesh).morphTargetInfluences;
+      const offset = points.length / 3;
+      for (let i = 0; i < position.count; i++) {
+        if (still) still.getVertexPosition(i, v);
+        else v.fromBufferAttribute(position, i);
+        points.push(...v.applyMatrix4(transform).toArray());
       }
-      if (isLine) {
-        const count = index?.count ?? attributes.position.count;
+      if (!geo.convexHull) {
         const at = (i: number) => offset + (index ? index.getX(i) : i);
-        const lp = part as Line & { isLineSegments?: boolean; isLineLoop?: boolean };
-        if (lp.isLineSegments) for (let i = 0; i + 1 < count; i += 2) indices.push(at(i), at(i + 1));
-        else {
-          for (let i = 0; i + 1 < count; i++) indices.push(at(i), at(i + 1));
-          if (lp.isLineLoop && count > 2) indices.push(at(count - 1), at(0));
-        }
-      }
-    } else if ((part as Mesh).isMesh || (geo.convexHull && (isLine || isPoints))) {
-      const partStart = vertices.length;
-      if (keepFaces && (part as Mesh).isMesh) {
-        if (kind && kind !== "triangles") return "collider mesh mixes triangle, line and point primitives";
-        kind = "triangles";
-      }
-      const { geometry } = part as Mesh | Line | Points;
-      const { index, attributes } = geometry;
-      if (!attributes.position) return "mesh primitive has no POSITION";
-      const offset = vertices.length / 3;
-      for (let i = 0; i < attributes.position.count; i++) {
-        if ((part as Mesh).isMesh) (part as Mesh).getVertexPosition(i, v);
-        else v.fromBufferAttribute(attributes.position, i);
-        v.applyMatrix4(transform);
-        vertices.push(v.x, v.y, v.z);
-      }
-      if (indexed) {
-        if (!index || !index.count || index.count % 3 !== 0) return "meshMode requires indexed triangles";
-        for (let i = 0; i < index.count; i++) {
-          const k = index.getX(i);
-          if (!Number.isInteger(k) || k < 0 || k >= attributes.position.count) return "invalid mesh collider index";
-        }
-      }
-      if (keepFaces) {
-        const count = index?.count ?? attributes.position.count;
-        if (transform.determinant() < 0 && count % 3 === 0) {
-          for (let i = 0; i < count; i += 3) {
-            indices.push(
-              offset + (index ? index.getX(i) : i),
-              offset + (index ? index.getX(i + 2) : i + 2),
-              offset + (index ? index.getX(i + 1) : i + 1),
-            );
-          }
-        } else {
-          for (let i = 0; i < count; i++) indices.push(offset + (index ? index.getX(i) : i));
-        }
-      }
-      if (geo.convexHull && compound) {
-        // glTF primitives of one mesh may share a POSITION accessor; a part's hull is only the vertices its own indices use.
-        const all = vertices.slice(partStart);
-        if (!index) parts.push(new Float32Array(all));
-        else {
-          const used = new Set<number>();
-          for (let i = 0; i < index.count; i++) used.add(index.getX(i));
-          const pts: number[] = [];
-          for (const k of [...used].sort((a, b) => a - b)) pts.push(all[3 * k]!, all[3 * k + 1]!, all[3 * k + 2]!);
-          parts.push(new Float32Array(pts));
-        }
+        const flip = transform.determinant() < 0 ? 1 : 0;
+        for (let i = 0; i + 2 < (index ?? position).count; i += 3) indices.push(at(i), at(i + 1 + flip), at(i + 2 - flip));
       }
     }
     for (const child of part.children) {
-      if (asset.parser.associations.get(child)?.nodes !== undefined) continue;
-      const error = collect(child, transform.clone().multiply(child.matrix));
-      if (error) return error;
+      if (asset.parser.associations.get(child)?.nodes === undefined) collect(child, transform.clone().multiply(child.matrix));
     }
   }
-
-  const error = collect(target, new Matrix4().makeScale(scale.x, scale.y, scale.z));
-  if (error) return error;
-  if (!vertices.length) return "empty collider mesh";
-  if (kind === "lines") {
-    if (indices.length < 2) return "empty collider polyline";
-    return { points: new Float32Array(vertices), indices: new Uint32Array(indices), kind };
-  }
-  if (kind === "points") return { points: new Float32Array(vertices), indices: new Uint32Array(0), kind };
-  if (geo.convexHull && compound) {
-    if (parts.length < 2) return "compound collider needs at least two mesh primitives";
-    return { points: new Float32Array(vertices), indices: new Uint32Array(0), parts };
-  }
-  if (!geo.convexHull && options?.heightfield) {
-    const hf = gridHeightfield(vertices);
-    if (typeof hf === "string") return hf;
-    return { points: new Float32Array(vertices), indices: new Uint32Array(indices), heightfield: hf };
-  }
-  if (keepFaces && indices.length < 3) return "empty collider trimesh";
-  return { points: new Float32Array(vertices), indices: new Uint32Array(indices) };
-}
-
-// Reads a regular X/Z grid (any vertex order, shared or duplicated vertices) into a Parry heightfield.
-function gridHeightfield(vertices: number[]): KhrHeightfield | string {
-  const key = (n: number) => Math.round(n * 1e6) / 1e6;
-  const xs = [...new Set(vertices.filter((_, i) => i % 3 === 0).map(key))].sort((a, b) => a - b);
-  const zs = [...new Set(vertices.filter((_, i) => i % 3 === 2).map(key))].sort((a, b) => a - b);
-  if (xs.length < 2 || zs.length < 2) return "heightfield mesh needs at least a 2 x 2 vertex grid";
-  const step = (v: number[]) => (v[v.length - 1]! - v[0]!) / (v.length - 1);
-  const dx = step(xs), dz = step(zs);
-  const regular = (v: number[], d: number) => v.every((n, i) => Math.abs(n - (v[0]! + i * d)) <= 1e-5 * Math.max(1, Math.abs(d)));
-  if (!regular(xs, dx) || !regular(zs, dz)) return "heightfield mesh vertices are not on a regular X/Z grid";
-  const nrows = zs.length - 1, ncols = xs.length - 1;
-  const heights = new Float32Array((nrows + 1) * (ncols + 1)).fill(Number.NaN);
-  for (let i = 0; i < vertices.length; i += 3) {
-    const c = Math.round((vertices[i]! - xs[0]!) / dx), r = Math.round((vertices[i + 2]! - zs[0]!) / dz);
-    const index = c * (nrows + 1) + r;
-    const height = Math.fround(vertices[i + 1]!);
-    if (!Number.isFinite(height) || (!Number.isNaN(heights[index]!) && heights[index] !== height)) {
-      return "heightfield needs one finite height per grid point";
-    }
-    heights[index] = height;
-  }
-  if (heights.some(Number.isNaN)) return "heightfield mesh grid has missing vertices";
-  return {
-    nrows,
-    ncols,
-    heights,
-    scale: { x: xs[xs.length - 1]! - xs[0]!, y: 1, z: zs[zs.length - 1]! - zs[0]! },
-    center: { x: 0.5 * (xs[0]! + xs[xs.length - 1]!), y: 0, z: 0.5 * (zs[0]! + zs[zs.length - 1]!) },
-  };
+  collect(target, new Matrix4().makeScale(scale.x, scale.y, scale.z));
+  if (bare) return "mesh primitive has no POSITION";
+  if (!points.length || (!geo.convexHull && !indices.length)) return "empty collider mesh";
+  return { points: new Float32Array(points), indices: new Uint32Array(indices) };
 }
