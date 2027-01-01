@@ -12,10 +12,6 @@
       "types": "./dist/index.d.ts",
       "import": "./dist/index.js"
     },
-    "./assembly": {
-      "types": "./dist/assembly/index.d.ts",
-      "import": "./dist/assembly/index.js"
-    },
     "./package.json": "./package.json"
   },
   "files": [
