@@ -6,7 +6,7 @@ Compile JSON CAD documents into Three.js scenes and glTF 2.0 `.glb` files carryi
 npm install @khr3/cad three
 ```
 
-- `@khr3/cad` runs in Node or the browser on `three`, `@khr3/core`, and `@khr3/c12` without React or a DOM. Pass an initialized Rapier module for native mass properties.
+- `@khr3/cad` runs in Node or the browser on `three` and `@khr3/core` without React or a DOM. Pass an initialized Rapier module for native mass properties.
 - `@khr3/r3f` exports `<KhrCad />` for `@react-three/fiber` and `@pinkaphant/react-three-rapier` with live joint simulation, landmark drag handles, two-stage `maxForce` latches, and `forceImpulse()` / `torqueImpulse()` breakaway thresholds.
 
 ## Authoring units
@@ -23,11 +23,9 @@ When migrating pre-0.33 documents, remove manual conversions on parameter refere
 
 ## Native collider mass
 
-Pass `{ rapier }` to `createKhrAsset(name, { rapier })` or `compileCadDocument(document, overrides, { rapier })` after `await rapier.init()`. This lets Rapier compute rounded volumes, indexed mesh mass and mixed-density inertia. The same module can be passed to `implicitVolume(shape, rapier)` and `implicitShapeMetrics(shape, rapier)`.
+Pass `{ rapier }` to `createKhrAsset(name, { rapier })` or `compileCadDocument(document, overrides, { rapier })` after `await rapier.init()`. This lets Rapier compute rounded volumes and mixed-density inertia. The same module can be passed to `implicitVolume(shape, rapier)` and `implicitShapeMetrics(shape, rapier)`.
 
 Boxes, cylinders and cones use outer dimensions. For example, a box of size `[2, 1, 1]` with `borderRadius: 0.1` uses core half-extents `[0.9, 0.4, 0.4]`. At density 1 it weighs approximately 1.967003 kg. Rounding affects the collider and mass properties. The visual primitive keeps its original geometry.
-
-For a closed convex mesh, supply `{ type: "convexMesh", vertices, indices }` as the collider shape. Use a `Float32Array` of XYZ coordinates and a `Uint32Array` of triangle indices. A positive `borderRadius` expands the mesh outward. For a concave indexed mesh, use `type: "convexDecomposition"` to request native VHACD.
 
 ## Compile a hinged chest to `.glb`
 
@@ -156,25 +154,10 @@ Use `@khr3/cad/ascii` to compile a text drawing into an editable CAD document.
 Pass a glyph dictionary to `createDrawingCompiler`. Each entry supplies its
 ASCII expansion and a function that constructs solids at the drawing pitch.
 `@khr3/cad/drawing` records the shared vertex table behind separate moving
-panels. `@khr3/cad/parts` constructs vertex-colored solids and C12 sections.
+panels. `@khr3/cad/parts` constructs vertex-colored solids.
 
 `@khr3/cad/hull` lofts station sections in meters and computes closed convex
 displacement cells. Station widths are half-beams. Use the returned cell
 vertices with the convex shape input of `@khr3/cad/hydro` for buoyancy.
 The solver integrates clipped volume and first moments against local water
 planes. Apply forces before each rigid body step. Fluid density is in kg/m³.
-
-### Assembly editing
-
-`compileCadDocument(document, overrides).toBundle()` creates an independent
-runtime hierarchy with the same resolved extras, sockets, constraints and
-editable inputs as a GLB export. Geometry and material resources are shared.
-Call `applyAssemblyEdits` from `@khr3/cad/mechanics` on a fresh build to
-change density, friction, restitution or drive targets. Travel is a fraction
-of the original stop range. Use `placeAssemblySockets` for assembly-space
-socket positions under translated or rotated mounts.
-
-`@khr3/cad/aero` includes section-based airfoils, articulated rotors and
-landing gear. `@khr3/cad/fittings` builds seats, helm controls, propellers
-and deck fittings. For garment conforming and bind-pose weight transfer use
-`@khr3/cad/skinning` with the optional `three-mesh-bvh` peer installed.

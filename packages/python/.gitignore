@@ -2,10 +2,9 @@ build/
 THREE-LICENSE
 src/khr3/_compiler.mjs
 training/data/
-training/kolmo-kaggle.zip
+training/khr3-kaggle.zip
 training/c12-data/
-training/kolmo-c12-kaggle.zip
-jamit-probe/
-kolmo-adapter/
-kolmo-checkpoint/
+training/jamit-probe/
+khr3-adapter/
+khr3-checkpoint/
 *.safetensors

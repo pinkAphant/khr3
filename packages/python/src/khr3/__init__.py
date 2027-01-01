@@ -102,7 +102,7 @@ def _check(doc: KhrCadDocument) -> None:
 
 def compile_many(documents: Iterable[KhrCadDocument],
                  overrides: dict[str, KhrCadExpr] | None = None) -> Iterator[bytes]:
-    """Stream validated GLBs in input order through one @khr3/cad process."""
+    """Stream GLBs in input order through one @khr3/cad process."""
     root = _js.ensure()
     runner = files("khr3").joinpath("_runner.mjs").read_text(encoding="utf-8")
     with subprocess.Popen([_js.node(), "--input-type=module", "--eval", runner], cwd=root,
@@ -132,6 +132,6 @@ def compile_many(documents: Iterable[KhrCadDocument],
 
 
 def compile_glb(doc: KhrCadDocument, overrides: dict[str, KhrCadExpr] | None = None) -> bytes:
-    """Compile and validate one editable GLB with the latest @khr3/cad."""
+    """Compile one editable GLB with the latest @khr3/cad."""
     data, = compile_many([doc], overrides)
     return data

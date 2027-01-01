@@ -13,12 +13,7 @@ LORA_TARGETS = ('.*language_model\\.layers\\.\\d+\\.'
                 'linear_attn\\.(in_proj_qkv|in_proj_z|in_proj_a|in_proj_b|out_proj)|'
                 'mlp\\.(up|down|gate)_proj)')
 
-TASKS = {'c12': 'Return a kolmo.c12-layout v1 JSON document.',
- 'c12_insert': 'Return a C12 kit binding as JSON with frame and insert filenames, kind, position in meters and yawStep. Keep the structural GLB separate.',
- 'c12_skin': 'Return the C12 skin plan as JSON, including materials, palette and piece templates.',
- 'c12_sand3d': 'Author a Sand3D 1.7 Python building piece in integer millimeters. Return Python only.',
- 'edit': 'Apply the edit and return the complete Kolmo recipe as JSON.',
- 'jamit_cad': 'Return compact KHR3 0.43.0 constructor Python only. Do not import modules, '
+TASKS = {'jamit_cad': 'Return compact KHR3 0.43.0 constructor Python only. Do not import modules, '
               'call the compiler, or wrap the program in markdown. Constructors body, box, '
               'capsule, document, param and solid are already in scope, along with range, abs, '
               'min, max, sin, cos, sqrt, radians, pi and tau. Use assignments, for loops, list '
@@ -28,11 +23,7 @@ TASKS = {'c12': 'Return a kolmo.c12-layout v1 JSON document.',
  'physics': 'Return JSON counts for meshes and colliders.',
  'python': 'Return Python using khr3 0.43.0. Define doc in SI meters and glb = '
            'compile_glb(doc).',
- 'recipe': 'Produce an editable Kolmo asset recipe as JSON.',
- 'sculpt': 'Return a Kolmo additive terrain stroke as JSON.',
- 'vision_python': 'Return executable khr3 Python matching the rendered asset in SI meters. Define doc and glb = compile_glb(doc).',
- 'vision': 'Identify the Kolmo drawing and return an editable JSON recipe.',
- 'world': 'Return a Kolmo world recipe as JSON.'}
+ 'vision_python': 'Return executable khr3 Python matching the rendered asset in SI meters. Define doc and glb = compile_glb(doc).',}
 
 
 def load(root: Path, split: str) -> list[dict[str, Any]]:
@@ -165,15 +156,15 @@ def train(root: Path, steps_limit: int) -> None:
         steps += 1
         print('step', steps, 'last example loss', loss.item(), flush=True)
         if steps % 100 == 0:
-            model.save_pretrained('kolmo-checkpoint')
+            model.save_pretrained('khr3-checkpoint')
         if steps >= steps_limit:
             break
     if not steps:
         raise RuntimeError('No optimizer steps')
     report.update(steps=steps, examples=dict(seen), overlength=dict(skipped), pilot_loss_after=evaluate())
-    model.save_pretrained('kolmo-adapter')
-    processor.save_pretrained('kolmo-adapter')
-    Path('kolmo-adapter/run.json').write_text(json.dumps(report, indent=2))
+    model.save_pretrained('khr3-adapter')
+    processor.save_pretrained('khr3-adapter')
+    Path('khr3-adapter/run.json').write_text(json.dumps(report, indent=2))
     print(report)
 
 def check_jamit_cad(target: str, split: str, index: int) -> None:
@@ -207,24 +198,16 @@ def check(root: Path) -> dict[str, Any]:
             task = row['task']
             if task not in TASKS or row['split'] != split or not row['prompt'].strip():
                 raise ValueError(f'Invalid task, split or prompt in {split} row {i}')
-            if bool(row['photo']) != (task in ('vision','vision_python')):
+            if bool(row['photo']) != (task in ('vision_python',)):
                 raise ValueError(f'Invalid photo field in {split} row {i}')
             if row['photo']:
                 path = (root / row['photo']).resolve()
                 if not path.is_relative_to(root.resolve()) or not path.is_file():
                     raise ValueError(f'Invalid photo path in {split} row {i}')
-            if task in ('python', 'vision_python', 'c12_sand3d'):
+            if task in ('python', 'vision_python'):
                 ast.parse(row['target'])
             elif task == 'jamit_cad':
                 check_jamit_cad(row['target'], split, i)
-            elif task == 'c12_insert':
-                binding = json.loads(row['target'])
-                if binding['frame'] == binding['insert']:
-                    raise ValueError('An insert must use a separate GLB')
-                for field in ('frame', 'insert'):
-                    name = binding[field]
-                    if Path(name).name != name or not (root / 'kit' / name).is_file():
-                        raise ValueError(f'Invalid kit asset: {name}')
             else:
                 json.loads(row['target'])
             current.add(row['group'])
@@ -332,7 +315,7 @@ def probe(out: Path, prompt: str, max_new_tokens: int) -> dict[str, Any]:
 def main() -> None:
     import argparse
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('--data', type=Path, default=os.getenv('KOLMO_DATA', 'training/data'))
+    parser.add_argument('--data', type=Path, default=os.getenv('KHR3_DATA', 'training/data'))
     parser.add_argument('--steps', type=int, default=32)
     parser.add_argument('--check', action='store_true', help='Validate only. No GPU or model required.')
     parser.add_argument('--probe', action='store_true', help='Measure the pinned base on Apple MPS. No training data required.')
@@ -346,7 +329,7 @@ def main() -> None:
     if args.steps < 1:
         parser.error('--steps must be positive')
     if not (args.data / 'train.jsonl').is_file():
-        parser.error('Pass --data pointing to the extracted Kolmo training directory')
+        parser.error('Pass --data pointing to the extracted training directory')
     print(json.dumps(check(args.data), indent=2))
     if not args.check:
         train(args.data, args.steps)

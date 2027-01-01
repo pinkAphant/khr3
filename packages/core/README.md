@@ -1,6 +1,6 @@
 # @khr3/core
 
-Read and write glTF 2.0 `.glb` files carrying Khronos `KHR_physics_rigid_bodies` and `KHR_implicit_shapes` natively on Three.js `GLTFLoader` and `GLTFExporter` (`includeCustomExtensions: true`). Runs with no React or Rapier dependency (`exportKhrGlb` in Node requires a `FileReader` polyfill due to Three's `GLTFExporter`).
+Read and write glTF 2.0 `.glb` files carrying Khronos `KHR_physics_rigid_bodies` and `KHR_implicit_shapes` natively on Three.js `GLTFLoader` and `GLTFExporter` (`includeCustomExtensions: true`). Runs with no React or Rapier dependency.
 
 ```sh
 npm install @khr3/core three
@@ -50,31 +50,26 @@ Use `compileKhrScene(scene, specs, sceneExtras)` when you want the same `KhrPars
 | `readScene(gltf, src?)` | Extract bodies, colliders, triggers, 6-DOF joints (`lockedAxes`, `axisBounds`, `drives`, independent local `SE(3)` frames `a` and `b`), and animations from a loaded `GLTF`. |
 | `compileKhrScene(root, specs?, sceneExtras?)` | Build a `KhrParsedAsset` in memory matching export + reload (clones the source scene once up front and once inside `readScene` to keep node/mesh snapshots immutable). |
 | `compileKhrJointLimits(limits)` | Compile `KHR_physics_rigid_bodies` `limits[]` into a 6-bit `lockedAxes` mask and 6-slot per-axis `axisBounds` tuple. |
+| `loadKhrGlb(bytes, loader?)` | Load GLB bytes through the plugin, in a browser or Node. Pass a `GLTFLoader` to add decoders. |
+| `registerKhrPlugins(loader, options?)` | Register the decoder on your own `GLTFLoader` and claim both extension names. |
 
-### GLB inspection
+The plugin is the only decoder. It fills in schema defaults, loads meshes that only physics uses, and
+throws `KhrValidationError` on a value or reference that cannot be mounted. For full schema validation use the
+[glTF validator](https://github.com/eoineoineoin/glTF-Validator).
 
-Use `@khr3/core/glb` for binary inspection without mounting a Three.js scene.
-`validateKhrGlb(bytes)` returns a report with `valid`, `issues` and `gltf`.
-Malformed headers throw `KhrValidationError`. `parseGlbJson(bytes)` reads the JSON
-chunk and `patchGlbJsonChunk(bytes, edit)` returns a fresh GLB while preserving
-subsequent chunks. These functions accept array buffers and typed array views.
+### GLB containers
 
-### Editable assemblies
+`@khr3/core/glb` reads and writes the container without Three.js. `parseGlbJson(bytes)` returns the JSON,
+`patchGlbJsonChunk(bytes, edit)` returns a fresh GLB with the binary chunks unchanged, and
+`packJsonToGlb(json, rest?)` builds one. A damaged container throws `KhrValidationError`.
 
-Use `loadKhrGlb(bytes)` from `@khr3/core/bundle` to validate GLB bytes and
-resolve the body hierarchy, triggers, joint drives, collision filters and mesh
-references. A custom GLTFLoader can register `createKhrGltfPlugin()` to
-obtain the same assembly in `gltf.userData.khrBundle`. The compact scene
-projection remains available as `gltf.userData.khr`.
+## Saving a loaded asset
 
-Keep a template for reuse. Mount each `cloneKhrBundle(template)` once and
-call `disposeKhrBundle(instance)` on release. Geometry, skeleton and texture
-resources stay alive until their last registered owner is released. Dispose
-the template when evicting it. The root `exportKhrGlb` function also works
-headlessly with RGBA DataTextures and temporarily mounted subtrees.
+`exportKhrAsset(asset)` writes a loaded asset back to GLB: its scene and `userData` as they are in memory, with the
+bodies, colliders, joints, shapes and materials it was loaded with.
 
-Use `compileKhrBundle(root, specs, extras)` from `@khr3/core/bundle` to
-construct an editable assembly directly from the authored scene and export
-specifications. It shares the scene graph compiler and GLB joint decoder
-with the compact and binary paths. `collectCanonicalSockets` resolves
-named anchors relative to the asset and identifies their owning rigid bodies.
+```ts
+const asset = await loadKhrGlb(bytes);
+asset.scene.userData.checkpoint = 2;
+const saved = await exportKhrAsset(asset);
+```

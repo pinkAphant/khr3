@@ -1,4 +1,3 @@
-import type { KhrColliderSpec } from "@khr3/core/bundle";
 import { roundHullMassProperties } from "./mass.js";
 import type { KhrImplicitShape } from "@khr3/core";
 import {
@@ -297,10 +296,8 @@ export function implicitMesh(
 }
 
 /** Promote local convex hull colliders to analytical `KhrImplicitShape` primitives when exact. */
-export function implicitCollider(input: KhrColliderSpec): KhrColliderSpec;
-export function implicitCollider(input: KhrCadColliderSpec): KhrCadColliderSpec;
 export function implicitCollider(input: KhrCadColliderSpec): KhrCadColliderSpec {
-  if (input.shape.type !== "convexHull" || input.shape.borderRadius) return input;
+  if (input.shape.type !== "convexHull") return input;
   const points = input.shape.vertices;
   if (points.length < 24 || points.length % 3 !== 0) return input;
   const bounds = new Box3().setFromArray(points);
@@ -465,7 +462,7 @@ function centeredPrimitive(g: BufferGeometry): KhrImplicitShape | undefined {
     return candidate;
 }
 
-export function primitiveCollider(mesh: Mesh, body: Object3D): KhrColliderSpec | undefined {
+export function primitiveCollider(mesh: Mesh, body: Object3D): KhrCadColliderSpec | undefined {
   const g = mesh.geometry;
   const declared = g.userData.cadPrimitive as
     | { shape: KhrImplicitShape; localPosition: Vec3; localQuaternion: Quat }

@@ -170,10 +170,14 @@ function call(name: string, args: Quantity[], field: Unit, env: CadEnv): Quantit
       check(first, scalar, name);
       return angular(Math[name](first.n));
     case "abs":
+      return { n: Math.abs(first.n), dim: first.dim };
     case "round":
     case "floor":
-    case "ceil":
-      return { n: Math[name](first.n), dim: first.dim };
+    case "ceil": {
+      // Values are held in SI. Round in the field's unit, or the document's for any other length.
+      const factor = !first.dim ? 1 : same(first.dim, field.dim) ? field.factor : same(first.dim, length) ? env.lengthFactor : 1;
+      return { n: Math[name](Number((first.n / factor).toPrecision(15))) * factor, dim: first.dim };
+    }
     case "sign":
       return literal(Math.sign(first.n));
     case "lerp": {

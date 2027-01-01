@@ -5,7 +5,7 @@ Do not edit by hand — regenerate with `npm run codegen`.
 
 from typing import Any, Literal, NotRequired, TypeAlias, TypedDict
 
-SCHEMA_VERSION: str = "0.44.0"
+SCHEMA_VERSION: str = "0.45.0"
 
 COMBINE_MODES: tuple[str, ...] = ("average", "minimum", "maximum", "multiply")
 SHAPE_TYPES: tuple[str, ...] = ("box", "sphere", "capsule", "cylinder", "plane")
@@ -57,10 +57,9 @@ class KhrMotion(TypedDict):
 
 class KhrGeometryDesc(TypedDict):
     convexHull: NotRequired[bool]
-    extras: NotRequired[Any]
     shape: NotRequired[int]
-    node: NotRequired[int]
     mesh: NotRequired[int]
+    node: NotRequired[int]
 
 class KhrColliderDesc(TypedDict):
     geometry: KhrGeometryDesc

@@ -1,10 +1,19 @@
-import { drivenAxis } from "./authoring.js";
 import * as THREE from "three";
-import { BufferAttribute, BufferGeometry, Vector3 } from "three";
+import { Vector3 } from "three";
 import { ConvexGeometry } from "three/addons/geometries/ConvexGeometry.js";
 import { KhrValidationError, type Vec3Tuple, type QuatTuple } from "@khr3/core";
-import type { KhrBodySpec } from "@khr3/core/bundle";
+import type { KhrCadColliderShape } from "./types.js";
 import { computeSignedGeometryVolume, roundHullMassProperties } from "./mass.js";
+
+/** What the mass budget reads of one rigid body. */
+export interface MassBody {
+    object: THREE.Object3D;
+    isKinematic?: boolean;
+    mass?: number;
+    centerOfMass?: Vec3Tuple;
+    localPosition: Vec3Tuple;
+    localQuaternion: QuatTuple;
+}
 
 export interface WheelMass {
     object: THREE.Object3D;
@@ -25,7 +34,7 @@ export interface SuspensionMount {
 }
 
 /** Authoring budget only. Never supply these estimates as Rapier mass properties. */
-export function computeAssemblyMassAndCom(bodies: readonly KhrBodySpec[], wheels: readonly WheelMass[] = []) {
+export function computeAssemblyMassAndCom(bodies: readonly MassBody[], wheels: readonly WheelMass[] = []) {
     let totalDynamicMass = 0;
     const weighted = new THREE.Vector3();
     const center = new THREE.Vector3();
@@ -98,24 +107,16 @@ export function solveWheelLoads<T extends SuspensionMount>(wheels: readonly T[],
 }
 
 /** Sum non-overlapping solids in m³. Returns zero for open surfaces or shapes requiring native integration. */
-export function solidVolume(body: Pick<KhrBodySpec, "colliders">) {
+export function solidVolume(body: { colliders: readonly { shape: KhrCadColliderShape }[] }) {
     let total = 0;
     for (const { shape: s } of body.colliders) {
-        if (s.type === "plane" || s.type === "trimesh" || s.type === "convexDecomposition") return 0;
+        if (s.type === "plane" || s.type === "trimesh") return 0;
         if ("borderRadius" in s && s.borderRadius) return 0;
         if (s.type === "box") total += s.size[0] * s.size[1] * s.size[2];
-        else if (s.type === "convexHull" || s.type === "convexMesh") {
-            let hull: BufferGeometry;
-            if (s.type === "convexMesh") {
-                hull = new BufferGeometry();
-                hull.setAttribute("position", new BufferAttribute(s.vertices, 3));
-                hull.setIndex(new BufferAttribute(s.indices, 1));
-            } else {
-                const points = [];
-                for (let i = 0; i < s.vertices.length; i += 3)
-                    points.push(new Vector3().fromArray(s.vertices, i));
-                hull = new ConvexGeometry(points);
-            }
+        else if (s.type === "convexHull") {
+            const points = [];
+            for (let i = 0; i < s.vertices.length; i += 3) points.push(new Vector3().fromArray(s.vertices, i));
+            const hull = new ConvexGeometry(points);
             try {
                 const volume = Math.abs(computeSignedGeometryVolume(hull));
                 if (!volume) return 0;
@@ -179,102 +180,4 @@ export function computeCompositeMass(parts: readonly PartMassItem[]): MassSummar
         centerOfMass: center,
         ...(clampWarnings.length > 0 ? { clampWarnings } : {}),
     };
-}
-
-export interface AssemblyEdits {
-    materials?: Record<string, { density?: number; friction?: number; restitution?: number }>;
-    joints?: Record<string, {
-        fraction?: number; stiffness?: number; damping?: number; velocity?: number; travel?: number;
-    }>;
-}
-
-/** Apply independent author edits to a newly constructed assembly. Validate
- * every target before mutating the shared body, collider and joint records. */
-export function applyAssemblyEdits(bodies: readonly KhrBodySpec[], edits: AssemblyEdits) {
-    const byName = new Map(bodies.map(body => [body.nodeName,body]));
-    const changes: Array<() => void> = [];
-    for (const [name, { density, friction, restitution }] of Object.entries(edits.materials ?? {})) {
-        const body = byName.get(name);
-        if (!body?.colliders.length) throw new RangeError("Missing material body " + name);
-        if (friction !== undefined && !(Number.isFinite(friction) && friction >= 0) ||
-            restitution !== undefined && !(restitution >= 0 && restitution <= 1))
-            throw new RangeError("Invalid surface on " + name);
-        if (density !== undefined) {
-            const volume = solidVolume(body);
-            const mass = volume * density;
-            const previous = body.mass;
-            if (!previous || body.isKinematic || !Number.isFinite(mass) || mass <= 0)
-                throw new RangeError("Density needs a dynamic solid: " + name);
-            changes.push(() => {
-                if (body.inertiaDiagonal)
-                    body.inertiaDiagonal = body.inertiaDiagonal.map(n => n * mass / previous) as Vec3Tuple;
-                body.mass = mass;
-            });
-        }
-        changes.push(() => {
-            for (const c of body.colliders) {
-                if (density !== undefined) c.density = density;
-                if (friction !== undefined) c.friction = c.staticFriction = c.dynamicFriction = friction;
-                if (restitution !== undefined) c.restitution = restitution;
-            }
-        });
-    }
-    for (const [name, edit] of Object.entries(edits.joints ?? {})) {
-        const j = byName.get(name)?.joint;
-        if (!j?.limits || (j.kind !== "prismatic" && j.kind !== "revolute"))
-            throw new RangeError("Missing driven joint " + name);
-        const [lo, hi] = j.limits;
-        const travel = edit.travel ?? 1;
-        if (!(travel > 0) || (edit.fraction !== undefined && !(edit.fraction >= 0 && edit.fraction <= 1)))
-            throw new RangeError("Invalid joint travel on " + name);
-        const end = Math.abs(lo) > Math.abs(hi) ? lo : hi;
-        const drive = j.drive ?? j.drives[0];
-        const axis = drivenAxis({
-            kind:j.kind, axis:j.axis, limits:[lo * travel, hi * travel],
-            mode:drive?.mode, maxForce:drive?.maxForce,
-            stiffness:edit.stiffness ?? drive?.stiffness ?? 120,
-            damping:edit.damping ?? drive?.damping ?? 22,
-            positionTarget:edit.fraction === undefined ? drive?.positionTarget : end * travel * edit.fraction,
-            velocityTarget:edit.velocity ?? drive?.velocityTarget,
-        });
-        changes.push(() => {
-            Object.assign(j,axis);
-            // Raw definitions carry the pre-edit stops. Re-encode the edited axis on export.
-            delete j.definition;
-            j.axes = j.axes?.map(value => Array.isArray(value) ? axis.limits! : value);
-        });
-    }
-    for (const change of changes) change();
-}
-
-/** Store socket edits in the assembly frame and update the owning node in its
- * parent frame. Never overwrite a real node with another socket's short name. */
-export function placeAssemblySockets(
-    assembly: {
-        scene: THREE.Object3D;
-        sockets: Record<string, Vec3Tuple>;
-        socketPoses: Record<string, import("@khr3/core/bundle").KhrSocketPose>;
-    },
-    edits: Readonly<Record<string, Vec3Tuple>>,
-) {
-    const {scene, socketPoses, sockets} = assembly;
-    const updates = Object.entries(edits).map(([id,position]) => {
-        const pose = socketPoses[id], node = scene.getObjectByName(id);
-        if (!pose || !node?.parent) throw new RangeError("Missing socket " + id);
-        if (position.length !== 3 || !position.every(Number.isFinite)) throw new RangeError("Invalid position " + id);
-        let depth = 0;
-        for (let p: THREE.Object3D | null = node; p; p = p.parent) depth++;
-        return {id, position, node, pose, depth};
-    });
-    for (const {id,position,node,pose} of updates.sort((a,b)=>a.depth-b.depth)) {
-        node.position.copy(node.parent!.worldToLocal(scene.localToWorld(new Vector3(...position))));
-        const short = id.replace(/^(Socket|IK)_/i, "");
-        for (const alias of new Set([short, short[0]?.toLowerCase() + short.slice(1), id])) {
-            const target = socketPoses[alias];
-            if (!target || (alias !== id && scene.getObjectByName(alias))) continue;
-            target.position.splice(0, 3, ...position);
-            sockets[alias] = target.position;
-        }
-        node.userData.ikSocketPose = { ...node.userData.ikSocketPose, ...pose };
-    }
 }

@@ -1,4 +1,4 @@
-import type { Ref, RefObject } from "react";
+import type { Ref } from "react";
 import type { Group, Object3D } from "three";
 import type { GLTFLoader } from "three/addons/loaders/GLTFLoader.js";
 import type { ThreeElements } from "@react-three/fiber";
@@ -20,6 +20,7 @@ import type {
 
 export type {
   CompiledKhrJointLimits,
+  KhrCombineMode,
   KhrColliderDesc,
   KhrGeometryDesc,
   KhrJointAxisBounds,
@@ -55,14 +56,15 @@ export type KhrGlbHandlers = {
 export type KhrColliderProps = KhrGlbHandlers & {
   item: KhrParsedCollider;
   asset: KhrParsedAsset;
-  density?: number;
-  onCollider?: (collider: RAPIER.Collider | null) => void;
+  /** The body's node. Animated colliders sit on the body as their nodes sit on this one. */
+  frame: Object3D;
+  /** An animation resized the collider, so the body's mass properties need building again. */
+  onResize: () => void;
 };
 
 export interface KhrJointProps {
   link: KhrParsedJoint;
-  firstRef?: RefObject<RapierRigidBody | null>;
-  secondRef?: RefObject<RapierRigidBody | null>;
+  nodes: KhrParsedAsset["nodes"];
   /** Mounted `asset.scene`; joint distances follow the world scale of the group it sits in. */
   mountedScene?: Object3D;
   warn?: (message: string) => unknown;
@@ -72,8 +74,6 @@ export type KhrSceneProps = Omit<ThreeElements["group"], "children" | "ref"> &
   KhrGlbHandlers & {
     ref?: Ref<Group>;
     asset: KhrParsedAsset;
-    fixed?: boolean;
-    density?: number;
     onAsset?: (asset: KhrParsedAsset) => void;
   };
 

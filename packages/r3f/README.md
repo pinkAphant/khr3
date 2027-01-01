@@ -8,11 +8,13 @@ npm install @khr3/r3f @khr3/core @react-three/fiber @pinkaphant/react-three-rapi
 
 ## Scaling and collider metadata
 
-For non-uniform scale with explicit, unlocked principal inertia, use a Rapier build that exports `scaleMassProperties` (tested with 0.21.5). The 0.21.4 package lacks this API and the loader raises an error for that operation. Uniform scale multiplies the principal moments by the squared size. Zero moments lock rotation in the authored principal frame. For a locked body under non-uniform scale the loader warns and retains each free moment that cannot be derived exactly.
+Use `@pinkaphant/rapier3d-simd-compat` 0.21.6 and `@pinkaphant/react-three-rapier` 2.2.6 together. Nonuniformly scaled spheres, capsules and cylinders use native curved shapes. For explicit, unlocked principal inertia, Rapier applies Parry’s fixed-mass scaling through `scaleMassProperties`. Uniform scale multiplies the principal moments by the squared size. Zero moments lock rotation in the authored principal frame. For a locked body under non-uniform scale the loader warns and retains each free moment that cannot be derived exactly.
 
-KHR3 writes its optional collider settings under `extras.khr3`. Use `meshMode: "convexMesh"` with `convexHull: true` to preserve indexed convex faces, or `meshMode: "convexDecomposition"` with `convexHull: false` to decompose an indexed mesh. A spherical `borderRadius` requires uniform absolute scale. The loader warns and skips a distorted rounded collider.
+A box or cylinder shape may carry `extras.khr3.borderRadius`, which rounds its edges and needs a uniform scale. Otherwise the edges stay sharp, with a warning.
 
-For POINTS, `voxelSize` is the cell width or an XYZ tuple. Points represent cell centers. The first point anchors the grid and subsequent points snap to the nearest cell. Indexed grid coordinates keep the centers stable under fractional or unequal node scales.
+Each authored joint mounts as one Rapier joint. Distance and cone limits couple their axes while drives keep their individual axes. Soft limits use stiffness and damping on the same joint.
+
+Each collider carries its own static and dynamic friction. Omitted combine modes use `Unset`, so an explicit mode on the other collider takes precedence.
 
 ## Load a `.glb` from a URL
 
@@ -45,7 +47,7 @@ import * as THREE from "three";
 import { compileKhrScene } from "@khr3/core";
 import { KhrScene } from "@khr3/r3f";
 
-export function Prop({ fixed = false }: { fixed?: boolean }) {
+export function Prop() {
   const asset = useMemo(() => {
     const scene = new THREE.Scene();
     const box = new THREE.Mesh(new THREE.BoxGeometry(1, 1, 1));
@@ -56,7 +58,7 @@ export function Prop({ fixed = false }: { fixed?: boolean }) {
     ]);
   }, []);
 
-  return <KhrScene asset={asset} fixed={fixed} />;
+  return <KhrScene asset={asset} />;
 }
 ```
 
@@ -91,5 +93,18 @@ KhrGlb.disposeDecoders();
 ## Components
 
 - `<KhrGlb src={...} draco? meshopt? ktx2? extendLoader? />` — loads a `.glb` via `three/addons` `GLTFLoader` (registering `createKhrLoaderPlugin` plus Draco, Meshopt, and WebGPU/WebGL KTX2 decoders) and mounts its visual nodes, rigid bodies, colliders, trigger sensors, and impulse joints.
-- `<KhrScene asset={...} fixed? density? onAsset? />` — mounts an already-parsed `KhrParsedAsset`, supporting `fixed` and `density` overrides plus Rapier collision and sensor callbacks.
-- `<KhrCollider />` and `<KhrJoint />` — mount individual parsed KHR colliders (including single-collider native Parry `TaperedCapsuleCollider` and `TaperedCylinderCollider` frustums) or full 6-DOF KHR joints (independent `SE(3)` local frames on both bodies, 0–6 locked axes, per-axis bounds, and per-axis `maxForce`-capped motor drives updated in-place) onto `<RigidBody />` refs.
+- `<KhrScene asset={...} onAsset? />` — the mount `<KhrGlb />` and `<KhrCad />` render through, for an asset already in memory.
+
+Both take `onCollisionEnter`, `onCollisionExit`, `onIntersectionEnter`, `onIntersectionExit` and `onContactForce`.
+
+## Tapered shapes
+
+Tapered cylinders and capsules mount as exact `TaperedCylinder` and `TaperedCapsule` colliders, not hulls or a ball-and-cone stand-in. pinkAphant made both shapes at every layer khr3 uses:
+
+- the shapes in Parry
+- `ColliderDesc.taperedCylinder` and `ColliderDesc.taperedCapsule` in Rapier, shipped as [`@pinkaphant/rapier3d-simd-compat`](https://github.com/OptimusPi/rapier)
+- `<TaperedCylinderCollider />` and `<TaperedCapsuleCollider />` in [`@pinkaphant/react-three-rapier`](https://github.com/OptimusPi/react-three-rapier)
+
+## Conformance
+
+`npm test` mounts every official [glTF_Physics](https://github.com/eoineoineoin/glTF_Physics) model in Rapier and checks its behaviour.

@@ -1,8 +1,9 @@
-import type { KhrColliderSpec } from "@khr3/core/bundle";
-import { COS12, SIN12 } from "@khr3/c12/rotation";
-import { toFloat } from "@khr3/c12/scalar";
 import { BufferAttribute, BufferGeometry, type Material, Quaternion, ShapeUtils, Vector2, Vector3 } from "three";
-import type { KhrCadColliderMaterial, KhrCadSolidPayload, Quat, Vec2, Vec3 } from "./types.js";
+import type { KhrCadColliderSpec, KhrCadColliderMaterial, KhrCadSolidPayload, Quat, Vec2, Vec3 } from "./types.js";
+
+/** Cosines of the twelve 30-degree steps, exact at the quarter turns and halves. */
+const R = Math.sqrt(3) / 2;
+const COS12 = [1, R, 0.5, 0, -0.5, -R, -1, -R, -0.5, 0, 0.5, R];
 
 export type SolidProfile =
   | { kind: "annulus"; diameterM: number; boreM: number; segments: number }
@@ -139,8 +140,8 @@ function radial(profile: Extract<SolidProfile, { kind: "annulus" | "arch" }>): {
   for (let i = 0; i < count; i++) {
     const yaw = (i * 12) / steps;
     const a = (2 * Math.PI * i) / steps;
-    const x = Number.isInteger(yaw) ? toFloat(COS12[yaw]!) : Math.cos(a);
-    const y = Number.isInteger(yaw) ? toFloat(SIN12[yaw]!) : Math.sin(a);
+    const x = Number.isInteger(yaw) ? COS12[yaw % 12]! : Math.cos(a);
+    const y = Number.isInteger(yaw) ? COS12[(yaw + 9) % 12]! : Math.sin(a);
     points.push([(diameterM * x) / 2, (diameterM * y) / 2]);
     if (boreM > 0) points.push([(boreM * x) / 2, (boreM * y) / 2]);
   }
@@ -327,7 +328,7 @@ function draw(profile: SolidProfile): { points: Vec2[]; cells: number[][] } {
 
 export interface ProfileSolidResult extends KhrCadSolidPayload {
   mass: number;
-  colliders: KhrColliderSpec[];
+  colliders: KhrCadColliderSpec[];
   cells: number[][];
 }
 
@@ -408,7 +409,7 @@ export function profileSolid(options: ProfileSolidOptions): ProfileSolidResult {
   const isSolidCylinder = horizontal && profile.boreM === 0 && (profile.segments ?? 12) >= 12;
   const r = horizontal ? profile.diameterM * 0.5 : 0;
 
-  const tryRectBoxCollider = (cell: readonly number[]): KhrColliderSpec | null => {
+  const tryRectBoxCollider = (cell: readonly number[]): KhrCadColliderSpec | null => {
     let minX = Infinity,
       maxX = -Infinity,
       minY = Infinity,
@@ -508,7 +509,7 @@ export function profileSolid(options: ProfileSolidOptions): ProfileSolidResult {
     return null;
   };
 
-  const colliders: KhrColliderSpec[] = isSolidCylinder
+  const colliders: KhrCadColliderSpec[] = isSolidCylinder
     ? [
         {
           shape: { type: "cylinder", radiusBottom: r, radiusTop: r, height: depthM },

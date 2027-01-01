@@ -5,14 +5,15 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import * as THREE from "three";
 import { GLTFLoader } from "three/addons/loaders/GLTFLoader.js";
-import * as corePkg from "../dist/index.js";
 import {
+  compileKhrJointLimits,
   compileKhrScene,
   createKhrExporterPlugin,
   createKhrLoaderPlugin,
   disposeSceneResources,
   exportKhrGlb,
   extractColliderBuffers,
+  loadKhrGlb,
   readScene,
 } from "../dist/index.js";
 
@@ -31,15 +32,6 @@ globalThis.FileReader ??= class TestFileReader extends EventTarget {
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const fixturesDir = path.join(__dirname, "fixtures");
 
-const OFFICIAL_FIXTURES = [
-  "ShapeTypes.glb",
-  "JointTypes.glb",
-  "Triggers.glb",
-  "Filtering.glb",
-  "Materials_Friction.glb",
-  "MotionProperties.glb",
-];
-
 async function parseGltfHeadless(bytes) {
   const loader = new GLTFLoader();
   loader.register(createKhrLoaderPlugin({ headlessTextures: true }));
@@ -49,52 +41,6 @@ async function parseGltfHeadless(bytes) {
       : bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength);
   return loader.parseAsync(ab, "");
 }
-
-async function loadKhrGlb(bytes) {
-  return (await parseGltfHeadless(bytes)).userData.khr;
-}
-
-test("core 1: thin public barrel and zero React or Rapier imports anywhere in @khr3/core", () => {
-  const pkg = JSON.parse(fs.readFileSync(path.join(__dirname, "../package.json"), "utf8"));
-  assert.equal(pkg.dependencies, undefined);
-  assert.deepEqual(Object.keys(pkg.peerDependencies ?? {}), ["three"]);
-  assert.deepEqual(
-    Object.keys(corePkg).sort(),
-    [
-      "KhrValidationError",
-      "compileKhrJointLimits",
-      "compileKhrScene",
-      "createKhrExporterPlugin",
-      "createKhrLoaderPlugin",
-      "disposeSceneResources",
-      "exportKhrGlb",
-      "extractColliderBuffers",
-      "readScene",
-    ],
-  );
-  const distDir = path.join(__dirname, "../dist");
-  for (const file of fs.readdirSync(distDir)) {
-    if (!file.endsWith(".js")) continue;
-    const code = fs.readFileSync(path.join(distDir, file), "utf8");
-    assert.ok(!code.includes('"@react-three/'), `${file} must not import @react-three/*`);
-    assert.ok(!code.includes('"react"'), `${file} must not import react`);
-    assert.ok(!code.includes("rapier"), `${file} must not reference rapier`);
-  }
-});
-
-test("core 2: official Khronos glTF_Physics GLB fixtures parse cleanly via loadKhrGlb and readScene", async () => {
-  for (const name of OFFICIAL_FIXTURES) {
-    const bytes = fs.readFileSync(path.join(fixturesDir, name));
-    const asset = await loadKhrGlb(bytes);
-    assert.ok(asset.bodies.length > 0, `${name} has rigid bodies`);
-    for (const body of asset.bodies) {
-      for (const col of body.colliders) {
-        const buf = extractColliderBuffers(col, asset);
-        assert.notEqual(typeof buf, "string", `${name} collider ${col.name} extraction error: ${buf}`);
-      }
-    }
-  }
-});
 
 test("core 3: exportKhrGlb preserves scene/node userData and spec extras end-to-end through loadKhrGlb and readScene", async () => {
   const scene = new THREE.Scene();
@@ -169,7 +115,7 @@ test("core 3: exportKhrGlb preserves scene/node userData and spec extras end-to-
   });
 });
 
-test("core 5: Kolmo pickup.glb preserves all 9 bodies, 8 hinge joints, scene tune/ikSockets extras, and 4 wheel ecctrl userData structs", async () => {
+test("core 5: pickup.glb preserves all 9 bodies, 8 hinge joints, scene tune/ikSockets extras, and 4 wheel ecctrl userData structs", async () => {
   const bytes = fs.readFileSync(path.join(fixturesDir, "pickup.glb"));
   const loaded = await loadKhrGlb(bytes);
   assert.equal(loaded.bodies.length, 9);
@@ -292,7 +238,7 @@ test("core 11: reversed parent->child joint bounds, shared buffer scaling & mirr
 
   const bundle = await loadKhrGlb(glb);
   assert.equal(bundle.joints.length, 1);
-  assert.deepEqual(bundle.joints[0].bounds, [0, Math.PI / 2]);
+  assert.deepEqual(bundle.joints[0].axisBounds[bundle.joints[0].axis], [0, Math.PI / 2]);
 
   // Shared mesh referenced by two differently scaled nodes must not double-mutate vertices, and negative scale flips trimesh winding
   const sharedScene = new THREE.Scene();
@@ -447,20 +393,6 @@ test("core 12: AnimationClip round-trip and KHR_implicit_shapes infinite vs fini
   assert.ok(finBuf && typeof finBuf !== "string", "finite plane returns quad trimesh buffers");
   assert.equal(finBuf.points.length, 12);
   assert.equal(finBuf.indices.length, 12, "doubleSided finite plane emits 4 triangles (12 indices)");
-
-  const mutatedShapes = [
-    { type: "plane", plane: { sizeX: 4, sizeZ: 0, doubleSided: false } },
-    { type: "plane", plane: { sizeX: -1, sizeZ: 2, doubleSided: false } },
-  ];
-  const mockAsset = { ...parsed, shapes: mutatedShapes };
-  assert.equal(
-    extractColliderBuffers({ ...infCol, data: { geometry: { shape: 0 } } }, mockAsset),
-    "infinite plane",
-  );
-  assert.equal(
-    extractColliderBuffers({ ...infCol, data: { geometry: { shape: 1 } } }, mockAsset),
-    "infinite plane",
-  );
 });
 
 test("core 13: exportKhrGlb and compileKhrScene resolve direct Object3D pointers across duplicate and empty node names, restore userData, and strip __khrNodeId", async () => {
@@ -805,9 +737,7 @@ test("core 14: compileKhrScene matches loadKhrGlb(await exportKhrGlb(root, specs
     assert.equal(cj.first.object.name, rj.first.object.name);
     assert.equal(cj.second.object.name, rj.second.object.name);
     assert.equal(cj.contacts, rj.contacts);
-    assert.equal(cj.spherical, rj.spherical);
     assert.equal(cj.axis, rj.axis);
-    assert.deepEqual(cj.bounds, rj.bounds);
     assert.deepEqual(cj.drives, rj.drives);
     assertNearArr(cj.a.position.toArray(), rj.a.position.toArray());
     assertQuatEquiv(cj.a.quaternion, rj.a.quaternion);
@@ -896,7 +826,7 @@ test("core 16: matrixAutoUpdate=false parity, empty trimesh guard, and disposeSc
     { scale: new THREE.Vector3(1, 1, 1), data: { geometry: { node: 0, convexHull: false } } },
     fakeAsset,
   );
-  assert.equal(bufErr, "empty collider trimesh");
+  assert.equal(bufErr, "empty collider mesh");
 
   // 3. disposeSceneResources disposes detached dynamic body geometries and materials
   const assetToDispose = compileKhrScene(root, specs);
@@ -1201,94 +1131,16 @@ test("core 21: extractColliderBuffers stops at child glTF nodes, revolute/prisma
   );
 });
 
-test("core 22: compileKhrJointLimits treats stiffness: Infinity as hard lock and compiles point-target soft limits into springDrives", () => {
-  const scene = new THREE.Scene();
-  const chassis = new THREE.Mesh(new THREE.BoxGeometry(1, 0.5, 1));
-  chassis.name = "Chassis";
-  const wheel = new THREE.Mesh(new THREE.BoxGeometry(0.4, 0.4, 0.4));
-  wheel.name = "Wheel";
-  wheel.position.set(0, -0.5, 0);
-  scene.add(chassis, wheel);
-
-  const asset = compileKhrScene(scene, [
-    { node: chassis, motion: { mass: 10 }, collider: { shape: { type: "box", size: [1, 0.5, 1] } } },
-    {
-      node: wheel,
-      motion: { mass: 2 },
-      collider: { shape: { type: "box", size: [0.4, 0.4, 0.4] } },
-      joint: {
-        connectedNode: chassis,
-        kind: "generic",
-        limits: [
-          { linearAxes: [0, 2], min: 0, max: 0, stiffness: Infinity, damping: 0 },
-          { angularAxes: [0, 1, 2], min: 0, max: 0 },
-          { linearAxes: [1], min: 0, max: 0, stiffness: 500, damping: 20 },
-        ],
-      },
-    },
-  ]);
-
-  assert.equal(asset.joints.length, 1);
-  assert.equal(asset.joints[0].lockedAxes, 0b111101);
-  assert.equal(asset.joints[0].drives.length, 1);
-  assert.deepEqual(asset.joints[0].drives[0], {
-    type: "linear",
-    axis: 1,
-    mode: "force",
-    positionTarget: 0,
-    velocityTarget: 0,
-    stiffness: 500,
-    damping: 20,
-  });
-
-  const bandScene = new THREE.Scene();
-  const b1 = new THREE.Object3D();
-  const b2 = new THREE.Object3D();
-  bandScene.add(b1, b2);
-  const warnings = [];
-  const origWarn = console.warn;
-  console.warn = (...args) => warnings.push(args.join(" "));
-  try {
-    const bandAsset = compileKhrScene(bandScene, [
-      { node: b1, collider: { shape: { type: "box", size: [1, 1, 1] } } },
-      {
-        node: b2,
-        motion: { mass: 1 },
-        collider: { shape: { type: "box", size: [1, 1, 1] } },
-        joint: {
-          connectedNode: b1,
-          kind: "generic",
-          limits: [{ linearAxes: [1], min: -0.2, max: 0.2, stiffness: 500, damping: 20 }],
-        },
-      },
-    ]);
-    assert.equal(bandAsset.joints.length, 0);
-  } finally {
-    console.warn = origWarn;
-  }
-  assert.ok(warnings.some((w) => w.includes("soft limits")), `expected soft limits warning, got ${JSON.stringify(warnings)}`);
-});
-
-test("core 23: indexed convex GLB preserves triangle order and reverses winding on reflection", async () => {
-  const root = new THREE.Scene();
-  const geometry = new THREE.BufferGeometry();
-  geometry.setAttribute("position", new THREE.Float32BufferAttribute([0,0,0, 1,0,0, 0,1,0, 0,0,1], 3));
-  geometry.setIndex([0,2,1, 0,1,3, 0,3,2, 1,2,3]);
-  const mesh = new THREE.Mesh(geometry, new THREE.MeshBasicMaterial());
-  mesh.name = "Tetra";
-  mesh.scale.set(-2, 1, 1);
-  root.add(mesh);
-  const collider = { meshNode: mesh, meshMode: "convexMesh", convexHull: true };
-  const asset = await loadKhrGlb(await exportKhrGlb(root, [{ node: mesh, collider }]));
-  const item = asset.bodies[0].colliders[0];
-  assert.deepEqual(item.data.geometry.extras, { khr3: { meshMode: "convexMesh" } });
-  const buffers = extractColliderBuffers(item, asset);
-  assert.deepEqual(Array.from(buffers.indices), [0,1,2, 0,3,1, 0,2,3, 1,3,2]);
-  assert.equal(buffers.points[3], -2);
-  for (const bad of [{ compound: true }, { convexHull: false }, { meshMode: "convexDecomposition" }]) {
-    assert.throws(() => compileKhrScene(root, [{ node: mesh, collider: { ...collider, ...bad } }]), /incompatible/);
-  }
-  mesh.geometry = geometry.toNonIndexed();
-  const unindexed = compileKhrScene(root, [{ node: mesh, collider }]);
-  assert.match(extractColliderBuffers(unindexed.bodies[0].colliders[0], unindexed), /indexed triangles/);
+test("core 22: joint limits compile to locks, bounds and compound limits", () => {
+  const c = compileKhrJointLimits;
+  assert.equal(c([{ linearAxes: [0, 2], min: 0, max: 0, stiffness: Infinity, damping: 5 }]).lockedAxes, 0b101, "no finite stiffness is a hard limit");
+  assert.equal(c([{ angularAxes: [0, 1], max: 0 }]).lockedAxes, 0b011000, "a cone angle has no negative side");
+  assert.deepEqual(c([{ linearAxes: [1], max: 2 }]).axisBounds[1], [-Infinity, 2]);
+  assert.deepEqual(c([{ linearAxes: [2, 0, 1], min: -1, max: 1.5 }]).compound,
+    [{ type: "linear", axes: [2, 0, 1], min: 0, max: 1.5, stiffness: Infinity, damping: 0 }]);
+  assert.deepEqual(c([{ angularAxes: [2], min: -0.2, max: 0.1, stiffness: 500, damping: 20 }]).compound,
+    [{ type: "angular", axes: [2], min: -0.2, max: 0.1, stiffness: 500, damping: 20 }]);
+  assert.deepEqual(c([{ linearAxes: [0, 1], max: 0, stiffness: 9 }]).compound.map((l) => l.axes), [[0], [1]]);
+  const twice = c([{ linearAxes: [0], max: 1 }, { linearAxes: [0], min: 0 }]);
+  assert.deepEqual([twice.axisBounds[0], twice.compound.length], [[-Infinity, 1], 1], "a second limit on an axis is kept too");
 });

@@ -16,8 +16,8 @@ def fake_runtime(root: Path) -> None:
     core = cad / "node_modules" / "@khr3" / "core"
     core.mkdir(parents=True)
     (core / "package.json").write_text('{"name": "@khr3/core", "type": "module", "exports": '
-                                       '{"./glb": {"import": "./x.js"}, "./bundle": "./x.js"}}')
-    (core / "x.js").write_text("export const validateKhrGlb = null, disposeSceneResources = null;\n")
+                                       '{".": {"import": "./x.js"}}}')
+    (core / "x.js").write_text("export const disposeSceneResources = null;\n")
 
 
 class JsRuntimeTests(unittest.TestCase):

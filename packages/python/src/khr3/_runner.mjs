@@ -22,8 +22,9 @@ function fromCore(subpath) {
         if (dirname(dir) === dir) throw Error(`@khr3/cad in ${cadDir} cannot find @khr3/core`);
     }
 }
-const { validateKhrGlb } = await fromCore("./glb");
-const { disposeSceneResources } = await fromCore("./bundle");
+// Standard output carries the GLBs, so nothing else may print there.
+console.log = console.info = console.debug = console.error;
+const { disposeSceneResources } = await fromCore(".");
 
 // The first line says the compiler is ready and names its @khr3/cad version. Then one
 // request per line; each response header precedes exactly length binary bytes.
@@ -35,8 +36,6 @@ for await (const line of createInterface({ input: process.stdin })) {
         const [document, overrides] = JSON.parse(line);
         compiled = compileCadDocument(document, overrides);
         const bytes = await compiled.toGlb();
-        const { valid, issues } = validateKhrGlb(bytes);
-        if (!valid) throw Error(issues.join("\n"));
         process.stdout.write(JSON.stringify({ length: bytes.byteLength }) + "\n");
         process.stdout.write(new Uint8Array(bytes));
     } catch (error) {

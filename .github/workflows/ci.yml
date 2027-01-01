@@ -35,6 +35,34 @@ jobs:
       - run: npm run typecheck
       - run: npm test
 
+  validator:
+    name: glTF validator on every GLB khr3 writes
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@v6
+        with:
+          # The validator with KHR_physics_rigid_bodies and KHR_implicit_shapes that the spec repository lists.
+          repository: eoineoineoin/glTF-Validator
+          ref: f21a58e07ef7ea11dfd283de372cde6a755cddcc
+          path: gltf-validator
+          persist-credentials: false
+      - uses: dart-lang/setup-dart@v1
+        with:
+          sdk: 2.19.6
+      - run: dart pub get && dart compile exe bin/gltf_validator.dart -o gltf_validator
+        working-directory: gltf-validator
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 24
+          cache: npm
+      - run: npm ci
+      - run: npm run build
+      - run: node scripts/validate-glbs.mjs gltf-validator/gltf_validator
+
   python:
     name: Test Python package on ${{ matrix.python }}
     strategy:
@@ -54,7 +82,12 @@ jobs:
           node-version: 24
           cache: npm
       - run: npm ci
-      - run: npm run build -w @khr3/core -w @khr3/c12 -w @khr3/cad
+      - run: npm run build -w @khr3/core -w @khr3/cad
+      - name: Compile with this checkout's packages, not the published ones
+        run: |
+          mkdir -p "$RUNNER_TEMP/packages" "$HOME/.cache/khr3/js"
+          npm pack -w @khr3/core -w @khr3/cad --ignore-scripts --pack-destination "$RUNNER_TEMP/packages"
+          npm install --prefix "$HOME/.cache/khr3/js" --no-audit --no-fund "$RUNNER_TEMP"/packages/*.tgz
       - run: python -m pip install build mypy
       - run: python -m mypy --strict packages/python/src/khr3
       - run: python -m build packages/python --outdir dist-python
