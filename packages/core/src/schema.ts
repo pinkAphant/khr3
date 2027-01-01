@@ -298,6 +298,8 @@ export interface KhrParsedJoint<TBody = unknown, TJoint = unknown> {
   lockedAxes: number;
   axisBounds: KhrJointAxisBounds;
   compound: KhrCompoundLimit[];
+  /** Nodes of `a` and `b` that an animation moves on their bodies. Each such anchor follows its node. */
+  follow?: [number | undefined, number | undefined];
   /** The one free axis, 0-5, or 3 for a ball joint. */
   axis: number | undefined;
   drives: KhrJointDrive[];

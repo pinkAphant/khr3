@@ -62,3 +62,14 @@ throws `KhrValidationError` on a value or reference that cannot be mounted. For 
 `@khr3/core/glb` reads and writes the container without Three.js. `parseGlbJson(bytes)` returns the JSON,
 `patchGlbJsonChunk(bytes, edit)` returns a fresh GLB with the binary chunks unchanged, and
 `packJsonToGlb(json, rest?)` builds one. A damaged container throws `KhrValidationError`.
+
+## Saving a loaded asset
+
+`exportKhrAsset(asset)` writes a loaded asset back to GLB: its scene and `userData` as they are in memory, with the
+bodies, colliders, joints, shapes and materials it was loaded with.
+
+```ts
+const asset = await loadKhrGlb(bytes);
+asset.scene.userData.checkpoint = 2;
+const saved = await exportKhrAsset(asset);
+```

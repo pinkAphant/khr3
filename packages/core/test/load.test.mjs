@@ -1,3 +1,4 @@
+import fs from "node:fs";
 import test from "node:test";
 import assert from "node:assert/strict";
 import { inflateSync } from "node:zlib";
@@ -155,3 +156,11 @@ test("headless textures are compressed, keep every pixel and export the same byt
   });
 });
 
+
+test("a loaded spot or directional light still aims along its own node", async () => {
+  const asset = await loadKhrGlb(fs.readFileSync(new URL("./fixtures/pickup.glb", import.meta.url)));
+  const lights = [];
+  for (const root of [asset.scene, ...asset.bodies.filter((b) => b.motion).map((b) => b.object)]) root.traverse((o) => o.target && lights.push(o));
+  assert.ok(lights.length > 0);
+  for (const light of lights) assert.equal(light.target.parent, light, light.name);
+});

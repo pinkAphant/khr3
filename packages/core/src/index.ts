@@ -51,3 +51,5 @@ export {
   exportKhrGlb,
 } from "./exporter.js";
 export { disposeSceneResources } from "./resources.js";
+export { exportKhrAsset } from "./save.js";
+export { cloneTree } from "./tree.js";

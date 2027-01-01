@@ -698,10 +698,10 @@ model("combine modes", "average beats minimum, which beats maximum, which beats 
   collisionFilters: [{ collisionSystems: ["floor"] }, { collisionSystems: ["ball"], collideWithSystems: ["floor"] }],
 }, [{ type: "box", box: { size: [20, 1, 20] } }, { type: "sphere", sphere: { radius: 1 } }]));
 
-// ---- what khr3 is supposed to do and does not yet. These fail until it does. ----
+// ---- UPSTREAM tests need pinkAphant's Rapier or Parry. They stay red until a new build is installed. ----
 
 const TILT = Math.atan(0.5), tilted = [0, 0, Math.sin(TILT / 2), Math.cos(TILT / 2)];
-model("static friction", "a box at rest on a slope holds by static friction, above its dynamic friction", async (m) => {
+model("UPSTREAM static friction", "a box at rest on a slope holds by static friction, above its dynamic friction", async (m) => {
   const i = m.named("box"), start = m.pose(i).p;
   await m.advance(120);
   const slid = m.pose(i).p.distanceTo(start);
@@ -810,11 +810,88 @@ model("animated compound part", "a part of a compound trigger follows its animat
   { name: "part", ...ext({ trigger: { geometry: { shape: 0 } } }) },
 ], [SLAB]));
 
-model("stretched sphere", "a sphere under uneven scale is an ellipsoid, with an ellipsoid's volume", async (m) => {
+/** `rising`, animating any one path of one node. */
+const animated = (node, path, from, to, nodes, shapes, tables) => {
+  const glb = rising(node, from, to, nodes, shapes), { json, rest } = readGlb(glb);
+  json.animations[0].channels[0].target.path = path;
+  if (tables) json.extensions[KEY] = tables;
+  return packJsonToGlb(json, rest);
+};
+
+model("animated scale", "a collider grows with its animated node", async (m) => {
+  await play(m)(90);
+  const half = m.collider(m.named("grow")).halfExtents();
+  assert.ok(new Vector3(2, 0.1, 2).distanceTo(half) < 1e-3, `half extents ${[half.x, half.y, half.z]}`);
+}, () => animated(0, "scale", [1, 1, 1], [2, 1, 2], [{ name: "grow", ...ext({ collider: shape(0) }) }], [SLAB]));
+
+model("animated scale dynamic", "growing a collider keeps the authored mass of its body", async (m) => {
+  const owner = m.asset.nodes.get(m.named("part")).owner;
+  await play(m, owner.object)(90);
+  near(m.collider(m.named("part")).radius(), 1, 1e-3, "the sphere doubled");
+  near(m.body(m.named("part")).mass(), 3, 1e-3, "mass");
+}, () => animated(1, "scale", [1, 1, 1], [2, 2, 2], [
+  { name: "torso", children: [1], ...ext({ motion: { mass: 3, gravityFactor: 0 }, collider: shape(0) }) },
+  { name: "part", translation: [0, 3, 0], ...ext({ collider: shape(1) }) },
+], [{ type: "sphere" }, { type: "sphere" }]));
+
+model("animated anchor", "a joint anchor moves with its animated node", async (m) => {
+  const base = m.asset.nodes.get(m.named("anchor")).owner;
+  await play(m, base.object)(150);
+  near(y(m, m.named("load")), 2, 0.05, "the load is carried up with the anchor");
+}, () => animated(1, "translation", [0, 0, 0], [0, 2, 0], [
+  { name: "base", children: [1], ...ext({ motion: { isKinematic: true } }) },
+  { name: "anchor", ...ext({ joint: { connectedNode: 2, joint: 0 } }) },
+  { name: "load", ...ext({ motion: { mass: 1 }, collider: shape(0) }) },
+], [CUBE], { physicsJoints: [{ limits: [{ linearAxes: [0, 1, 2], min: 0, max: 0 }, { angularAxes: [0, 1, 2], min: 0, max: 0 }] }] }));
+
+model("UPSTREAM one joint per joint", "cone, distance and soft limits are solved inside the authored Rapier joint", async (m) => {
+  await m.advance(2);
+  assert.equal(m.world.impulseJoints.len(), 2, "helper joints stand in for limits Rapier cannot hold");
+}, () => scene([
+  { children: [1], ...ext({ motion: { isKinematic: true } }) },
+  { ...ext({ joint: { connectedNode: 2, joint: 0 } }) },
+  { translation: [0, -1, 0], ...ext({ motion: { mass: 1 }, collider: shape(0) }) },
+  { translation: [3, 0, 0], children: [4], ...ext({ motion: { isKinematic: true } }) },
+  { ...ext({ joint: { connectedNode: 5, joint: 1 } }) },
+  { translation: [3, 0, 0], ...ext({ motion: { mass: 1 }, collider: shape(0) }) },
+], { physicsJoints: [
+  { limits: [{ linearAxes: [0, 1, 2], min: 0.5, max: 1.5 }, { angularAxes: [0, 2], max: 0.4 }] },
+  { limits: [{ linearAxes: [1], min: 0, max: 0, stiffness: 100, damping: 10 }] },
+] }, [CUBE]));
+
+test("UPSTREAM combine priority: Rapier applies the spec's order, average over multiply", async () => {
+  const world = new RAPIER.World({ x: 0, y: -9.81, z: 0 }), tilt = Math.atan(0.4);
+  const rotation = { x: 0, y: 0, z: Math.sin(tilt / 2), w: Math.cos(tilt / 2) };
+  const { Average, Multiply } = RAPIER.CoefficientCombineRule;
+  world.createCollider(RAPIER.ColliderDesc.cuboid(20, 0.5, 2).setRotation(rotation).setFriction(1).setFrictionCombineRule(Average));
+  const box = world.createRigidBody(RAPIER.RigidBodyDesc.dynamic().setRotation(rotation)
+    .setTranslation(-0.6 * Math.sin(tilt), 0.6 * Math.cos(tilt), 0));
+  world.createCollider(RAPIER.ColliderDesc.cuboid(0.2, 0.1, 0.2).setFriction(0.2).setFrictionCombineRule(Multiply), box);
+  const start = { ...box.translation() };
+  for (let i = 0; i < 120; i++) world.step();
+  const slid = Math.hypot(box.translation().x - start.x, box.translation().y - start.y);
+  assert.ok(slid < 0.05, `average friction 0.6 holds a slope of 0.4, but the box slid ${slid} m`);
+  world.free();
+});
+
+test("UPSTREAM idle motor: a motor without stiffness or damping applies no force", async () => {
+  const world = new RAPIER.World({ x: 0, y: -9.81, z: 0 });
+  const anchor = world.createRigidBody(RAPIER.RigidBodyDesc.fixed());
+  const box = world.createRigidBody(RAPIER.RigidBodyDesc.dynamic());
+  world.createCollider(RAPIER.ColliderDesc.cuboid(0.1, 0.1, 0.1), box);
+  const zero = { x: 0, y: 0, z: 0 };
+  const joint = world.createImpulseJoint(RAPIER.JointData.generic(zero, zero, { x: 1, y: 0, z: 0 }, 0), anchor, box, true);
+  world.impulseJoints.raw.jointConfigureMotor(joint.handle, 1, 0, 0, 0, 0);
+  for (let i = 0; i < 60; i++) world.step();
+  assert.ok(box.translation().y < -4, `the box should fall about 4.9 m, but is at ${box.translation().y}`);
+  world.free();
+});
+
+model("UPSTREAM stretched sphere", "a sphere under uneven scale is an ellipsoid, with an ellipsoid's volume", async (m) => {
   near(m.body(m.named("egg")).mass(), Math.PI, 1e-3, "4/3 pi (0.5)(1)(1.5) at density 1");
 }, () => scene([{ name: "egg", scale: [1, 2, 3], ...ext({ motion: {}, collider: shape(0) }) }], {}, [{ type: "sphere" }]));
 
-model("rounded tapered cylinder", "a tapered cylinder keeps its rounded edges", async (m) => {
+model("UPSTREAM rounded tapered cylinder", "a tapered cylinder keeps its rounded edges", async (m) => {
   const sharp = (Math.PI / 3) * (0.25 + 0.125 + 0.0625);
   assert.ok(m.body(m.named("cup")).mass() < 0.999 * sharp, "rounding removes volume from the edges");
 }, () => scene([{ name: "cup", ...ext({ motion: {}, collider: shape(0) }) }], {},

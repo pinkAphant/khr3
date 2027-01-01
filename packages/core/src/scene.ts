@@ -15,8 +15,8 @@ import {
   Vector3,
 } from "three";
 import { type GLTF, GLTFLoader, type GLTFLoaderPlugin, type GLTFParser } from "three/addons/loaders/GLTFLoader.js";
-import { clone } from "three/addons/utils/SkeletonUtils.js";
 import { decodePhysics } from "./decode.js";
+import { cloneTree } from "./tree.js";
 import { applyKhrSpecsToGltf, isObject3D } from "./exporter.js";
 import { type GltfJson, readGlb } from "./glb.js";
 import {
@@ -143,7 +143,7 @@ export function compileKhrScene<TBody = unknown, TJoint = unknown>(
 ): KhrParsedAsset<TBody, TJoint> {
   if (!isObject3D(root)) throw new KhrValidationError("compileKhrScene: root must be a THREE.Object3D");
   root.updateMatrixWorld(true);
-  const clonedRoot = clone(root);
+  const clonedRoot = cloneTree(root);
 
   const objectToNodeIdx = new Map<Object3D, number>();
   const nodeIdxToObject = new Map<number, Object3D>();
@@ -333,7 +333,7 @@ function readSceneInternal<TBody = unknown, TJoint = unknown>(
     animated.add(target);
   }
   // A glTF scene is a THREE.Scene, so saving it again writes its userData on the scene and adds no node.
-  const copy = clone(sourceScene);
+  const copy = cloneTree(sourceScene);
   const scene = Object3D.prototype.copy.call(new Scene(), copy, false) as Scene;
   for (const child of [...copy.children]) scene.add(child);
   if (animations.length && !scene.animations.length) scene.animations = [...animations];
@@ -428,7 +428,7 @@ function readSceneInternal<TBody = unknown, TJoint = unknown>(
         const sz = Math.hypot(e[8]!, e[9]!, e[10]!);
         if (sx > 1e-6 && sy > 1e-6 && sz > 1e-6) {
           const scale = node.getWorldScale(new Vector3());
-          const pose = { ...local(owner, node), scale, name: node.name, index, ...(moving ? { animated: true } : {}) };
+          const pose = { ...local(owner, node), scale, name: node.name, index, ...(moving || owner.animated ? { animated: true } : {}) };
           if (collider) owner.colliders.push({ ...pose, data: collider, sensor: false });
           if (standaloneTrigger) owner.colliders.push({ ...pose, data: standaloneTrigger, sensor: true });
         }
@@ -499,6 +499,9 @@ function readSceneInternal<TBody = unknown, TJoint = unknown>(
         a: local(a.owner, a.node),
         b: local(b.owner, b.node),
         limits,
+        ...(movingNodes.has(index) || movingNodes.has(data.connectedNode)
+          ? { follow: [index, data.connectedNode].map((i) => (movingNodes.has(i) ? i : undefined)) as [number | undefined, number | undefined] }
+          : {}),
         lockedAxes,
         axisBounds,
         compound,

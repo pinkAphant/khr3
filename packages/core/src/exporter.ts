@@ -521,12 +521,21 @@ export async function exportKhrGlb(
   options: Omit<GLTFExporterOptions, "binary"> = {},
 ): Promise<ArrayBuffer> {
   if (!isObject3D(root)) throw new KhrValidationError("exportKhrGlb: root must be a THREE.Object3D");
+  return exportObject(root, createKhrExporterPlugin(root, specs, sceneExtras), options);
+}
+
+/** GLTFExporter with headless textures and one plugin, to GLB bytes. */
+export async function exportObject(
+  root: THREE.Object3D,
+  plugin: (writer: GLTFWriter) => GLTFExporterPlugin,
+  options: Omit<GLTFExporterOptions, "binary"> = {},
+): Promise<ArrayBuffer> {
   ensureHeadlessFileReader();
   root.updateMatrixWorld(true);
   const exporter = new GLTFExporter();
   registerHeadlessDataTexturePlugin(exporter);
   if (typeof document !== "undefined") exporter.setTextureUtils(WebGLTextureUtils);
-  exporter.register(createKhrExporterPlugin(root, specs, sceneExtras));
+  exporter.register(plugin);
   const swaps = isolateUnloadedTextures(root);
   try {
     const res = await exporter.parseAsync(root, {

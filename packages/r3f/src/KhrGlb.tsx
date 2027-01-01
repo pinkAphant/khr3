@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useSyncExternalStore, type RefObject } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useSyncExternalStore, type RefObject, useState } from "react";
 import { useLoader, useThree } from "@react-three/fiber";
 import { GLTFLoader } from "three/addons/loaders/GLTFLoader.js";
 import { DRACOLoader } from "three/addons/loaders/DRACOLoader.js";
@@ -28,8 +28,7 @@ import {
 } from "@pinkaphant/react-three-rapier";
 import type RAPIER from "@pinkaphant/rapier3d-simd-compat";
 import { Matrix4, type Object3D, Quaternion, type Skeleton, type SkinnedMesh, Vector3 } from "three";
-import { clone } from "three/addons/utils/SkeletonUtils.js";
-import { extractColliderBuffers, registerKhrPlugins, type KhrCompoundLimit, type KhrImplicitShape } from "@khr3/core";
+import { extractColliderBuffers, registerKhrPlugins, type KhrCompoundLimit, type KhrImplicitShape, cloneTree } from "@khr3/core";
 import type {
   KhrCombineMode,
   KhrColliderDesc,
@@ -357,7 +356,7 @@ function mapTreePairs(orig: Object3D, cloned: Object3D, out: Map<Object3D, Objec
 }
 
 function cloneParsedAsset(asset: KhrParsedAsset): KhrParsedAsset {
-  const clonedScene = clone(asset.scene);
+  const clonedScene = cloneTree(asset.scene);
   const animations = [...asset.animations];
   if (animations.length && !clonedScene.animations.length) {
     clonedScene.animations = [...animations];
@@ -369,7 +368,7 @@ function cloneParsedAsset(asset: KhrParsedAsset): KhrParsedAsset {
   const bodies: KhrParsedBody[] = asset.bodies.map((b) => {
     let clonedObj = objMap.get(b.object);
     if (!clonedObj) {
-      clonedObj = clone(b.object);
+      clonedObj = cloneTree(b.object);
       mapTreePairs(b.object, clonedObj, objMap);
     }
     const next: KhrParsedBody = {
@@ -445,6 +444,15 @@ const _v = new Vector3();
 const _w = new Vector3();
 const _m = new Matrix4();
 const UNIT_X = new Vector3(1, 0, 0);
+
+/** Where a node sits on its body's node, in world units. */
+function onBody(node: Object3D, frame: Object3D, position: Vector3, quaternion: Quaternion) {
+  node.updateWorldMatrix(true, false);
+  frame.updateWorldMatrix(true, false);
+  const inverse = frame.getWorldQuaternion(quaternion).invert();
+  node.getWorldPosition(position).sub(frame.getWorldPosition(_w)).applyQuaternion(inverse);
+  inverse.multiply(node.getWorldQuaternion(_q2));
+}
 
 /** Rotation whose X and Y axes are the two directions. */
 const facing = (x: Vector3, y: Vector3, out: Quaternion) =>
@@ -526,8 +534,27 @@ function KhrLimit({ link, limit, mountedScene }: Pick<KhrJointProps, "link" | "m
   return null;
 }
 
-function KhrJoint({ link, mountedScene, warn }: KhrJointProps) {
+function KhrJoint({ link, nodes, mountedScene, warn }: KhrJointProps) {
   const { world, rapier } = useRapier();
+
+  // An animated anchor goes where its node goes.
+  useBeforePhysicsStep(() => {
+    const joint = link.ref.current;
+    if (!link.follow || !joint) return;
+    const size = mountScale(mountedScene);
+    (["a", "b"] as const).forEach((side, i) => {
+      const index = link.follow![i];
+      if (index === undefined) return;
+      const position = new Vector3(), quaternion = new Quaternion();
+      onBody(nodes.get(index)!.node, (i ? link.second : link.first).object, position, quaternion);
+      const next = { position: position.clone().divideScalar(size), quaternion };
+      if (next.position.distanceTo(link[side].position) < 1e-6 && next.quaternion.angleTo(link[side].quaternion) < 1e-6) return;
+      link[side] = next;
+      joint[i ? "setLocalFrame2" : "setLocalFrame1"](position, quaternion);
+      link.first.ref.current?.wakeUp();
+      link.second.ref.current?.wakeUp();
+    });
+  });
   const b1Ref = link.first.ref;
   const b2Ref = link.second.ref;
   const mountedRef = useRef<{
@@ -634,9 +661,11 @@ function KhrJoint({ link, mountedScene, warn }: KhrJointProps) {
   return link.compound.map((limit, i) => <KhrLimit key={i} link={link} limit={limit} mountedScene={mountedScene} />);
 }
 
-function KhrCollider({ item, asset, version, twin = false, hooked, onIntersectionEnter, onIntersectionExit, onCollisionEnter, onCollisionExit, onContactForce }: KhrColliderProps) {
+function KhrCollider({ item, asset, frame, onResize, version, twin = false, hooked, onIntersectionEnter, onIntersectionExit, onCollisionEnter, onCollisionExit, onContactForce }: KhrColliderProps) {
   const { world, rapier } = useRapier();
-  const { data, scale, sensor, position, quaternion } = item;
+  const { data, sensor, position, quaternion } = item;
+  const [resized, setResized] = useState<Vector3>();
+  const scale = resized ?? item.scale;
   const geo = data.geometry;
   const shape = geo.shape === undefined ? undefined : asset.shapes?.[geo.shape];
   const filter = data.collisionFilter === undefined ? undefined : asset.physics.collisionFilters?.[data.collisionFilter];
@@ -663,14 +692,24 @@ function KhrCollider({ item, asset, version, twin = false, hooked, onIntersectio
   );
   // An animated collider follows its node on its body. Each copy of it does.
   useBeforePhysicsStep(() => {
-    const collider = bound.current, body = collider?.parent();
-    if (!item.animated || !collider || !body) return;
+    const collider = bound.current;
+    if (!collider || !asset.animations.length) return;
     const { node } = asset.nodes.get(item.index)!;
+    if (item.animated) {
+      onBody(node, frame, _p1, _q1);
+      collider.setTranslationWrtParent(_p1);
+      collider.setRotationWrtParent(_q1);
+    }
     node.updateWorldMatrix(true, false);
-    const toBody = _q1.copy(body.rotation() as Quaternion).invert();
-    collider.setTranslationWrtParent(node.getWorldPosition(_p1).sub(body.translation()).applyQuaternion(toBody));
-    collider.setRotationWrtParent(toBody.multiply(node.getWorldQuaternion(_q2)));
+    const next = node.getWorldScale(_p2).divideScalar(mountScale(asset.scene));
+    const size = Math.max(Math.abs(next.x), Math.abs(next.y), Math.abs(next.z));
+    // A node scaled to nothing keeps its last shape.
+    if (Math.min(Math.abs(next.x), Math.abs(next.y), Math.abs(next.z)) > 1e-6 && next.distanceTo(scale) > 1e-4 * size) setResized(next.clone());
   });
+  // Runs after the rebuilt collider is in the world.
+  useEffect(() => {
+    if (resized) onResize();
+  }, [resized]);
 
   useLayoutEffect(() => {
     if (bound.current) bind(bound.current);
@@ -683,7 +722,7 @@ function KhrCollider({ item, asset, version, twin = false, hooked, onIntersectio
   const circular = nearEqualScale(x, z);
   const uniform = circular && nearEqualScale(x, y);
   const radial = 0.5 * (x + z);
-  const buffers = useMemo(() => extractColliderBuffers(item, asset), [item, asset]);
+  const buffers = useMemo(() => extractColliderBuffers({ ...item, scale }, asset), [item, scale, asset]);
   // A round shape under uneven scale is no longer round. Use the hull of its scaled surface.
   const hullPoints = useMemo(() => {
     if (shape?.type === "sphere" && !uniform) return roundHull({ type: "sphere", radius: shape.sphere!.radius! }, scale);
@@ -794,6 +833,11 @@ export function KhrScene({
   const hooked = ["0", "1"].some((k) => present.filter((mode) => mode[0] === k).length > 1);
   const started = useRef(new WeakSet<RapierRigidBody>());
 
+  function rebuildMass(ref: KhrParsedBody["ref"]) {
+    const { motion, animated, scale } = instance.bodies.find((b) => b.ref === ref)!;
+    if (ref.current && motion && !animated) applyBodyMotion(rapier, ref.current, motion, scale.clone().multiplyScalar(mountScale(instance.scene)), false);
+  }
+
   useEffect(() => {
     const size = mountScale(instance.scene);
     for (const { ref: bodyRef, motion, animated, scale } of instance.bodies) {
@@ -878,11 +922,13 @@ export function KhrScene({
             .flatMap((item, i) => (item.sensor ? [[Rule.Average, Rule.Average] as [Rule, Rule]] : versionsOf(modesOf(item, instance), present))
               .map((version, v) => ({ key: `${v}:${i}`, item, version, twin: v > 0 })))
             .sort((a, b) => Number(a.twin) - Number(b.twin))
-            .map(({ key, ...collider }) => <KhrCollider key={key} asset={instance} hooked={hooked} {...collider} {...handlers} />)}
+            .map(({ key, ...collider }) => (
+              <KhrCollider key={key} asset={instance} hooked={hooked} frame={object} onResize={() => rebuildMass(bodyRef)} {...collider} {...handlers} />
+            ))}
         </RigidBody>
       ))}
       {instance.joints.map((link) => (
-        <KhrJoint key={link.index} link={link} mountedScene={instance.scene} warn={instance.warn} />
+        <KhrJoint key={link.index} link={link} nodes={instance.nodes} mountedScene={instance.scene} warn={instance.warn} />
       ))}
     </group>
   );
