@@ -30,6 +30,7 @@ TASKS = {'c12': 'Return a kolmo.c12-layout v1 JSON document.',
            'compile_glb(doc).',
  'recipe': 'Produce an editable Kolmo asset recipe as JSON.',
  'sculpt': 'Return a Kolmo additive terrain stroke as JSON.',
+ 'vision_python': 'Return executable khr3 Python matching the rendered asset in SI meters. Define doc and glb = compile_glb(doc).',
  'vision': 'Identify the Kolmo drawing and return an editable JSON recipe.',
  'world': 'Return a Kolmo world recipe as JSON.'}
 
@@ -122,6 +123,7 @@ def train(root: Path, steps_limit: int) -> None:
             raise ValueError('Nonfinite loss')
         return loss
     valid = load(root, 'valid')
+    validation_tasks = {r['task'] for r in valid}
 
     @torch.no_grad()  # type: ignore[untyped-decorator]
     def evaluate() -> dict[str, float]:
@@ -133,7 +135,7 @@ def train(root: Path, steps_limit: int) -> None:
             b = encode(r)
             if b is not None:
                 result[r['task']] = float(objective(b).item())
-            if len(result) == len(TASKS):
+            if len(result) == len(validation_tasks):
                 break
         model.train()
         return result
@@ -205,13 +207,13 @@ def check(root: Path) -> dict[str, Any]:
             task = row['task']
             if task not in TASKS or row['split'] != split or not row['prompt'].strip():
                 raise ValueError(f'Invalid task, split or prompt in {split} row {i}')
-            if bool(row['photo']) != (task == 'vision'):
+            if bool(row['photo']) != (task in ('vision','vision_python')):
                 raise ValueError(f'Invalid photo field in {split} row {i}')
             if row['photo']:
                 path = (root / row['photo']).resolve()
                 if not path.is_relative_to(root.resolve()) or not path.is_file():
                     raise ValueError(f'Invalid photo path in {split} row {i}')
-            if task in ('python', 'c12_sand3d'):
+            if task in ('python', 'vision_python', 'c12_sand3d'):
                 ast.parse(row['target'])
             elif task == 'jamit_cad':
                 check_jamit_cad(row['target'], split, i)
