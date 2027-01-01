@@ -25,8 +25,8 @@ function fromCore(subpath) {
 const { validateKhrGlb } = await fromCore("./glb");
 const { disposeSceneResources } = await fromCore("./bundle");
 
-// The first line names the @khr3/cad version. Then one request per line; each response
-// header precedes exactly length binary bytes.
+// The first line says the compiler is ready and names its @khr3/cad version. Then one
+// request per line; each response header precedes exactly length binary bytes.
 if (Number(process.versions.node.split(".")[0]) < 22) throw Error("KHR3 needs Node.js 22+");
 process.stdout.write(JSON.stringify({ version: cad.version }) + "\n");
 for await (const line of createInterface({ input: process.stdin })) {
