@@ -24,6 +24,7 @@ export type {
   KhrColliderDesc,
   KhrGeometryDesc,
   KhrJointAxisBounds,
+  KhrJointBreakaway,
   KhrJointDesc,
   KhrJointDrive,
   KhrJointLimit,
@@ -68,6 +69,7 @@ export interface KhrJointProps {
   /** Mounted `asset.scene`; joint distances follow the world scale of the group it sits in. */
   mountedScene?: Object3D;
   warn?: (message: string) => unknown;
+  onBreakaway?: (joint: KhrParsedJoint, measuredForceN: number, measuredTorqueNm: number) => void;
 }
 
 export type KhrSceneProps = Omit<ThreeElements["group"], "children" | "ref"> &
@@ -75,6 +77,7 @@ export type KhrSceneProps = Omit<ThreeElements["group"], "children" | "ref"> &
     ref?: Ref<Group>;
     asset: KhrParsedAsset;
     onAsset?: (asset: KhrParsedAsset) => void;
+    onBreakaway?: (joint: KhrParsedJoint, measuredForceN: number, measuredTorqueNm: number) => void;
   };
 
 export interface KhrGlbLoaderOptions {

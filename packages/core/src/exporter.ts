@@ -167,17 +167,42 @@ function isKhrLimitArray(limits: NonNullable<KhrExportNodeSpec["joint"]>["limits
   return arr.length === 0 || isObj(arr[0]);
 }
 
+function encodeJointBreakaway(
+  breakaway: NonNullable<KhrExportNodeSpec["joint"]>["breakaway"],
+  name: string,
+): Record<string, unknown> | undefined {
+  if (breakaway === undefined) return undefined;
+  if (!isObj(breakaway)) throw new KhrValidationError(`Invalid joint.breakaway on "${name}"`);
+  const maxForceN = optNum(breakaway.maxForceN, `joint.breakaway.maxForceN on "${name}"`);
+  const maxTorqueNm = optNum(breakaway.maxTorqueNm, `joint.breakaway.maxTorqueNm on "${name}"`);
+  if ((maxForceN !== undefined && !(maxForceN > 0)) || (maxTorqueNm !== undefined && !(maxTorqueNm > 0))) {
+    throw new KhrValidationError(`Invalid joint.breakaway thresholds on "${name}": must be positive`);
+  }
+  if (maxForceN === undefined && maxTorqueNm === undefined) return undefined;
+  return {
+    khr3: {
+      breakaway: {
+        ...(maxForceN === undefined ? {} : { maxForceN }),
+        ...(maxTorqueNm === undefined ? {} : { maxTorqueNm }),
+      },
+    },
+  };
+}
+
 function encodeJoint(j: NonNullable<KhrExportNodeSpec["joint"]>, name: string): Record<string, unknown> {
   const kind = j.kind ?? "generic";
   if (kind !== "fixed" && kind !== "spherical" && kind !== "revolute" && kind !== "prismatic" && kind !== "generic") {
     throw new KhrValidationError(`Invalid joint.kind "${String(j.kind)}" on "${name}"`);
   }
+  const breakawayExtras = encodeJointBreakaway(j.breakaway, name);
+  const withBreakaway = (out: Record<string, unknown>) =>
+    breakawayExtras ? { ...out, extras: breakawayExtras } : out;
   const drives = j.drives ?? (j.drive ? [j.drive] : []);
   if (kind === "fixed") {
     if (drives.length || j.limits || j.limitStiffness !== undefined || j.limitDamping !== undefined) {
       throw new KhrValidationError(`Fixed joint on "${name}" cannot define limits or drives`);
     }
-    return { limits: [{ linearAxes: [0, 1, 2], min: 0, max: 0 }, { angularAxes: [0, 1, 2], min: 0, max: 0 }] };
+    return withBreakaway({ limits: [{ linearAxes: [0, 1, 2], min: 0, max: 0 }, { angularAxes: [0, 1, 2], min: 0, max: 0 }] });
   }
   if (kind === "generic" || kind === "spherical") {
     if (j.limits && !isKhrLimitArray(j.limits)) throw new KhrValidationError(`${kind} joint on "${name}" needs KHR limits[]`);
@@ -190,7 +215,7 @@ function encodeJoint(j: NonNullable<KhrExportNodeSpec["joint"]>, name: string): 
       if (d.axis !== 0 && d.axis !== 1 && d.axis !== 2) throw new KhrValidationError(`Drive on "${name}" requires axis`);
       return encodeDrive(d, type, d.axis, name);
     });
-    return { ...(limits.length ? { limits } : {}), ...(encodedDrives.length ? { drives: encodedDrives } : {}) };
+    return withBreakaway({ ...(limits.length ? { limits } : {}), ...(encodedDrives.length ? { drives: encodedDrives } : {}) });
   }
   if (isKhrLimitArray(j.limits)) {
     throw new KhrValidationError(`${kind} joint on "${name}" expects [min, max] tuple limits, not KHR limits[]`);
@@ -215,12 +240,12 @@ function encodeJoint(j: NonNullable<KhrExportNodeSpec["joint"]>, name: string): 
       throw new KhrValidationError(`Mismatched drive axis/type on "${name}"`);
     }
   }
-  return {
+  return withBreakaway({
     limits: kind === "revolute"
       ? [{ linearAxes: [0, 1, 2], min: 0, max: 0 }, { angularAxes: locked, min: 0, max: 0 }, ...free]
       : [{ angularAxes: [0, 1, 2], min: 0, max: 0 }, { linearAxes: locked, min: 0, max: 0 }, ...free],
     ...(drives.length ? { drives: drives.map((d) => encodeDrive(d, expType, ax, name)) } : {}),
-  };
+  });
 }
 
 function encodeMaterial(col: NonNullable<KhrExportNodeSpec["collider"]>, name: string): Record<string, unknown> | null {

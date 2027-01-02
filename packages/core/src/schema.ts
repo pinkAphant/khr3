@@ -132,9 +132,18 @@ export interface KhrJointDriveSpec {
   maxForce?: number;
 }
 
+export interface KhrJointBreakaway {
+  maxForceN?: number;
+  maxTorqueNm?: number;
+}
+
 export interface KhrJointDesc {
   limits?: KhrJointLimit[];
   drives?: KhrJointDrive[];
+  extras?: {
+    breakaway?: KhrJointBreakaway;
+    khr3?: { breakaway?: KhrJointBreakaway };
+  };
 }
 
 export interface KhrNodeJoint {
@@ -210,6 +219,7 @@ export interface KhrExportNodeFields {
     enableCollision?: boolean;
     drive?: KhrJointDriveSpec | null;
     drives?: KhrJointDriveSpec[];
+    breakaway?: KhrJointBreakaway;
   };
   extras?: Record<string, unknown>;
   extensions?: Record<string, unknown>;
@@ -320,6 +330,7 @@ export interface KhrParsedJoint<TBody = unknown, TJoint = unknown> {
   /** The one free axis, 0-5, or 3 for a ball joint. */
   axis: number | undefined;
   drives: KhrJointDrive[];
+  breakaway?: KhrJointBreakaway;
 }
 
 export interface KhrParsedAsset<TBody = unknown, TJoint = unknown> {

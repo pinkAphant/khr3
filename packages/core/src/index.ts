@@ -16,6 +16,7 @@ export {
   type KhrGeometryDesc,
   type KhrImplicitShape,
   type KhrJointAxisBounds,
+  type KhrJointBreakaway,
   type KhrJointDesc,
   type KhrJointDrive,
   type KhrJointDriveSpec,

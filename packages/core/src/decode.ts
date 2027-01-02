@@ -104,6 +104,17 @@ function decodeJoint(raw: Record<string, unknown>, i: number): KhrJointDesc {
     numbers(drive, ["positionTarget", "velocityTarget"], label);
     numbers(drive, ["stiffness", "damping", "maxForce"], label, isSize);
   });
+  if (raw.extras !== undefined) {
+    check(isObj(raw.extras), `physicsJoints[${i}].extras`);
+    const extras = raw.extras as Record<string, unknown>;
+    const khr3 = extras.khr3;
+    if (khr3 !== undefined) check(isObj(khr3), `physicsJoints[${i}].extras.khr3`);
+    const brk = (khr3 as Record<string, unknown> | undefined)?.breakaway ?? extras.breakaway;
+    if (brk !== undefined) {
+      check(isObj(brk), `physicsJoints[${i}].extras.breakaway`);
+      numbers(brk, ["maxForceN", "maxTorqueNm"], `physicsJoints[${i}].extras.breakaway`, (v) => isNum(v) && v > 0);
+    }
+  }
   return raw;
 }
 

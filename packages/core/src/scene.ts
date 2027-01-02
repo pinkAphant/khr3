@@ -488,6 +488,14 @@ function readSceneInternal<TBody = unknown, TJoint = unknown>(
       warn(`Node ${index}: skipped motor on joint ${data.joint} — drive targets locked ${d.type} axis ${d.axis}`);
       return false;
     });
+    const rawBreakaway = definition.extras?.khr3?.breakaway ?? definition.extras?.breakaway;
+    const breakaway =
+      rawBreakaway && (rawBreakaway.maxForceN !== undefined || rawBreakaway.maxTorqueNm !== undefined)
+        ? {
+            ...(rawBreakaway.maxForceN !== undefined ? { maxForceN: rawBreakaway.maxForceN } : {}),
+            ...(rawBreakaway.maxTorqueNm !== undefined ? { maxTorqueNm: rawBreakaway.maxTorqueNm } : {}),
+          }
+        : undefined;
     return [
       {
         index,
@@ -507,6 +515,7 @@ function readSceneInternal<TBody = unknown, TJoint = unknown>(
         compound,
         axis: ball ? 3 : freeAxes.length === 1 ? freeAxes[0] : undefined,
         drives,
+        ...(breakaway ? { breakaway } : {}),
       },
     ];
   });
