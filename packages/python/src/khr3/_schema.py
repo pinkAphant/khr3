@@ -131,38 +131,11 @@ class KhrCadParam(TypedDict):
     step: NotRequired[float]
     handle: NotRequired[dict[str, Any]]
 
-class KhrCadTextureSpec(TypedDict):
-    data: NotRequired[list[float]]
-    base64: NotRequired[str]
-    width: float
-    height: float
-    channels: NotRequired[Literal[1, 2, 3, 4]]
-    wrapS: NotRequired[Literal["repeat", "clamp", "mirror"]]
-    wrapT: NotRequired[Literal["repeat", "clamp", "mirror"]]
-    filter: NotRequired[Literal["linear", "nearest"]]
-    repeat: NotRequired[Vec2]
-    offset: NotRequired[Vec2]
-    rotation: NotRequired[float]
-    texCoord: NotRequired[float]
-
 class KhrCadVisualStyle(TypedDict):
-    materialName: NotRequired[str]
     color: NotRequired[str | float]
     roughness: NotRequired[float]
     metalness: NotRequired[float]
     opacity: NotRequired[float]
-    emissive: NotRequired[str | float]
-    emissiveIntensity: NotRequired[float]
-    alphaMode: NotRequired[Literal["opaque", "mask", "blend"]]
-    alphaCutoff: NotRequired[float]
-    doubleSided: NotRequired[bool]
-    normalScale: NotRequired[float]
-    occlusionStrength: NotRequired[float]
-    baseColorTexture: NotRequired[KhrCadTextureSpec]
-    metallicRoughnessTexture: NotRequired[KhrCadTextureSpec]
-    normalTexture: NotRequired[KhrCadTextureSpec]
-    emissiveTexture: NotRequired[KhrCadTextureSpec]
-    occlusionTexture: NotRequired[KhrCadTextureSpec]
 
 class KhrCadDeformExpr(TypedDict):
     twistDeg: NotRequired[KhrCadExpr]
@@ -367,7 +340,6 @@ class KhrCadSolidHollowBox(KhrCadVisualStyle):
     at: NotRequired[KhrCadVec3Expr]
     quat: NotRequired[Quat]
     density: NotRequired[KhrCadExpr]
-    collider: NotRequired[bool]
     colliderMaterial: NotRequired[KhrCadColliderMaterial]
 
 class KhrCadSolidProfile(KhrCadVisualStyle):
@@ -379,7 +351,6 @@ class KhrCadSolidProfile(KhrCadVisualStyle):
     quat: NotRequired[Quat]
     density: NotRequired[KhrCadExpr]
     deform: NotRequired[KhrCadDeformExpr]
-    collider: NotRequired[bool]
     colliderMaterial: NotRequired[KhrCadColliderMaterial]
 
 class KhrCadSolidPanel(KhrCadVisualStyle):
@@ -389,7 +360,6 @@ class KhrCadSolidPanel(KhrCadVisualStyle):
     tag: str
     thickness: KhrCadExpr
     density: NotRequired[KhrCadExpr]
-    collider: NotRequired[bool]
     colliderMaterial: NotRequired[KhrCadColliderMaterial]
 
 class KhrCadSolidLoft(KhrCadVisualStyle):
@@ -400,7 +370,6 @@ class KhrCadSolidLoft(KhrCadVisualStyle):
     quat: NotRequired[Quat]
     density: NotRequired[KhrCadExpr]
     deform: NotRequired[KhrCadDeformExpr]
-    collider: NotRequired[bool]
     colliderMode: NotRequired[Literal["convexHull", "trimesh"]]
     colliderMaterial: NotRequired[KhrCadColliderMaterial]
 
@@ -414,7 +383,6 @@ class KhrCadSolidRevolve(KhrCadVisualStyle):
     quat: NotRequired[Quat]
     density: NotRequired[KhrCadExpr]
     deform: NotRequired[KhrCadDeformExpr]
-    collider: NotRequired[bool]
     colliderMode: NotRequired[SolidMeshColliderMode]
     colliderMaterial: NotRequired[KhrCadColliderMaterial]
 
@@ -430,7 +398,6 @@ class KhrCadSolidSweep(KhrCadVisualStyle):
     quat: NotRequired[Quat]
     density: NotRequired[KhrCadExpr]
     deform: NotRequired[KhrCadDeformExpr]
-    collider: NotRequired[bool]
     colliderMode: NotRequired[SolidMeshColliderMode]
     colliderMaterial: NotRequired[KhrCadColliderMaterial]
 
