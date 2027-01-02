@@ -1691,3 +1691,81 @@ test("rounded tapered CAD mass and native collider agree after GLB reload", asyn
     }
   }
 });
+
+test("r3f 33: <KhrGlb /> round-trips joint extras.khr3.breakaway for forceImpulse and torqueImpulse, breaks natively, and fires onBreakaway once", async () => {
+  for (const [label, breakaway, check] of [
+    ["force", { maxForceN: 50 }, (ev) => assert.ok(ev.forceN > 50, `forceN=${ev.forceN}`)],
+    ["torque", { maxForceN: 5000, maxTorqueNm: 25 }, (ev) => assert.ok(ev.torqueNm > 25, `torqueNm=${ev.torqueNm}`)],
+  ]) {
+    const root = new THREE.Scene();
+    const post = new THREE.Group();
+    post.name = "Post";
+    post.position.set(0, 4, 0);
+    const arm = new THREE.Group();
+    arm.name = "Arm";
+    arm.position.set(0.5, 4, 0);
+    root.add(post, arm);
+
+    const glb = await exportKhrGlb(root, [
+      { node: post, motion: { isKinematic: true }, collider: { shape: { type: "box", size: [0.2, 0.2, 0.2] } } },
+      {
+        node: arm,
+        motion: { mass: 10 },
+        collider: { shape: { type: "box", size: [0.5, 0.2, 0.1] } },
+        joint: {
+          connectedNode: post,
+          connectedFrame: { translation: [0, 0, 0], rotation: [0, 0, 0, 1] },
+          frame: { translation: [-0.5, 0, 0], rotation: [0, 0, 0, 1] },
+          kind: "fixed",
+          enableCollision: false,
+          breakaway,
+        },
+      },
+    ]);
+
+    const events = [];
+    let live;
+    const ready = new Promise((resolve) => {
+      live = resolve;
+    });
+    let asset;
+    const view = await mount(
+      physics(
+        [
+          createElement(Stepper),
+          createElement(r3fPkg.KhrGlb, {
+            src: toDataUri(glb),
+            onAsset: (a) => {
+              asset = a;
+              live(a);
+            },
+            onBreakaway: (joint, forceN, torqueNm) => {
+              events.push({ joint, forceN, torqueNm });
+            },
+          }),
+        ],
+        { gravity: [0, -9.81, 0] },
+      ),
+    );
+    try {
+      await ready;
+      const parsedJoint = asset.joints[0];
+      assert.deepEqual(parsedJoint.breakaway, breakaway, `${label}: decoded breakaway on KhrParsedJoint`);
+      const joint = parsedJoint.ref.current;
+      assert.equal(joint.isEnabled(), true);
+      assert.equal(joint.contactsEnabled(), false);
+
+      await view.advance(30);
+      assert.equal(events.length, 1, `${label}: onBreakaway fired exactly once`);
+      check(events[0]);
+      assert.equal(joint.isEnabled(), false, `${label}: joint disabled on breakaway`);
+      assert.equal(joint.isBroken(), true, `${label}: joint marked broken natively`);
+      assert.equal(joint.contactsEnabled(), false, `${label}: authored contactsEnabled preserved while pair_update stops suppressing disabled joints`);
+
+      const armBody = asset.bodies.find((b) => b.object.name === "Arm").ref.current;
+      assert.ok(armBody.translation().y < 3.85, `${label}: separated body fell under gravity (y=${armBody.translation().y})`);
+    } finally {
+      await view.unmount();
+    }
+  }
+});

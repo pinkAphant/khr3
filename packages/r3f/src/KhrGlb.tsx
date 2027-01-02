@@ -359,8 +359,10 @@ function onBody(node: Object3D, frame: Object3D, position: Vector3, quaternion: 
   inverse.multiply(node.getWorldQuaternion(_q2));
 }
 
-function KhrJoint({ link, nodes, mountedScene, warn }: KhrJointProps) {
-  const { world, rapier } = useRapier();
+function KhrJoint({ link, nodes, mountedScene, warn, onBreakaway }: KhrJointProps) {
+  const { world, rapier, jointEvents } = useRapier();
+  const onBreakawayRef = useRef(onBreakaway);
+  onBreakawayRef.current = onBreakaway;
 
   // An animated anchor goes where its node goes.
   useBeforePhysicsStep(() => {
@@ -395,11 +397,12 @@ function KhrJoint({ link, nodes, mountedScene, warn }: KhrJointProps) {
     const prev = mountedRef.current;
     if (!prev) return;
     mountedRef.current = null;
+    jointEvents.delete(prev.joint.handle);
     if (prev.world.getImpulseJoint(prev.joint.handle) === prev.joint) {
       prev.world.removeImpulseJoint(prev.joint, true);
     }
     if (prev.linkRef.current === prev.joint) prev.linkRef.current = null;
-  }, []);
+  }, [jointEvents]);
 
   useEffect(() => {
     const b1 = b1Ref.current;
@@ -447,6 +450,20 @@ function KhrJoint({ link, nodes, mountedScene, warn }: KhrJointProps) {
     joint.setLocalFrame1(anchorA, a.quaternion);
     joint.setLocalFrame2(anchorB, b.quaternion);
     joint.setContactsEnabled(contacts);
+
+    const rule = link.breakaway;
+    joint.setBreakForce(rule?.maxForceN !== undefined && Number.isFinite(rule.maxForceN) ? rule.maxForceN : F32_MAX);
+    joint.setBreakTorque(rule?.maxTorqueNm !== undefined && Number.isFinite(rule.maxTorqueNm) ? rule.maxTorqueNm : F32_MAX);
+    if (rule) {
+      jointEvents.set(joint.handle, ({ forceImpulse, torqueImpulse }) => {
+        const dt = world.timestep > 0 ? world.timestep : 1 / 60;
+        const forceN = Math.hypot(forceImpulse.x, forceImpulse.y, forceImpulse.z) / dt;
+        const torqueNm = Math.hypot(torqueImpulse.x, torqueImpulse.y, torqueImpulse.z) / dt;
+        onBreakawayRef.current?.(link, forceN, torqueNm);
+      });
+    } else {
+      jointEvents.delete(joint.handle);
+    }
 
     const raw = world.impulseJoints.raw;
     for (let ax = 0; ax < 6; ax++) {
@@ -650,6 +667,7 @@ export function KhrScene({
   asset,
   ref,
   onAsset,
+  onBreakaway,
   onIntersectionEnter,
   onIntersectionExit,
   onCollisionEnter,
@@ -752,7 +770,14 @@ export function KhrScene({
         </RigidBody>
       ))}
       {instance.joints.map((link) => (
-        <KhrJoint key={link.index} link={link} nodes={instance.nodes} mountedScene={instance.scene} warn={instance.warn} />
+        <KhrJoint
+          key={link.index}
+          link={link}
+          nodes={instance.nodes}
+          mountedScene={instance.scene}
+          warn={instance.warn}
+          onBreakaway={onBreakaway}
+        />
       ))}
     </group>
   );
