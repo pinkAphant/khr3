@@ -39,6 +39,8 @@ test("omitted values take the schema defaults", async () => {
   const { shapes, physics } = await load({ physicsMaterials: [{}] },
     [{ type: "box" }, { type: "sphere" }, { type: "capsule", capsule: { height: 1 } }, { type: "cylinder" }]);
   assert.deepEqual(shapes[0].box, { size: [1, 1, 1] });
+  const other = await load({}, [{ type: "box" }]);
+  assert.notEqual(other.shapes[0].box.size, shapes[0].box.size, "each asset owns its default dimensions");
   assert.deepEqual(shapes[1].sphere, { radius: 0.5 });
   assert.deepEqual(shapes[2].capsule, { height: 1, radiusTop: 0.25, radiusBottom: 0.25 });
   assert.deepEqual(shapes[3].cylinder, { height: 0.5, radiusTop: 0.25, radiusBottom: 0.25 });
@@ -51,6 +53,7 @@ test("the plugin refuses values and references the mount could not use", async (
     "box size": [{}, [{ type: "box", box: { size: [1, 0, 1] } }]],
     "sphere radius": [{}, [{ type: "sphere", sphere: { radius: -1 } }]],
     "cylinder radii": [{}, [{ type: "cylinder", cylinder: { radiusTop: 0, radiusBottom: 0 } }]],
+    "zero plane": [{}, [{ type: "plane", plane: { sizeX: 0, sizeZ: 0 } }]],
     "half-infinite plane": [{}, [{ type: "plane", plane: { sizeX: 2 } }]],
     "doubleSided": [{}, [{ type: "plane", plane: { doubleSided: "false" } }]],
     "friction": [{ physicsMaterials: [{ dynamicFriction: -1 }] }],
@@ -163,4 +166,24 @@ test("a loaded spot or directional light still aims along its own node", async (
   for (const root of [asset.scene, ...asset.bodies.filter((b) => b.motion).map((b) => b.object)]) root.traverse((o) => o.target && lights.push(o));
   assert.ok(lights.length > 0);
   for (const light of lights) assert.equal(light.target.parent, light, light.name);
+});
+
+test("one GLB load reads each implicit shape's parameters once", async () => {
+  let reads = 0;
+  const loader = new GLTFLoader().register(parser => ({
+    name: "countShapeReads",
+    beforeRoot() {
+      const [shape] = parser.json.extensions.KHR_implicit_shapes.shapes;
+      const radius = shape.sphere.radius;
+      Object.defineProperty(shape.sphere, "radius", { get() { reads++; return radius; } });
+    },
+  }));
+  const asset = await loadKhrGlb(packJsonToGlb({
+    asset: { version: "2.0" }, scene: 0, scenes: [{ nodes: [0] }],
+    nodes: [{ extensions: { [KEY]: { collider: { geometry: { shape: 0 } } } } }],
+    extensionsUsed: [KEY, "KHR_implicit_shapes"],
+    extensions: { [KEY]: {}, KHR_implicit_shapes: { shapes: [{ type: "sphere", sphere: { radius: 2 } }] } },
+  }), loader);
+  assert.equal(asset.shapes[0].sphere.radius, 2);
+  assert.equal(reads, 1);
 });

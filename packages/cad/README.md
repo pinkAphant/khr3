@@ -25,7 +25,7 @@ When migrating pre-0.33 documents, remove manual conversions on parameter refere
 
 Pass `{ rapier }` to `createKhrAsset(name, { rapier })` or `compileCadDocument(document, overrides, { rapier })` after `await rapier.init()`. This lets Rapier compute rounded volumes and mixed-density inertia. The same module can be passed to `implicitVolume(shape, rapier)` and `implicitShapeMetrics(shape, rapier)`.
 
-Boxes, cylinders and cones use outer dimensions. For example, a box of size `[2, 1, 1]` with `borderRadius: 0.1` uses core half-extents `[0.9, 0.4, 0.4]`. At density 1 it weighs approximately 1.967003 kg. Rounding affects the collider and mass properties. The visual primitive keeps its original geometry.
+Boxes, cylinders (including unequal cap radii) and cones use outer dimensions. A rounded tapered cylinder requires positive cap radii after normal inset. Pass initialized `@pinkaphant/rapier3d-simd-compat` 0.21.6 or newer for native rounded taper mass. For example, a box of size `[2, 1, 1]` with `borderRadius: 0.1` uses core half-extents `[0.9, 0.4, 0.4]`. At density 1 it weighs approximately 1.967003 kg. Rounding affects the collider and mass properties. The visual primitive keeps its original geometry.
 
 ## Compile a hinged chest to `.glb`
 

@@ -76,7 +76,7 @@ export function createKhrLoaderPlugin<TBody = unknown, TJoint = unknown>(
       ...(base?.loadTexture ? { loadTexture: base.loadTexture } : {}),
       async afterRoot(gltf: GLTF): Promise<void> {
         const json = gltf.parser.json as GltfJson;
-        decodePhysics(json); // Refuse a bad file before following its references.
+        const decoded = decodePhysics(json); // Refuse a bad file before following its references.
         // GLTFLoader only builds meshes that a node renders. Physics may name others.
         const rendered = new Set<number | undefined>();
         gltf.scene.traverse((object) => rendered.add((gltf.parser.associations.get(object) as { meshes?: number } | undefined)?.meshes));
@@ -90,7 +90,7 @@ export function createKhrLoaderPlugin<TBody = unknown, TJoint = unknown>(
             }
           }
         }
-        const khr = readSceneInternal<TBody, TJoint>(gltf, options.src ?? "embedded glTF", meshes);
+        const khr = readSceneInternal<TBody, TJoint>(gltf, options.src ?? "embedded glTF", meshes, decoded);
         gltf.userData = { ...gltf.userData, khr };
       },
     };
@@ -308,8 +308,8 @@ function readSceneInternal<TBody = unknown, TJoint = unknown>(
   src: string,
   /** Meshes only physics uses, by glTF index. */
   meshes = new Map<number, Object3D>(),
+  { physics, shapes } = decodePhysics(parser.json),
 ): KhrParsedAsset<TBody, TJoint> {
-  const { physics, shapes } = decodePhysics(parser.json);
   const warned = new Set<string>();
   const label = src.startsWith("data:") ? "embedded glTF" : src.split(/[?#]/, 1)[0];
   function warn(message: string) {

@@ -306,7 +306,7 @@ test("8. populateWorld corridor zoning subdivides road & river lots that plug 1:
 
   const pop = populateWorld(tile, {
     seed: 108,
-    sampleBiome: (x) => (x < -25 ? "riverlands" : "town"),
+    channels: { east: "x" }, biomeRules: [{ id: "town", when: { east: [-25, null] } }, { id: "riverlands" }],
     corridors: { road: roadNet, river },
     zones: [
       {
@@ -384,7 +384,7 @@ test("9. populateWorld spawns grounded ores, trees, roadside junk & riverside re
 
   const pop = populateWorld(tile, {
     seed: 2026,
-    sampleBiome: (x) => (x > 25 ? "wetland" : "highland"),
+    channels: { east: "x" }, biomeRules: [{ id: "highland", when: { east: [null, 25] } }, { id: "wetland" }],
     corridors: { road, river },
     zones: [
       {
@@ -521,7 +521,7 @@ test("10. Road splines crossing rivers leave the river flowing unobstructed unde
   assert.ok(crossWaterA !== null);
   // Road deck sits cleanly above the river water surface
   assert.ok(crossRoadA.pos[1] >= crossWaterA.waterY + 1.5, `Road deck ${crossRoadA.pos[1]} too low over water ${crossWaterA.waterY}`);
-  // River channel underneath the bridge was NOT dammed with dirt fill — full open water depth remains!
+  // River channel underneath the bridge was NOT dammed with dirt fill â€” full open water depth remains!
   assert.ok(crossWaterA.depth >= 1.2, `Expected open river channel under bridge, got depth=${crossWaterA.depth}`);
 
   // Case B: Road routed & graded first, then river traced/carved underneath via overpasses
@@ -567,7 +567,7 @@ test("11. River boundary clip preserves exit direction, tilted groundTerrainPose
   const straightRiver = traceRiver(slopeTile, { source: [-20, 0], step: 5, meander: 0 });
   const last = straightRiver.samples[straightRiver.samples.length - 1];
   assert.ok(Math.abs(last.pos[0] - 40) < 1e-4, `Expected exit on x = 40, got ${last.pos[0]}`);
-  assert.ok(Math.abs(last.pos[2]) < 1e-3, `Expected straight z ≈ 0 exit without boundary kink, got z = ${last.pos[2]}`);
+  assert.ok(Math.abs(last.pos[2]) < 1e-3, `Expected straight z â‰ˆ 0 exit without boundary kink, got z = ${last.pos[2]}`);
 
   // 2. Tilted grounding on 20% planar slope: alignToNormal = 1 seats a zero-skirt slab flush, whereas upright (align = 0) fails maxEmbed
   const flatClutterSpec = { baseRadius: 1.5, skirtDepth: 0.02, maxEmbedDepth: 0.05, alignToNormal: 1, maxTiltRad: Math.PI / 4 };
@@ -583,7 +583,7 @@ test("11. River boundary clip preserves exit direction, tilted groundTerrainPose
   const road = connectRoad([[-3, 0, -35], [3, 0, -35]], [[-3, 0, 35], [3, 0, 35]]);
   const pop = populateWorld(flatTile, {
     seed: 12,
-    sampleBiome: () => "plains",
+    biomeRules: [{ id: "plains" }],
     corridors: { road },
     archetypes: [
       {
@@ -607,7 +607,7 @@ test("12. Open-terminal road & river grading tapers cleanly without flat pavemen
   const tile = { originX: -30, originZ: -30, columns: cols, rows, spacing, heights: new Float32Array(cols * rows) };
   const deadEnd = connectRoad([[-3, 4, -5], [3, 4, -5]], [[-3, 4, 10], [3, 4, 10]]);
   gradeTerrainAlongRoad(tile, deadEnd, { shoulderWidth: 2, maxEmbankmentSlope: 0.45, padCellDiagonal: false });
-  // Directly past terminal s = length (z = 12, 2 m beyond z = 10), flat pavement height (4.0) is NOT held as a semicircular pad (unclamped radial dist=2 <= halfWidth=3 would leave height=4.000); instead it slopes monotonically down along the quintic shoulder ramp (dynamicRun = 2 + 3.92/0.45 = 10.71 m, ending at z ≈ 20.7)
+  // Directly past terminal s = length (z = 12, 2 m beyond z = 10), flat pavement height (4.0) is NOT held as a semicircular pad (unclamped radial dist=2 <= halfWidth=3 would leave height=4.000); instead it slopes monotonically down along the quintic shoulder ramp (dynamicRun = 2 + 3.92/0.45 = 10.71 m, ending at z â‰ˆ 20.7)
   assert.ok(height(tile, 0, 12) < 3.85 && height(tile, 0, 17) < 1.0, `Expected shoulder slope past terminal z=10, got z12=${height(tile, 0, 12)}, z17=${height(tile, 0, 17)}`);
   assert.equal(height(tile, 0, 22), 0);
   assert.equal(height(tile, 0, -17), 0);
@@ -626,10 +626,10 @@ test("12. Open-terminal road & river grading tapers cleanly without flat pavemen
   const roadA = connectRoad([[-2, 0, -15], [2, 0, -15]], [[-2, 0, 15], [2, 0, 15]]);
   const roadB = connectRoad([[-15, 0, 2], [-15, 0, -2]], [[15, 0, 2], [15, 0, -2]]);
   const flat = { originX: -30, originZ: -30, columns: cols, rows, spacing, heights: new Float32Array(cols * rows) };
-  const sampleBiome = (x) => (x < 0 ? "forest" : "meadow");
+  const biomeRules = [{ id: "meadow", when: { east: [0, null] } }, { id: "forest" }];
   const pop1 = populateWorld(flat, {
     seed: 99,
-    sampleBiome,
+    channels: { east: "x" }, biomeRules,
     corridors: { alpha: roadA, beta: roadB },
     zones: [
       { zone: "shop", corridor: "alpha", biomes: { forest: 1, meadow: 1 }, frontage: [4, 6], depth: [4, 6] },
@@ -647,7 +647,7 @@ test("12. Open-terminal road & river grading tapers cleanly without flat pavemen
   });
   const pop2 = populateWorld(flat, {
     seed: 99,
-    sampleBiome,
+    channels: { east: "x" }, biomeRules,
     corridors: { beta: roadB, alpha: roadA },
     zones: [
       { zone: "shop", corridor: "alpha", biomes: { meadow: 1, forest: 1 }, frontage: [4, 6], depth: [4, 6] },
@@ -672,7 +672,7 @@ test("13. Wilderness spawn density scales by each biome's area share, not total 
   const tile = { originX: -50, originZ: -50, columns: 101, rows: 101, spacing: 1, heights: new Float32Array(101 * 101) };
   const pop = populateWorld(tile, {
     seed: 7,
-    sampleBiome: (x) => (x < -40 ? "oasis" : "desert"),
+    channels: { east: "x" }, biomeRules: [{ id: "desert", when: { east: [-40, null] } }, { id: "oasis" }],
     archetypes: [
       {
         archetype: "palm",
@@ -717,4 +717,43 @@ test("14. traceRiver never crosses its own course, on rolling terrain or in a cl
     bowl.heights[i] = (x * x + z * z) / 500;
   }
   assert.equal(crossings(traceRiver(bowl, { seed: 3, source: [60, 10] })), 0, "bowl");
+});
+
+test("JSON channels classify anchors, reserves and satellites by their own coordinates", () => {
+  const tile = makeTerrain(3, { originX: -50, originZ: -50, columns: 101, rows: 101, spacing: 1, amplitude: 0 });
+  const schema = {
+    seed: 7,
+    channels: {
+      moisture: Array.from(tile.heights, (_, i) => (i % 101) / 100),
+      north: "z", altitude: "elevation", grade: "slopeRad",
+    },
+    biomeRules: [
+      { id: "excluded", when: { altitude: [1, null] } },
+      { id: "excluded", when: { grade: [0.1, 1] } },
+      { id: "α", when: { moisture: [0.42, 0.58], north: [-40, 40], altitude: [0, 0], grade: [0, 0] } },
+      { id: "β" },
+    ],
+    archetypes: [{
+      archetype: "A", grounding: { baseRadius: 0.1, skirtDepth: 0.1 },
+      clearanceRadius: 0.25, placement: { mode: "wilderness", minSpacing: 2 },
+      cluster: { count: [3, 3], radius: [6, 12] },
+      biomes: { α: { density: 200, reserveMultiplier: 2 } },
+    }],
+  };
+  const { slots } = populateWorld(tile, JSON.parse(JSON.stringify(schema)));
+  assert.ok(new Set(slots.map(s => s.clusterId)).size < slots.length);
+  assert.ok(slots.some(s => !s.initialActive));
+  for (const { biome, position: [x, , z] } of slots) {
+    assert.equal(biome, "α");
+    assert.ok(Math.abs(x) <= 8 && Math.abs(z) <= 40);
+  }
+  const equivalent = structuredClone(schema);
+  equivalent.channels.moisture = "x";
+  equivalent.biomeRules[2].when.moisture = [-8, 8];
+  assert.deepEqual(populateWorld(tile, equivalent).slots, slots);
+  assert.throws(() => populateWorld(tile, { ...schema, channels: { moisture: [1] } }), /biome channel/);
+  for (const biomeRules of [[], [{ id: "x", when: { north: [1, 2] } }], [{ id: "x" }, { id: "y" }],
+    ...[{ altitude: [2, 1] }, { north: [0, Infinity] }, { typo: [0, 1] }].map(when => [{ id: "x", when }, { id: "y" }])]) {
+    assert.throws(() => populateWorld(tile, { ...schema, biomeRules }), /biome/);
+  }
 });

@@ -43,6 +43,16 @@ function inside(m: Heightfield, x: number, z: number) {
         && z <= coordinate(m.originZ, m.spacing, m.rows - 1);
 }
 
+/** Interpolate scalar data on the same diagonal and Float32 grid as terrainSurface. */
+export function sampleField(m: Heightfield, data: ArrayLike<number>, x: number, z: number) {
+    const { index: i, fraction: u } = locate(x, m.originX, m.spacing, m.columns);
+    const { index: j, fraction: v } = locate(z, m.originZ, m.spacing, m.rows);
+    const a = j * m.columns + i, b = a + m.columns;
+    return u + v <= 1
+        ? (1 - u - v) * data[a] + u * data[a + 1] + v * data[b]
+        : (u + v - 1) * data[b + 1] + (1 - v) * data[a + 1] + (1 - u) * data[b];
+}
+
 /** Exact triangle hit on the indexed surface. */
 export function terrainSurface(m: Heightfield, x: number, z: number) {
     if (!inside(m, x, z)) throw new RangeError("Outside heightfield");

@@ -7,7 +7,7 @@ import {
     segmentsIntersect2,
     type Vec2,
 } from "./math.js";
-import { canPlaceOnTerrain, terrainSurface, validDimensions } from "./surface.js";
+import { canPlaceOnTerrain, sampleField, terrainSurface, validDimensions } from "./surface.js";
 
 /** Duck-typed cross-section compatible with `@khr3/roads` (`RoutedRoad`, `SplineRoad`) and `@khr3/world` (`River`). */
 export interface CorridorSampleLike {
@@ -227,6 +227,71 @@ export interface SpawnSlot<
     readonly footprintRadius: number;
 }
 
+export type BiomeChannel = "x" | "z" | "elevation" | "slopeRad" | readonly number[] | Float32Array;
+
+export interface BiomeRule<Id extends string = string> {
+    readonly id: Id;
+    /** Inclusive channel ranges. A null endpoint is unbounded. */
+    readonly when?: Readonly<Record<string, readonly [number | null, number | null]>>;
+}
+
+function slopeOf({ normal: [a, b, c] }: ReturnType<typeof terrainSurface>) {
+    return Math.atan2(Math.hypot(a, c), b);
+}
+
+function acceptsSurface(rule: BiomeSpawnRule, surface: ReturnType<typeof terrainSurface>) {
+    const { height } = surface;
+    if (rule.elevation && (height < rule.elevation[0] || height > rule.elevation[1])) return false;
+    if (!rule.slopeRad) return true;
+    const slope = slopeOf(surface);
+    return slope >= rule.slopeRad[0] && slope <= rule.slopeRad[1];
+}
+
+function classifier<Id extends string>(terrain: Heightfield, channels: Readonly<Record<string, BiomeChannel>>, rules: readonly BiomeRule<Id>[]) {
+    if (!Array.isArray(rules) || !rules.length) throw new RangeError("Expected biome rules");
+    const fields = new Map<string, (x: number, z: number) => number>();
+    for (const [name, source] of Object.entries(channels)) {
+        switch (source) {
+            case "x": fields.set(name, x => x); break;
+            case "z": fields.set(name, (_, z) => z); break;
+            case "elevation": fields.set(name, (x, z) => terrainSurface(terrain, x, z).height); break;
+            case "slopeRad": fields.set(name, (x, z) => slopeOf(terrainSurface(terrain, x, z))); break;
+            default: {
+                if (!(Array.isArray(source) || source instanceof Float32Array) ||
+                    source.length !== terrain.heights.length || !source.every(Number.isFinite))
+                    throw new RangeError(`Invalid biome channel ${name}`);
+                fields.set(name, (x, z) => sampleField(terrain, source, x, z));
+            }
+        }
+    }
+    const compiled = rules.map((rule: BiomeRule<Id>, i) => {
+        const { id, when = {} } = rule ?? {};
+        if (typeof id !== "string" || !id || !when || typeof when !== "object" || Array.isArray(when))
+            throw new RangeError("Invalid biome rule");
+        const tests = Object.entries(when).map(([name, range]) => {
+            const read = fields.get(name);
+            if (!read) throw new RangeError(`Unknown biome channel ${name}`);
+            if (!Array.isArray(range) || range.length !== 2 || !range.every(v => v === null || Number.isFinite(v)))
+                throw new RangeError(`Invalid biome range for ${name}`);
+            const lo = range[0] ?? -Infinity, hi = range[1] ?? Infinity;
+            if (lo > hi) throw new RangeError(`Reversed biome range for ${name}`);
+            return { read, lo, hi };
+        });
+        if ((!tests.length) !== (i === rules.length - 1)) throw new RangeError("End biome rules with one unconditional rule");
+        return { id, tests };
+    });
+    return (x: number, z: number): Id => {
+        next: for (const rule of compiled) {
+            for (const { read, lo, hi } of rule.tests) {
+                const value = read(x, z);
+                if (value < lo || value > hi) continue next;
+            }
+            return rule.id;
+        }
+        throw new RangeError("Missing default biome");
+    };
+}
+
 export interface WorldGenSchema<
     BiomeId extends string = string,
     ZoneId extends string = string,
@@ -234,8 +299,8 @@ export interface WorldGenSchema<
     CorridorId extends string = string,
 > {
     readonly seed: number;
-    /** Engine-provided biome classifier: `@khr3/world` never hardcodes game biome names. */
-    readonly sampleBiome: (x: number, z: number) => BiomeId;
+    readonly channels?: Readonly<Record<string, BiomeChannel>>;
+    readonly biomeRules: readonly BiomeRule<BiomeId>[];
     /** Named ribbon corridors such as `{ road: roadNetwork, river: carvedRiver }`. */
     readonly corridors?: Partial<Record<CorridorId, CorridorInput>>;
     /** Stage 1 corridor parcel zoning rules. */
@@ -769,9 +834,8 @@ export function populateWorld<
     schema: WorldGenSchema<BiomeId, ZoneId, ArchetypeId, CorridorId>,
 ): WorldPopulation<BiomeId, ZoneId, ArchetypeId, CorridorId> {
     const bounds = tileBounds(terrain);
-    if (!Number.isFinite(schema.seed) || typeof schema.sampleBiome !== "function") {
-        throw new RangeError("populateWorld requires a finite seed and sampleBiome callback");
-    }
+    if (!Number.isFinite(schema.seed)) throw new RangeError("Expected a finite seed");
+    const sampleBiome = classifier(terrain, schema.channels ?? {}, schema.biomeRules);
 
     const corridors = new Map<CorridorId, NormalizedCorridor>();
     if (schema.corridors) {
@@ -830,7 +894,7 @@ export function populateWorld<
                     const probeHw = sampleHalfWidth(seg, probeSec);
                     const outX = probeSec.left[0] * sideSign;
                     const outZ = probeSec.left[2] * sideSign;
-                    const probeBiome = schema.sampleBiome(
+                    const probeBiome = sampleBiome(
                         clamp(probeSec.pos[0] + outX * (probeHw + 6), bounds.minX, bounds.maxX),
                         clamp(probeSec.pos[2] + outZ * (probeHw + 6), bounds.minZ, bounds.maxZ),
                     );
@@ -931,7 +995,7 @@ export function populateWorld<
 
                     const padCenterX = edgeX + ox * (frontOffset + setback + padD * 0.5);
                     const padCenterZ = edgeZ + oz * (frontOffset + setback + padD * 0.5);
-                    const biome = schema.sampleBiome(padCenterX, padCenterZ);
+                    const biome = sampleBiome(padCenterX, padCenterZ);
                     if (!((rule.biomes[biome] ?? 0) > 0)) {
                         sCursor += 4;
                         continue;
@@ -1099,6 +1163,7 @@ export function populateWorld<
             z: number;
             yawRad: number;
             corridorY?: number;
+            biome?: BiomeId;
         }
         const candidates: RawCandidate[] = [];
 
@@ -1187,8 +1252,8 @@ export function populateWorld<
             if (cand.x < bounds.minX || cand.x > bounds.maxX || cand.z < bounds.minZ || cand.z > bounds.maxZ) {
                 continue;
             }
-            const b = schema.sampleBiome(cand.x, cand.z);
-            biomeCandCounts.set(b, (biomeCandCounts.get(b) ?? 0) + 1);
+            cand.biome = sampleBiome(cand.x, cand.z);
+            biomeCandCounts.set(cand.biome, (biomeCandCounts.get(cand.biome) ?? 0) + 1);
             inBoundsCandCount++;
         }
 
@@ -1210,22 +1275,14 @@ export function populateWorld<
 
         let clusterSeq = 0;
         for (const cand of candidates) {
-            if (cand.x < bounds.minX || cand.x > bounds.maxX || cand.z < bounds.minZ || cand.z > bounds.maxZ) {
-                continue;
-            }
-            const biome = schema.sampleBiome(cand.x, cand.z);
+            const biome = cand.biome;
+            if (biome === undefined) continue;
             const budget = biomeBudgets.get(biome);
             if (!budget || budget.totalCount >= budget.totalTarget) continue;
 
             const { rule } = budget;
             const surfHit = terrainSurface(terrain, cand.x, cand.z);
-            if (rule.elevation && (surfHit.height < rule.elevation[0] || surfHit.height > rule.elevation[1])) {
-                continue;
-            }
-            const slope = Math.atan2(Math.hypot(surfHit.normal[0], surfHit.normal[2]), surfHit.normal[1]);
-            if (rule.slopeRad && (slope < rule.slopeRad[0] || slope > rule.slopeRad[1])) {
-                continue;
-            }
+            if (!acceptsSurface(rule, surfHit)) continue;
             if (arch.placement.mode === "corridor" && arch.placement.heightAboveCorridor && cand.corridorY !== undefined) {
                 const relY = surfHit.height - cand.corridorY;
                 if (relY < arch.placement.heightAboveCorridor[0] || relY > arch.placement.heightAboveCorridor[1]) {
@@ -1329,7 +1386,8 @@ export function populateWorld<
                             continue;
                         }
                         const sGrounded = groundTerrainPose(terrain, sx, sz, rng() * Math.PI * 2, arch.grounding, sScale);
-                        if (!sGrounded) continue;
+                        if (!sGrounded || sampleBiome(sx, sz) !== biome) continue;
+                        if ((rule.slopeRad || rule.elevation) && !acceptsSurface(rule, terrainSurface(terrain, sx, sz))) continue;
 
                         registerSlot({
                             slotId: `slot:${arch.archetype}:${slots.length}`,

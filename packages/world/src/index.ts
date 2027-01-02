@@ -11,7 +11,7 @@ export {
 } from "./river.js";
 export {
     groundTerrainPose, populateWorld,
-    type BiomeSpawnRule, type CorridorInput, type CorridorJunctionLike, type CorridorSampleLike, type CorridorSegmentLike,
+    type BiomeChannel, type BiomeRule, type BiomeSpawnRule, type CorridorInput, type CorridorJunctionLike, type CorridorSampleLike, type CorridorSegmentLike,
     type DynamicExclusions, type GroundedPose, type GroundingSpec, type PlacementDomain,
     type SelectRespawnsRequest, type SpawnArchetype, type SpawnSlot,
     type WorldGenSchema, type WorldPopulation, type ZonedLot, type ZoneRule,

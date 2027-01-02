@@ -32,7 +32,7 @@ import {
 } from "@pinkaphant/react-three-rapier";
 import type RAPIER from "@pinkaphant/rapier3d-simd-compat";
 import { type Object3D, Quaternion, type Skeleton, type SkinnedMesh, Vector3 } from "three";
-import { extractColliderBuffers, registerKhrPlugins, cloneTree } from "@khr3/core";
+import { insetCylinder, extractColliderBuffers, registerKhrPlugins, cloneTree } from "@khr3/core";
 import type {
   KhrColliderProps,
   KhrCollisionFilter,
@@ -559,9 +559,9 @@ function KhrCollider({ item, asset, frame, onResize, onIntersectionEnter, onInte
   }
   const rounded = ((shape?.extras?.khr3 ?? shape?.extras)?.borderRadius ?? 0) * x;
   const ends = shape?.type === "cylinder" ? shape.cylinder : undefined;
-  const fits = shape?.type === "box"
-    ? rounded < Math.min(...shape.box!.size!) * x / 2
-    : ends && rounded < Math.min(ends.height! / 2, ends.radiusTop! || Infinity, ends.radiusBottom! || Infinity) * x;
+  const inset = ends && uniform && rounded > 0
+    ? insetCylinder(ends.height! * y, ends.radiusBottom! * radial, ends.radiusTop! * radial, rounded) : null;
+  const fits = shape?.type === "box" ? rounded < Math.min(...shape.box!.size!) * x / 2 : inset;
   // A rounding that Rapier cannot build keeps the collider, with its edges sharp.
   const border = rounded > 0 && uniform && fits ? rounded : 0;
   if (rounded > 0 && !border) asset.warn(`Node ${item.index} (${item.name}): borderRadius ignored, because its shape or scale does not allow it`);
@@ -635,15 +635,7 @@ function KhrCollider({ item, asset, frame, onResize, onIntersectionEnter, onInte
       }
       const wide = Math.max(top, bottom);
       if (top === bottom) return <RoundCylinderCollider {...props} args={[half - border, wide - border, border]} />;
-      if (top && bottom) {
-        // Inset both caps and the sloping side by the same normal distance.
-        // Evaluate the inset side at the new cap heights before dilating it.
-        const slope = (top - bottom) / (2 * half);
-        const inset = border * Math.hypot(1, slope);
-        const lower = bottom + border * slope - inset;
-        const upper = top - border * slope - inset;
-        return <RoundTaperedCylinderCollider {...props} args={[half - border, lower, upper, border]} />;
-      }
+      if (top && bottom && inset) return <RoundTaperedCylinderCollider {...props} args={inset} />;
       // Rapier cones point up. Turn one that points down over.
       const turned = bottom === 0 ? { quaternion: quaternion.clone().multiply(new Quaternion(1, 0, 0, 0)).toArray() } : {};
       return <RoundConeCollider {...props} {...turned} args={[half - border, wide - border, border]} />;

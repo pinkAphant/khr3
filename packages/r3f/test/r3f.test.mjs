@@ -1669,3 +1669,25 @@ test("r3f 32: a body with mass and no collider turns under torque, because only 
   }
   await view.unmount();
 });
+
+test("rounded tapered CAD mass and native collider agree after GLB reload", async () => {
+  const { createKhrAsset } = await import("../../cad/dist/index.js");
+  for (const [radiusBottom, radiusTop] of [[0.5, 0.25], [0.25, 0.5]]) {
+    const builder = createKhrAsset("Cup", { rapier: RAPIER });
+    const shape = { type: "cylinder", height: 1, radiusBottom, radiusTop, borderRadius: 0.05 };
+    builder.addBody("CupBody", { motion: "dynamic", density: 1, parts: [{ shape }] });
+    const mass = builder.compile().bodies[0].motion.mass;
+    const { view, asset } = await mountGlb(await builder.toGlb());
+    try {
+      const body = asset.bodies[0].ref.current;
+      assert.equal(body.numColliders(), 1);
+      const c = body.collider(0);
+      assert.equal(c.shapeType(), RAPIER.ShapeType.RoundTaperedCylinder);
+      assert.ok(Math.abs(c.volume() - mass) < 1e-5);
+      assert.ok(Math.abs(c.density() - 1) < 1e-5);
+      assert.ok(body.localCom().y * (radiusTop - radiusBottom) > 0);
+    } finally {
+      await view.unmount();
+    }
+  }
+});

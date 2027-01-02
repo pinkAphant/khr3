@@ -39,7 +39,7 @@ function vectors(raw: Record<string, unknown>, keys: string[], size: number, lab
 }
 
 const SHAPE_DEFAULTS = {
-  box: { size: [1, 1, 1] },
+  box: {},
   sphere: { radius: 0.5 },
   capsule: { height: 0.5, radiusTop: 0.25, radiusBottom: 0.25 },
   cylinder: { height: 0.5, radiusTop: 0.25, radiusBottom: 0.25 },
@@ -53,10 +53,12 @@ function decodeShape(raw: Record<string, unknown>, i: number): KhrSchemaShape {
   if (!Object.hasOwn(SHAPE_DEFAULTS, type)) return raw as KhrSchemaShape;
   check(raw[type] === undefined || isObj(raw[type]), `${label}.${type}`);
   const body: Record<string, unknown> = { ...SHAPE_DEFAULTS[type], ...(raw[type] as object) };
-  if (type === "box") check(Array.isArray(body.size) && body.size.length === 3 && body.size.every((v) => isNum(v) && v > 0), `${label}.box.size`);
-  else if (type === "sphere") check(isNum(body.radius) && body.radius > 0, `${label}.sphere.radius`);
+  if (type === "box") {
+    if (body.size === undefined) body.size = [1, 1, 1];
+    check(Array.isArray(body.size) && body.size.length === 3 && body.size.every((v) => isNum(v) && v > 0), `${label}.box.size`);
+  } else if (type === "sphere") check(isNum(body.radius) && body.radius > 0, `${label}.sphere.radius`);
   else if (type === "plane") {
-    numbers(body, ["sizeX", "sizeZ"], `${label}.plane`, isSize);
+    numbers(body, ["sizeX", "sizeZ"], `${label}.plane`, v => isNum(v) && v > 0);
     check(typeof body.doubleSided === "boolean", `${label}.plane.doubleSided`);
     check(!body.sizeX === !body.sizeZ, `${label}.plane: give both sizes or neither`);
   } else {

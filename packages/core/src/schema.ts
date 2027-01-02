@@ -39,6 +39,23 @@ export type KhrImplicitShape =
   | { type: "capsule"; height: number; radiusTop: number; radiusBottom: number }
   | { type: "plane"; sizeX: number; sizeZ: number; doubleSided: boolean };
 
+/** Inset cap planes and sloping side before adding a spherical margin.
+ * A zero-radius end uses Rapier's separate round cone convention. */
+export function insetCylinder(height: number, bottom: number, top: number, border: number): [number, number, number, number] | null {
+  const half = height / 2 - border;
+  if (!(half > 0 && border > 0)) return null;
+  if (!bottom || !top) {
+    const wide = Math.max(bottom, top) - border;
+    return wide > 0 ? [half, bottom ? wide : 0, top ? wide : 0, border] : null;
+  }
+  const slope = Math.abs(top - bottom) / height;
+  // hypot(1,s) - s loses precision for steep tapers. Its reciprocal form stays positive.
+  const factor = Math.hypot(1, slope) + slope;
+  const lower = bottom - (bottom > top ? border * factor : border / factor);
+  const upper = top - (top > bottom ? border * factor : border / factor);
+  return lower > 0 && upper > 0 ? [half, lower, upper, border] : null;
+}
+
 export interface KhrPhysicsMaterial {
   staticFriction?: number;
   dynamicFriction?: number;

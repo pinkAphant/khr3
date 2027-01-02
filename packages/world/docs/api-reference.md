@@ -136,7 +136,23 @@ console.log(river.waterAt(river.samples[5].pos[0], river.samples[5].pos[2])?.dep
 
 ## Corridor zoning, grounded spawns, and respawn queries
 
-`populateWorld(terrain, schema)` and `groundTerrainPose(terrain, x, z, yawRad, spec, scale?)` accept a `sampleBiome(x, z)` callback and named `corridors` (`@khr3/roads` `RoadNetwork` / `Road`, `@khr3/world` `River`, or custom segments):
+`populateWorld(terrain, schema)` uses one ordered classifier for lots, anchors, reserve slots and satellites. This changes the 0.45 API. Replace `sampleBiome` with `channels` and `biomeRules`. A constant biome needs just `biomeRules: [{ id: "A" }]`. Existing zone weights and archetype densities still reference your IDs.
+
+```js
+const population = populateWorld(tile, {
+  seed: 7,
+  channels: { moisture: moistureSamples, grade: "slopeRad" },
+  biomeRules: [
+    { id: "A", when: { moisture: [0.6, null], grade: [0, 0.25] } },
+    { id: "B" }
+  ],
+  archetypes
+})
+```
+
+Channel names belong to the document. A source can be `"x"`, `"z"`, `"elevation"` (meters), `"slopeRad"`, or a finite scalar array aligned to the terrain vertices in row-major order. Use ordinary arrays for JSON and Float32Array for live grids. Values interpolate over the terrain triangles. For a procedural field, supply samples at each vertex. Interpolation can move discontinuous boundaries, so use coordinate ranges for exact axis-aligned divisions.
+
+The first rule satisfying every inclusive range wins. Use null for an open-ended bound. End with exactly one unconditional rule. Reclassify after terrain edits by calling populateWorld again. Satellites outside their anchor biome are retried. Named corridors accept a road network, road, river or custom segments. `groundTerrainPose` only evaluates physical placement.
 
 1. **Corridor parcel zoning (`zones` → `lots`):** Subdivides parcels along any named corridor (`"road"`, `"river"`, etc.), snaps `buildPad` dimensions to `moduleSnap` (e.g. `3` for `@khr3/c12`), solves `buildPad.origin = [x, deckY, z]` and road-facing `yawRad` ready for `C12Site.plantBuilding`, and blocks Stage 2 spawns inside `lotPolygon`.
 2. **Grounded spawns (`archetypes` → `slots`):** Supports `mode: "wilderness"` (hectare density) and `mode: "corridor"` (`100 m` corridor density, including negative `edgeBand` offsets for shallow-water riverside spawns). `GroundingSpec` (`baseRadius`, `skirtDepth`, `alignToNormal`, scalar-uniform `scaleRange`) enforces `yPlace >= minY` and `yPlace - skirtDepth * scale <= minY` across perimeter and interior grid vertices so `KHR_physics_rigid_bodies` rocks, ore nodes, and trees sit flush on slopes.

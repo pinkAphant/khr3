@@ -1,6 +1,7 @@
 export {
   KhrValidationError,
   compileKhrJointLimits,
+  insetCylinder,
   type CompiledKhrJointLimits,
   type KhrAttachmentFrame,
   type KhrColliderDesc,
