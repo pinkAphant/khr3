@@ -1,6 +1,6 @@
 # KHR3 engineering handoff
 
-Reviewed from 41549daa1d621e977d310ef9d1159e1250524986 on main. References below use the revised tree, with paths relative to packages/ unless marked otherwise. The manifests still say 0.45.0. This is source work for the next release. It changes the world authoring API.
+Reviewed from 41549daa1d621e977d310ef9d1159e1250524986 on main. References below use the revised tree, with paths relative to packages/ unless marked otherwise. The manifests and Python schema now target 0.46.0. It changes the world authoring API.
 
 ## What actually worked
 
@@ -37,4 +37,4 @@ Reviewed from 41549daa1d621e977d310ef9d1159e1250524986 on main. References below
 4. **Reproducibility.** Python reads the greeting but discards the compiler version. The same wheel can use different JS on fresh and warm caches. Record the effective compiler version in corpus metadata. The runner supplies no initialized Rapier, so test density-derived rounded bodies separately from static GLB emission. The TypeScript path requires the newer fork for rounded tapered mass even though CAD's optional peer floor is 0.21.5. Align package ranges at coordinated release, including the core helper imported by CAD and R3F.
 5. **Numerical and performance questions.** scene.ts:429 silently omits near-zero scales while KhrGlb.tsx:537 retains the previous animated collider. Define a common zero-crossing policy. Test a rotated child under nonuniform parent scale for shear and compare support points before assuming TRS decomposition suffices. Benchmark classify/ground time separately on dense grids. Elevation and slope may sample the same triangle multiple times. Measure before caching. For inertia compare reconstructed tensors rather than quaternion signs or individual eigenvectors near repeated moments.
 
-No release version bump is part of this work. Root .github/workflows/publish.yml:3–12 watches manifest changes on main and numeric v-tags. A descriptive milestone tag avoids a package release.
+The 0.46.0 version bump is prepared for review. Root .github/workflows/publish.yml:3–12 watches manifest changes on main and numeric v-tags. A descriptive milestone tag avoids a package release.
