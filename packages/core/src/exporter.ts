@@ -6,6 +6,7 @@ import * as WebGLTextureUtils from "three/addons/utils/WebGLTextureUtils.js";
 import { GLTFExporter, type GLTFExporterOptions, type GLTFExporterPlugin, type GLTFWriter } from "three/addons/exporters/GLTFExporter.js";
 import {
   isObj,
+  insetCylinder,
   type KhrAttachmentFrame,
   type KhrCombineMode,
   type KhrExportNodeSpec,
@@ -78,8 +79,7 @@ function withBorder<T extends KhrSchemaShape>(out: T, borderRadius: number | und
   }
   if (out.type === "cylinder") {
     const { height = 0, radiusTop = 0, radiusBottom = 0 } = out.cylinder ?? {};
-    if ((radiusTop && radiusBottom && radiusTop !== radiusBottom) ||
-        borderRadius >= Math.min(height / 2, Math.max(radiusTop, radiusBottom))) {
+    if (!insetCylinder(height, radiusBottom, radiusTop, borderRadius)) {
       throw new KhrValidationError(`Invalid cylinder or cone borderRadius on "${nodeName}"`);
     }
   }

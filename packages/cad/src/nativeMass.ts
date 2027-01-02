@@ -1,3 +1,4 @@
+import { insetCylinder } from "@khr3/core";
 import { Quaternion } from "three";
 import type { KhrCadRapier } from "./assembly.js";
 import type { KhrCadColliderShape, Quat, Vec3 } from "./types.js";
@@ -31,8 +32,7 @@ export function validateCollider(shape: KhrCadColliderShape): void {
       if (r < Math.min(...shape.size) / 2) return;
       break;
     case "cylinder":
-      if ((shape.radiusBottom === shape.radiusTop || !shape.radiusTop || !shape.radiusBottom) &&
-          r < Math.min(shape.height / 2, Math.max(shape.radiusBottom, shape.radiusTop))) return;
+      if (insetCylinder(shape.height, shape.radiusBottom, shape.radiusTop, r)) return;
       break;
   }
   throw new RangeError(`Invalid borderRadius for ${shape.type}`);
@@ -59,7 +59,11 @@ function descriptor(rapier: KhrCadRapier, shape: KhrCadColliderShape, rotation: 
         if (shape.radiusBottom === 0) rotation.multiply(new Quaternion(1, 0, 0, 0));
         return r ? D.roundCone(half - r, rad - r, r) : D.cone(half, rad);
       }
-      if (r) return D.roundCylinder(half - r, rad - r, r);
+      if (r && shape.radiusTop === shape.radiusBottom) return D.roundCylinder(half - r, rad - r, r);
+      if (r) {
+        if (!D.roundTaperedCylinder) throw new RangeError("Rounded tapered cylinders require @pinkaphant/rapier3d-simd-compat >=0.21.6");
+        return D.roundTaperedCylinder(...insetCylinder(shape.height, shape.radiusBottom, shape.radiusTop, r)!);
+      }
       return shape.radiusTop === shape.radiusBottom
         ? D.cylinder(half, rad)
         : D.taperedCylinder(half, shape.radiusBottom, shape.radiusTop);

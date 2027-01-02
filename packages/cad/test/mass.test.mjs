@@ -90,3 +90,26 @@ test("visible multi-material stock is measured in the assembly frame", () => {
   assert.equal(result.meshVolumes.length, 2);
   assert.throws(() => measureStock(root, () => -1), /density/);
 });
+
+test("rounded tapered cylinder authoring preserves both caps through GLB and in-memory compilation", async () => {
+  const { compileCadDocument } = await import("@khr3/cad");
+  const { insetCylinder, loadKhrGlb } = await import("@khr3/core");
+  for (const [bottom, top] of [[1, 0.3], [0.3, 1], [1000, 0.01]]) {
+    const height = 1, border = 0.05;
+    const [half, lo, hi, r] = insetCylinder(height, bottom, top, border);
+    assert.equal(half + r, height / 2);
+    const slope = (top - bottom) / height;
+    // Both inset endpoints must have signed distance -r from the original side.
+    for (const [y, radius] of [[-half, lo], [half, hi]]) {
+      assert.ok(radius > 0);
+      assert.ok(Math.abs((radius - bottom - slope * (y + height / 2)) / Math.hypot(1, slope) + r) < 1e-12);
+    }
+    const solid = { kind: "cylinder", height, radiusBottom: bottom, radiusTop: top, borderRadius: border };
+    const cad = compileCadDocument({ name: "cup", bodies: [{ id: "a", solids: [solid] }] });
+    const loaded = await loadKhrGlb(await cad.toGlb());
+    assert.deepEqual(loaded.shapes, cad.compile().shapes);
+    assert.equal(loaded.shapes[0].extras.khr3.borderRadius, border);
+    assert.deepEqual(loaded.shapes[0].cylinder, { height, radiusBottom: bottom, radiusTop: top });
+  }
+  assert.equal(insetCylinder(1, 0.1, 0.01, 0.05), null);
+});
