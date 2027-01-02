@@ -1,5 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import { splineFromPoints } from "@khr3/spline";
 import {
   connectRoad,
   connectBranch,
@@ -16,6 +17,17 @@ import {
 } from "../dist/index.js";
 
 const WALL = [[0, 0], [0.4, 0], [0.4, 0.8], [0, 0.8]];
+
+test("the same controls give horizontal road stations and spatial track stations", () => {
+  const points = [[0, 0, 0], [0, 3, 4]];
+  const road = roadFromPoints(points, 3);
+  const path = splineFromPoints(points);
+  assert.equal(road.length, 4);
+  assert.equal(path.length, 5);
+  assert.deepEqual(road.at(2).pos, path.at(2.5).pos);
+  assert.equal(road.at(2).tangent[1], 0);
+  assert.equal(maxGrade(road), 0.75);
+});
 
 function qrot(q, v) {
   const [x, y, z, w] = q;

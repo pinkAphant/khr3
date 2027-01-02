@@ -1,3 +1,4 @@
+import { catmullRom } from "@khr3/spline";
 import { clamp, lerp3 } from "../math.js";
 /**
  * Spline-first roads.
@@ -8,7 +9,7 @@ import { childSeed, fbm2, mulberry32 } from "./random.js";
 export type V3 = [number, number, number];
 
 export interface RoadSample {
-  /** Arc length from the start (meters). */
+  /** Horizontal arc length from the start (meters). */
   s: number;
   pos: V3;
   /** Unit horizontal tangent [x, 0, z]. */
@@ -29,51 +30,21 @@ export interface Road {
   at(s: number): RoadSample;
 }
 
-function catmull(p0: V3, p1: V3, p2: V3, p3: V3, t: number): V3 {
-  // Centripetal parameterization (alpha = 0.5): no cusps or self-loops on sharp control polygons.
-  const d = (a: V3, b: V3) => Math.max(1e-6, Math.sqrt(Math.hypot(b[0] - a[0], b[1] - a[1], b[2] - a[2])));
-  const t0 = 0, t1 = t0 + d(p0, p1), t2 = t1 + d(p1, p2), t3 = t2 + d(p2, p3);
-  const u = t1 + (t2 - t1) * t;
-  const lerp = (a: V3, b: V3, ta: number, tb: number): V3 => {
-    const w = (u - ta) / (tb - ta);
-    return lerp3(a, b, w);
-  };
-  const a1 = lerp(p0, p1, t0, t1), a2 = lerp(p1, p2, t1, t2), a3 = lerp(p2, p3, t2, t3);
-  const b1 = lerp(a1, a2, t0, t2), b2 = lerp(a2, a3, t1, t3);
-  return lerp(b1, b2, t1, t2);
-}
-
 /** Build a road through control points. */
 export function roadFromPoints(points: readonly V3[], halfWidth: number, step = 1): Road {
-  if (points.length < 2) throw new RangeError("road: need at least 2 control points");
   if (!(halfWidth > 0) || !(step > 0) || !Number.isFinite(halfWidth) || !Number.isFinite(step)) {
     throw new RangeError("road: halfWidth and step must be finite and > 0");
   }
-  if (points.some((p) => p.length !== 3 || !p.every(Number.isFinite))) {
-    throw new RangeError("road: every control point must contain finite x, y, z");
-  }
-  const n = points.length;
-  const closed = n > 2 && Math.hypot(
-    points[0][0] - points[n - 1][0],
-    points[0][1] - points[n - 1][1],
-    points[0][2] - points[n - 1][2],
-  ) < 1e-9;
-  const periodicCount = closed ? n - 1 : n;
-  const ext = (i: number): V3 => {
-    if (closed) return points[((i % periodicCount) + periodicCount) % periodicCount];
-    if (i < 0) return [2 * points[0][0] - points[1][0], 2 * points[0][1] - points[1][1], 2 * points[0][2] - points[1][2]];
-    if (i >= n) return [2 * points[n - 1][0] - points[n - 2][0], 2 * points[n - 1][1] - points[n - 2][1], 2 * points[n - 1][2] - points[n - 2][2]];
-    return points[i];
-  };
+  const { closed, spans } = catmullRom(points);
   const dense: V3[] = [];
-  for (let i = 0; i < n - 1; i++) {
+  for (let i = 0; i < spans.length; i++) {
     const segLen = Math.hypot(points[i + 1][0] - points[i][0], points[i + 1][2] - points[i][2]);
     if (segLen === 0) throw new RangeError(`road: control points ${i} and ${i + 1} coincide in XZ`);
     const k = Math.max(2, Math.ceil(segLen / (step * 0.25)));
     if (dense.length + k > 8_000_000) throw new RangeError("road: too many spline samples");
-    for (let j = 0; j < k; j++) dense.push(catmull(ext(i - 1), ext(i), ext(i + 1), ext(i + 2), j / k));
+    for (let j = 0; j < k; j++) dense.push(spans[i].point(j / k));
   }
-  dense.push(points[n - 1]);
+  dense.push(points.at(-1)!);
 
   const cum = [0];
   for (let i = 1; i < dense.length; i++) {

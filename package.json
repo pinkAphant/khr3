@@ -10,7 +10,9 @@
     "packages/c12",
     "packages/cad",
     "packages/r3f",
+    "packages/spline",
     "packages/roads",
+    "packages/rails",
     "packages/world"
   ],
   "scripts": {

@@ -115,7 +115,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        package: [core, c12, cad, r3f, roads, world]
+        package: [core, c12, cad, r3f, spline, roads, rails, world]
     steps:
       - uses: actions/setup-node@v6
         with:

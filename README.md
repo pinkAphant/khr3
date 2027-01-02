@@ -12,7 +12,9 @@ Author, export, load, and simulate standard glTF `.glb` files with Khronos `KHR_
 ## World, road, and building geometry
 
 - [`@khr3/c12`](./packages/c12) — snap modular building pieces on an exact 30° (`Z[1/2, √3]`) grid, verify structural support, and emit instance matrices.
+- [`@khr3/spline`](./packages/spline) — evaluate centripetal Catmull–Rom curves by distance, with continuous 3D frames.
 - [`@khr3/roads`](./packages/roads) — connect road edges, cut junctions and overpasses, bank curves, and place barriers in meters.
+- [`@khr3/rails`](./packages/rails) — sweep two solid rails along a 3D spline with configurable gauge and cant.
 - [`@khr3/world`](./packages/world) — generate seeded terrain tiles, grade roadbeds and building pads, carve downhill rivers, and populate world props.
 
 ## Quick start: author a hinged `.glb` and simulate it in Rapier

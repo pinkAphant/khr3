@@ -92,6 +92,8 @@ A lot polygon needs at least three finite `[x, z]` pairs. Clearance is horizonta
 
 ## Sample a spline
 
+`roadFromPoints` and `growRoad` use the centripetal Catmull–Rom spans from `@khr3/spline`. Road stations retain horizontal XZ distance and horizontal tangents for grading, walls and barriers. For a spatial track, pass the same controls to `splineFromPoints` and measure distance in XYZ. A 3 m rise over 4 m of ground spans 4 road meters and 5 track meters.
+
 ```ts
 import { roadFromPoints, maxGrade } from "@khr3/roads";
 

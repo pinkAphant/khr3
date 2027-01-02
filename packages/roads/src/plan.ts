@@ -1,3 +1,4 @@
+import { integrateSpeed } from "@khr3/spline";
 import type { XZ } from "./types.js";
 import { add, clamp, ConstraintError, createMulberry32, cross, dot, left, locate, mul, norm, sub, unit } from "./math.js";
 
@@ -23,11 +24,7 @@ export class Cubic {
     // Five-point Gauss-Legendre integration on intervals with bounded velocity variation.
     arc(lo: number, hi: number) {
         if (!this.a[0] && !this.a[1] && !this.b[0] && !this.b[1]) return (hi - lo) * norm(this.v);
-        const h = (hi - lo) / 2, m = lo + h;
-        const speed = (t: number) => norm(this.velocity(t));
-        const pair = (x: number) => speed(m - h * x) + speed(m + h * x);
-        return h * (0.5688888888888889 * speed(m) + 0.4786286704993665 * pair(0.5384693101056831)
-            + 0.2369268850561891 * pair(0.906179845938664));
+        return integrateSpeed(t => norm(this.velocity(t)), lo, hi);
     }
 
     nearest(q: XZ) {
