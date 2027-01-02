@@ -40,6 +40,12 @@ console.log(parsed.bodies.length, parsed.shapes?.length); // 1, 1
 
 Use `compileKhrScene(scene, specs, sceneExtras)` when you want the same `KhrParsedAsset` structure directly in memory without serializing to `.glb` bytes.
 
+## Breakaway joints
+
+Add `breakaway: { maxForceN: 50, maxTorqueNm: 25 }` to a joint specification to set a force limit in newtons and a torque limit in newton-metres. Each threshold is optional and must be positive and finite when present.
+
+`exportKhrGlb` writes the limits to `extras.khr3.breakaway` on the physics joint. The loader restores them on `asset.joints[i].breakaway`. The React Three Fiber integration applies them to the native Rapier joint and reports breaks through `onBreakaway`.
+
 ## Main entry points
 
 | Call | Purpose |

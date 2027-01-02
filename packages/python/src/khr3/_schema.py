@@ -5,7 +5,7 @@ Do not edit by hand — regenerate with `npm run codegen`.
 
 from typing import Any, Literal, NotRequired, TypeAlias, TypedDict
 
-SCHEMA_VERSION: str = "0.46.0"
+SCHEMA_VERSION: str = "0.47.0"
 
 COMBINE_MODES: tuple[str, ...] = ("average", "minimum", "maximum", "multiply")
 SHAPE_TYPES: tuple[str, ...] = ("box", "sphere", "capsule", "cylinder", "plane")
